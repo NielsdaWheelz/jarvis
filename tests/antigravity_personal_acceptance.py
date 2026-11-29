@@ -200,7 +200,7 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                 bridge_directory=str(root),
                 bridge_gid=0,
                 launcher=["/usr/bin/env"],
-                enrollment="fixture-enrollment",
+                enrollment=f"fixture-{scope}",
                 tier="fixture",
                 qualified=[("carbon", "high")],
             )
@@ -239,6 +239,23 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                     base_url=HOME_ORIGIN,
                     headers=headers,
                 ) as client:
+                    first_url = f"/api/messages/{uuid4()}"
+                    (root / "hold-opening").touch()
+                    self.assertEqual(
+                        (
+                            await client.put(first_url, json={"text": "start"})
+                        ).status_code,
+                        201,
+                    )
+                    await client.get("/api/messages")
+                    stalled = asyncio.create_task(runner.run(CancellationToken()))
+                    async with asyncio.timeout(4):
+                        while not (root / "opening").exists():  # noqa: ASYNC110
+                            await asyncio.sleep(0.02)
+                    runner._owner_present_until = 0
+                    (root / "release-opening").touch()
+                    self.assertEqual((await stalled).status, "no_work")
+                    (root / "hold-opening").unlink()
                     for body in (
                         "start",
                         "resume",
@@ -246,9 +263,15 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                         "lose the connection",
                         "wait",
                     ):
-                        message_url = f"/api/messages/{uuid4()}"
+                        message_url = (
+                            first_url if body == "start" else f"/api/messages/{uuid4()}"
+                        )
                         reply = await client.put(message_url, json={"text": body})
-                        self.assertEqual(reply.status_code, 201, reply.text)
+                        self.assertEqual(
+                            reply.status_code,
+                            200 if body == "start" else 201,
+                            reply.text,
+                        )
                         self.assertEqual(
                             (await client.get("/api/messages")).status_code,
                             200,

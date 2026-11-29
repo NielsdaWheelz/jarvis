@@ -471,6 +471,18 @@ async def run_owner_chat(runner: NativeRunner, cancellation: CancellationToken) 
     finally:
         cancelled.cancel()
         await asyncio.gather(cancelled, return_exceptions=True)
+    if adapter.detached_before_arm:
+        async with owner.database.begin() as connection:
+            await lock_conversation(connection, owner.scope_id)
+            await connection.execute(
+                update(agy_chat_turn)
+                .where(
+                    agy_chat_turn.c.app_turn_id == item.id,
+                    agy_chat_turn.c.state == "prepared",
+                )
+                .values(state="queued")
+            )
+        return False
     await settle(runner, item.id, result)
     await runner.memory.publish()
     return True
@@ -586,6 +598,7 @@ class ChatTurn:
     ) -> None:
         self.runner = runner
         self.stop = asyncio.Event()
+        self.detached_before_arm = False
         self.owner = runner.owner
         self.item = item
         self.submission_id = cast(str, item.source_message_id)
@@ -687,6 +700,9 @@ class ChatTurn:
                 or await connection.scalar(latest_control(scope)) == "pause"
             ):
                 raise NativeDefect("subscriber turn no longer has dispatch authority")
+            if not self.runner.owner_attached():
+                self.detached_before_arm = True
+                raise NativeDefect("owner detached before subscriber prompt")
             if self.binding is None:
                 binding_id = uuid4()
                 await connection.execute(

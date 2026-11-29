@@ -282,6 +282,9 @@ class NativeRunner:
         self.notify_delivery: Callable[[], None] = lambda: None
         self.notify_work: Callable[[], None] = lambda: None
 
+    def owner_attached(self) -> bool:
+        return asyncio.get_running_loop().time() < self._owner_present_until
+
     async def observe_owner(self) -> None:
         self._owner_present_until = asyncio.get_running_loop().time() + 8.0
         async with self.owner.database.connect() as connection:
@@ -338,7 +341,7 @@ class NativeRunner:
             )
             if pending is None:
                 if (
-                    asyncio.get_running_loop().time() < self._owner_present_until
+                    self.owner_attached()
                     and not cancellation.cancelled
                     and await run_owner_chat(self, cancellation)
                 ):

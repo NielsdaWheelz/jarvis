@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -32,6 +33,15 @@ for line in sys.stdin:
         result = {}
     elif method in ("session/new", "session/resume", "session/set_config_option"):
         if method in ("session/new", "session/resume"):
+            workspace = Path(params["cwd"])
+            if (workspace / "hold-opening").exists():
+                (workspace / "opening").touch()
+                for _ in range(300):
+                    if (workspace / "release-opening").exists():
+                        break
+                    time.sleep(0.01)
+                else:
+                    raise TimeoutError("the fixture did not release opening")
             (declaration,) = params["mcpServers"]
             env = {
                 **os.environ,

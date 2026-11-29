@@ -231,8 +231,7 @@ gates() {
     grep -rnoiI -e cormorant -e WorkspaceTapActivity src/main || true
     find src/main \( -iname '*cormorant*' -o -name '*WorkspaceTapActivity*' \) | sed 's/$/: a file/'
     [[ -f "$spec" ]] || { echo "docs/issues/page-and-foot.md: missing, so §8's table cannot be read"; exit; }
-    # from `enum class Sort` on, comments, arguments (a constructor's, an entry's, nested) and bodies (an entry's, a
-    # member's) aside: the class body's entries run to its first `;` or its end, each by its leading name.
+    # strip comments, arguments and nested bodies, then read each enum entry by its leading name.
     sorts="$(find src/main -name '*.kt' -exec cat {} + | perl -0ne '
       next unless /enum class Sort\b(.*)/s; $_ = $1;
       s{//[^\n]*}{}g; s{/\*.*?\*/}{}gs; 1 while s{\([^()]*\)}{}g;

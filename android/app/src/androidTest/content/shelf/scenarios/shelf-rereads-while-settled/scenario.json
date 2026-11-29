@@ -70,6 +70,107 @@
           "holdMillis": 0
         }
       ]
+    },
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "da6fe31f3ac0bcb8c6b3adb08528e020129950c283718da2c19f543c68cc9468",
+          "body": "presence-worker.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "idle",
+          "body": "../../../rig/scenarios/base/presence.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "da6fe31f3ac0bcb8c6b3adb08528e020129950c283718da2c19f543c68cc9468",
+          "body": "presence-worker.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "idle",
+          "body": "../../../rig/scenarios/base/presence.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "da6fe31f3ac0bcb8c6b3adb08528e020129950c283718da2c19f543c68cc9468",
+          "body": "presence-worker.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "idle",
+          "body": "../../../rig/scenarios/base/presence.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "da6fe31f3ac0bcb8c6b3adb08528e020129950c283718da2c19f543c68cc9468",
+          "body": "presence-worker.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "idle",
+          "body": "../../../rig/scenarios/base/presence.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "da6fe31f3ac0bcb8c6b3adb08528e020129950c283718da2c19f543c68cc9468",
+          "body": "presence-worker.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "idle",
+          "body": "../../../rig/scenarios/base/presence.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "da6fe31f3ac0bcb8c6b3adb08528e020129950c283718da2c19f543c68cc9468",
+          "body": "presence-worker.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "idle",
+          "body": "../../../rig/scenarios/base/presence.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "da6fe31f3ac0bcb8c6b3adb08528e020129950c283718da2c19f543c68cc9468",
+          "body": "presence-worker.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "idle",
+          "body": "../../../rig/scenarios/base/presence.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "da6fe31f3ac0bcb8c6b3adb08528e020129950c283718da2c19f543c68cc9468",
+          "body": "presence-worker.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "idle",
+          "body": "../../../rig/scenarios/base/presence.json",
+          "holdMillis": 0
+        }
+      ]
     }
   ]
 }

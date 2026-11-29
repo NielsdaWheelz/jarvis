@@ -993,6 +993,17 @@ def shelf_rereads_while_settled():
     s.json(f"GET /api/drive/files?folder=root&cursor={ROOT_NEXT}", "list-root-2.json",
            listing(rest, observed="2026-11-28T14:30:02.871006Z"))
     s.json("GET /api/drive/files?recent=true", "list-recent.json", listing(["passport", "report"]))
+    # presence moves on every read for about 48 s, idle and one worker running by turns, so
+    # every read is a 200: a listing re-read on a presence change shows twice in the journal.
+    # the idle answer is the base's own body under its etag, since an etag names one body; so
+    # as_of steps back on every idle read, which the app reads only against work.since.
+    base = json.loads((HERE.parent / "rig" / "scenarios" / "base" / "presence.json").read_text())
+    worker = {**base, "as_of": "2026-11-28T14:30:01.207514+00:00", "workers": 1}
+    state = {key: value for key, value in worker.items() if key != "as_of"}
+    tag = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    one = {"status": 200, "etag": tag, "body": s.body("presence-worker.json", worker), "holdMillis": 0}
+    idle = {"status": 200, "etag": "idle", "body": "../../../rig/scenarios/base/presence.json", "holdMillis": 0}
+    s.route("GET /api/presence", *[one, idle] * 8)
     s.write()
 
 

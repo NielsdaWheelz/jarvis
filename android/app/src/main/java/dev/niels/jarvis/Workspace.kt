@@ -183,7 +183,8 @@ internal fun WorkspaceBlockEntry(block: JSONObject) {
         "denied" -> when (reason) {
             "denied" -> "request denied"
             "policy_block" -> "google blocked this under its policy"
-            "screened", "withheld" -> "some content was withheld"
+            "screened" -> "some content was withheld"
+            "withheld" -> "google could not complete this read. the cause is unknown"
             "partial" -> "some results were unavailable"
             "not_found" -> "google could not confirm that this item is available"
             "exhausted" -> "couldn’t complete this after retrying"

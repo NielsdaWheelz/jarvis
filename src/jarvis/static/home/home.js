@@ -772,7 +772,7 @@ function workspaceBlock(block) {
       denied: "request denied",
       policy_block: "google blocked this under its policy",
       screened: "some content was withheld",
-      withheld: "google withheld content",
+      withheld: "google could not complete this read. the cause is unknown",
       partial: "some results were unavailable",
       not_found: "google could not confirm that this item is available",
       exhausted: "couldn’t complete this after retrying",

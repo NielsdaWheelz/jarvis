@@ -998,6 +998,16 @@ def _file_revision(result: Obj, file_id: str) -> tuple[str | None, str | None]:
     return _file_etag(result.get("etag")), head
 
 
+# google documents these default english messages for reads without error metadata.
+_READ_REFUSALS = {
+    "Action canceled. The user declined the confirmation request.": "denied",
+    (
+        "Action could not be completed. Your administrator has blocked third-party "
+        "agents from performing this action."
+    ): "policy_block",
+}
+
+
 def _provider_error(
     error: Obj, product: Product, write: bool, retry: datetime | None
 ) -> WorkspaceError:
@@ -1563,9 +1573,17 @@ class WorkspaceMcpClient:
                         raise _provider_error(
                             _obj(metadata["google.com/error"]), product, write, retry
                         )
-                    # Text-only tool errors have no stable machine proof of a write's
-                    # effect. A refused read gives no evidence about item existence.
-                    raise WorkspaceError("uncertain" if write else "withheld")
+                    if write:
+                        raise WorkspaceError("uncertain")
+                    match result.get("content"):
+                        case [{"type": "text", "text": str(msg)}] if (
+                            msg in _READ_REFUSALS
+                        ):
+                            raise WorkspaceError(
+                                _READ_REFUSALS[msg], known_no_effect=True
+                            )
+                        case _:
+                            raise WorkspaceError("withheld")
                 if (
                     result.get("truncated", False) is not False
                     or result.get("isTruncated", False) is not False

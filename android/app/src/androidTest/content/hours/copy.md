@@ -227,3 +227,12 @@ and a page of earlier results, and only after no answer or a 5xx.
 - `open this edition in browser` → `exit`, spoken `open {home} in the
   browser`: hours can hold two `exit`s at once (the home line's and the
   alerts'), so each names what it opens.
+
+## added by the tests
+
+rows a test needed that the copy above does not give. the builders build to
+them.
+
+| where | words | spoken if different |
+|---|---|---|
+| check ahead and check passed, as the tests find them (HoursTest, AcrossTest) | one node whose text is the whole line: `next check 15:30`, `check was due 09:00`. the time's fixed cells (paper's `Time`, which sets its own text) sit inside the line and do not split it: the line sets its text to the joined words | |

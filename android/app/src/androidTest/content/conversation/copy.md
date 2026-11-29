@@ -426,3 +426,10 @@ the builders build to these; the lead may rule otherwise.
 |---|---|---|
 | the owner's row at a receipt (the crossing, spec §3) | — its place is in the stream: its distance below the entry above it. first drawn further below, toward the field, it moves up once to that place within 300 ms. the move is a placement offset or a layer translation, so the row's bounds travel with what is drawn and a screen reader's outline follows the row; never a translation inside the draw alone, which leaves the bounds at rest. the stream scrolling or the keyboard rising moves the entry above with the row, and is not the crossing. at animator scale 0 the row is at its place from its first frame | as in the stream: `you, {clock}`, then the text |
 | docket, tap after tap | taps cycle, newest first: a row a tap reached is not named again until every other owed row has been reached by a tap or is on screen | |
+
+rows a test needed that the copy above does not give. the builders build to
+them.
+
+| where | words | spoken |
+|---|---|---|
+| entry, bracketed: the message an appended follow lands on (spec §5.2, route `Message`: "scrolled to and bracketed"), from an owed row or a result on hours, a notice or a deep link. a link on the conversation to a loaded row only scrolls (§5.2) and brackets nothing | — the bracket beside it | as in the stream; state `selected`, set on the one node that holds the entry's words, while the bracket shows and only then. this row does not say how long it shows; the test looks only right after the follow. no other entry is selected while it is. the message plate's bracketed entry takes the same state (AcrossTest, test 3) |

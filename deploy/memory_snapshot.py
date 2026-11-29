@@ -42,6 +42,11 @@ TABLE_KEYS = {
     **STOPPED_TABLE_KEYS,
     "model_decision": 'decision_id COLLATE "C"',
     "alembic_version": 'version_num COLLATE "C"',
+    "owner_chat_route": 'conversation_id COLLATE "C"',
+    "agy_session_binding": "id",
+    "agy_chat_turn": "app_turn_id",
+    "agy_tool_call": 'app_turn_id, bridge_id COLLATE "C", rpc_id COLLATE "C"',
+    "agy_permission_receipt": 'app_turn_id, permission_id COLLATE "C"',
 }
 SEQUENCES = (
     "memory_leaf_position_seq",
@@ -49,7 +54,7 @@ SEQUENCES = (
     "message_control_sequence",
 )
 # A new app schema can ship before its restore boundary is qualified.
-SCHEMA_REVISION = "0029"
+SCHEMA_REVISION = "0030"
 VECTOR_VERSION = "0.8.6"
 WRITER_ROLES = ("jarvis_migrator", "jarvis_runtime", "jarvis_memory")
 RESTORE_ROLES = (*WRITER_ROLES, "jarvis_backup")

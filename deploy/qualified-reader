@@ -30,8 +30,10 @@ def qualify(image):
     load_reader(archive, image)
     query = (
         "import hashlib,json;from pathlib import Path;"
-        "from jarvis.db import APPLICATION_SCHEMA_REVISION as schema;"
-        "print(json.dumps(dict(schema=schema,"
+        "from jarvis.db import APPLICATION_SCHEMA_REVISION;"
+        "from memory_snapshot import SCHEMA_REVISION;"
+        "print(json.dumps(dict(application_schema=APPLICATION_SCHEMA_REVISION,"
+        "recovery_schema=SCHEMA_REVISION,"
         "lock=hashlib.sha256(Path('/opt/jarvis/uv.lock').read_bytes()).hexdigest())))"
     )
     actual = subprocess.check_output(
@@ -44,6 +46,8 @@ def qualify(image):
             "--network",
             "none",
             "--read-only",
+            "--workdir",
+            "/opt/jarvis/deploy",
             "--entrypoint",
             "/opt/jarvis/.venv/bin/python",
             image,
@@ -51,12 +55,18 @@ def qualify(image):
             query,
         ]
     )
-    return {**json.loads(actual), "reader_image": image}
+    reader = json.loads(actual)
+    require(
+        reader.pop("application_schema") == reader["recovery_schema"],
+        "reader recovery schema differs from its application schema",
+    )
+    return {**reader, "reader_image": image}
 
 
 def host(operation, release, proof=None, facts_file=None):
     from memory_backup_storage import producer_settings
     from memory_credentials import ETC, publish
+    from memory_snapshot import SCHEMA_REVISION
 
     from jarvis.db import APPLICATION_SCHEMA_REVISION
 
@@ -76,9 +86,10 @@ def host(operation, release, proof=None, facts_file=None):
     image = reader.get("reader_image", "")
     require(
         re.fullmatch(IMAGE, image)
+        and SCHEMA_REVISION == APPLICATION_SCHEMA_REVISION
         and reader
         == {
-            "schema": APPLICATION_SCHEMA_REVISION,
+            "recovery_schema": SCHEMA_REVISION,
             "lock": target["uv_lock_sha256"],
             "reader_image": image,
         },

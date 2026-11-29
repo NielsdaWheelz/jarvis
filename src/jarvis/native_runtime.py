@@ -60,10 +60,17 @@ from universal_memory import MemoryError, render_ready_view
 
 from jarvis.actions import ActionStore, retired_worker_predicate
 from jarvis.admission import ExactToolBudgetFactory, JarvisOwner
+from jarvis.antigravity_personal import (
+    ACP_REQUEST_SCHEMA,
+    Permissions,
+    recover_interactive,
+    run_owner_chat,
+)
 from jarvis.codex_config import NATIVE_ROUTES, NativeRoute
 from jarvis.db import (
     action,
     active_native_attempt,
+    agy_chat_turn,
     message,
     native_attempt,
     native_input_delivery,
@@ -270,8 +277,30 @@ class NativeRunner:
         self._session: ProviderSessionLease | None = None
         self._journal: PostgresNativeJournal | None = None
         self._dispatchers: list[WriteToolDispatcher] = []
+        self.permissions = Permissions(owner)
+        self._owner_present_until = 0.0
         self.notify_delivery: Callable[[], None] = lambda: None
         self.notify_work: Callable[[], None] = lambda: None
+
+    def owner_attached(self) -> bool:
+        return asyncio.get_running_loop().time() < self._owner_present_until
+
+    async def observe_owner(self) -> None:
+        self._owner_present_until = asyncio.get_running_loop().time() + 8.0
+        async with self.owner.database.connect() as connection:
+            queued = await connection.scalar(
+                select(agy_chat_turn.c.app_turn_id)
+                .where(
+                    agy_chat_turn.c.conversation_id == self.owner.scope_id,
+                    agy_chat_turn.c.state == "queued",
+                )
+                .limit(1)
+            )
+        if queued is not None:
+            self.notify_work()
+
+    def track_dispatcher(self, dispatcher: WriteToolDispatcher) -> None:
+        self._dispatchers.append(dispatcher)
 
     async def record(self, attempt_id: str, message: AgentMessage) -> None:
         if self._journal is None:
@@ -292,6 +321,7 @@ class NativeRunner:
             if cancellation.cancelled or await self.store.paused(self.owner.scope_id)
             else self.route_selector
         )
+        await recover_interactive(self)
         await recover_native_products(
             self.owner,
             route_selector=route_selector,
@@ -310,6 +340,12 @@ class NativeRunner:
                 exclude_retry_routes=tuple(excluded),
             )
             if pending is None:
+                if (
+                    self.owner_attached()
+                    and not cancellation.cancelled
+                    and await run_owner_chat(self, cancellation)
+                ):
+                    return NativeRunOutcome("progressed")
                 return NativeRunOutcome(
                     "blocked" if excluded else "no_work",
                     retry_at,
@@ -694,6 +730,8 @@ async def recover_native_products(
                 .where(
                     native_attempt.c.conversation_id == owner.scope_id,
                     active_native_attempt,
+                    native_attempt.c.request["schema_version"].as_string()
+                    != ACP_REQUEST_SCHEMA,
                 )
                 .values(fenced_at=func.now())
                 .returning(native_attempt.c.id)
@@ -716,6 +754,8 @@ async def recover_native_products(
                         .where(
                             native_attempt.c.conversation_id == owner.scope_id,
                             native_attempt.c.terminal_at.is_not(None),
+                            native_attempt.c.request["schema_version"].as_string()
+                            != ACP_REQUEST_SCHEMA,
                             native_attempt.c.product_outcome.is_(None),
                             true()
                             if settle_losses

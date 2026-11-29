@@ -49,6 +49,7 @@ from jarvis.actions import (
 )
 from jarvis.admission import JarvisOwner
 from jarvis.agent_control import AgentController
+from jarvis.antigravity_personal import HostConfig, recover_interactive
 from jarvis.codex_config import NEON_CONTROL_SOCKET, CodexHostConfig
 from jarvis.config import ConfigurationError
 from jarvis.connectors import GoogleTokenManager
@@ -779,6 +780,7 @@ async def _serve(
                     if shutdown.is_set():
                         return
                     await actions.require_worker_cutover_drained()
+                    await recover_interactive(runner)
                     recovered_actions = await recover_startup_actions(
                         action_recovery=action_recovery,
                         paused=paused,
@@ -805,6 +807,8 @@ async def _serve(
                         source_enrollment=tokens.enrollment,
                         mail_editor=editor,
                         drive_reader=drive_reader,
+                        observe_chat=runner.observe_owner,
+                        permissions=runner.permissions,
                     )
                     await run_service(service, app, settings.home_socket_path, shutdown)
             finally:
@@ -1856,6 +1860,19 @@ def _parser() -> argparse.ArgumentParser:
     memory_commands.add_parser(
         "retry-compression", help="retry a corrected parked compression"
     )
+    route = commands.add_parser("owner-chat-route", help="choose the owner chat agent")
+    subcommands = route.add_subparsers(dest="route_command", required=True)
+    change = subcommands.add_parser("set")
+    change.add_argument("route", choices=("main", "antigravity_personal"))
+    change.add_argument("--model")
+    change.add_argument("--effort")
+    change.add_argument("--emergency", action="store_true")
+    subcommands.add_parser(
+        "fresh-session", help="retire the current subscriber session"
+    )
+    resolve = subcommands.add_parser("resolve", help="clear a reconciled unknown turn")
+    resolve.add_argument("message_id", type=UUID)
+    resolve.add_argument("--discard-queued", action="store_true")
     commands.add_parser("list-parked", help="inspect parked inputs and their commands")
     release = commands.add_parser(
         "release-parked",
@@ -1863,6 +1880,47 @@ def _parser() -> argparse.ArgumentParser:
     )
     release.add_argument("message_ids", metavar="MESSAGE_ID", type=UUID, nargs="+")
     return parser
+
+
+async def owner_chat_operator(arguments: argparse.Namespace) -> None:
+    from jarvis.antigravity_personal import resolve_unknown, retire_binding
+
+    destination = os.environ.get("JARVIS_MIGRATION_DATABASE_URL")
+    scope = os.environ.get("JARVIS_OWNER_SCOPE")
+    if not destination or not scope:
+        raise StartupDefect(
+            "owner-chat-route requires the operator database and owner scope"
+        )
+    engine = create_engine(destination)
+    try:
+        if arguments.route_command == "fresh-session":
+            await retire_binding(engine, scope)
+        elif arguments.route_command == "resolve":
+            await resolve_unknown(
+                engine,
+                scope,
+                arguments.message_id,
+                discard_queued=arguments.discard_queued,
+            )
+        else:
+            selection = None
+            if arguments.route == "antigravity_personal":
+                if not arguments.model or not arguments.effort or arguments.emergency:
+                    raise StartupDefect("select a qualified model and effort")
+                selection = (arguments.model, arguments.effort)
+                if selection not in HostConfig.load().qualified:
+                    raise StartupDefect(
+                        "the host has no qualification for this model and effort"
+                    )
+            elif arguments.model is not None or arguments.effort is not None:
+                raise StartupDefect("main supplies its own model and effort")
+            await MessageStore(engine).set_owner_chat_route(
+                scope,
+                selection,
+                emergency=arguments.emergency,
+            )
+    finally:
+        await engine.dispose()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1895,6 +1953,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "memory retry armed; "
                     "original boundaries and completed progress preserved"
                 )
+            return 0
+        if arguments.command == "owner-chat-route":
+            asyncio.run(owner_chat_operator(arguments))
             return 0
         if arguments.command == "list-parked":
             print(asyncio.run(list_parked(PausedSettings.from_env())))

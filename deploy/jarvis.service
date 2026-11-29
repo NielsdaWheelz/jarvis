@@ -46,6 +46,7 @@ ProtectKernelTunables=true
 ProtectProc=ptraceable
 ProcSubset=pid
 ReadWritePaths=/run/jarvis-home
+ReadWritePaths=-/run/jarvis-agy-tool
 ReadWritePaths=/var/lib/jarvis /run/jarvis-codex-cognition /var/cache/jarvis/files
 RestrictRealtime=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

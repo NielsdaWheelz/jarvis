@@ -130,7 +130,20 @@ internal class ShownReports private constructor(context: Context) {
     }
 }
 
+internal data class NativePermission(
+    val id: String, val submission: String, val action: String, val target: String?,
+    val options: List<Pair<String, String>>,
+) {
+    constructor(json: JSONObject) : this(
+        json.getString("id"), json.getString("submission_id"),
+        json.getString("action"), json.string("target"),
+        json.objects("options").map { it.getString("id") to it.getString("label") },
+    )
+}
+
 internal class ChatPage(page: JSONObject) {
+    val permission = page.optJSONObject("permission")?.let(::NativePermission)
+    val agyQueued = page.optBoolean("agy_queued")
     val messages = page.objects("items").map(::ChatMessage)
     val before = page.string("next_before")
     val new = page.ids("new").toSet()
@@ -183,6 +196,16 @@ internal class ChatHistory(
     private val learned = mutableMapOf<String, Long>()
     private val timings = mutableMapOf<String, Dwell>()
     val latest = ReadState<ChatRead>()
+    var permission by mutableStateOf<NativePermission?>(null)
+        private set
+    var agyQueued by mutableStateOf(false)
+        private set
+
+    suspend fun choosePermission(request: NativePermission, option: String) {
+        if (permission != request) return
+        api.choosePermission(request, option)
+        if (permission == request) permission = null
+    }
     var authorizationEpoch by mutableIntStateOf(0)
         private set
     private var clearProblem by mutableStateOf<String?>(null)
@@ -319,6 +342,8 @@ internal class ChatHistory(
             val accepted = rows.mapTo(mutableSetOf()) { it.id }
             newIds = ((newIds - updated.map { it.id }.toSet()) + retained.flatMap { it.new }).intersect(accepted)
             rows.forEach { learnedAt(it.id) }
+            permission = retained.first().permission
+            agyQueued = retained.first().agyQueued
             acceptPage(current, retained)
             if (placedVisit != visit) {
                 boundary = rows.firstOrNull(::isNew)?.id
@@ -377,6 +402,8 @@ internal class ChatHistory(
     }
 
     private suspend fun loseAuthority(error: IOException): Boolean = receiptAuthority.withLock {
+        permission = null
+        agyQueued = false
         val newLoss = !latest.authorityLost || received || rows.isNotEmpty()
         latest.refresh { throw error }
         authorizationEpoch++

@@ -523,6 +523,7 @@ class PostgresNativeJournal:
                         message.c.id.in_(tuple(map(UUID, request.input_ids))),
                         message.c.source_conversation_id == request.permit.scope_id,
                         message.c.role.in_(("owner", "host")),
+                        message.c.route_owner == "main",
                         message.c.control_kind.is_(None),
                         message.c.request_state.in_(("pending", "waiting")),
                         message.c.processing_parked_at.is_(None),
@@ -1759,7 +1760,6 @@ async def commit_product(
 ) -> ProductSettlement:
     await owner.require_current(owner.permit("jarvis-product:" + turn.attempt_id))
     conclusion_id = uuid5(UUID(turn.attempt_id), "product-conclusion")
-    completed: list[UUID] = []
     async with database.begin() as connection:
         attempt, inputs = await _product_inputs(connection, owner, turn.attempt_id)
         if attempt is None or attempt["terminal_at"] is None:
@@ -1784,213 +1784,15 @@ async def commit_product(
         ):
             # Fencing ends live authority. Recovery can still settle this seal.
             return ProductSettlement()
-        statuses = {UUID(item.input_id): item for item in final.input_outcomes}
-        if not set(statuses).issubset(inputs):
-            raise NativeContentDefect(
-                "final dispositions name input without live delivered authority"
-            )
-        # The native final consumes its delivered event. Only an explicit
-        # continuation can ask the scheduler to open it again.
-        for identifier in inputs.keys() - statuses.keys():
-            statuses[identifier] = InputOutcome(
-                input_id=str(identifier),
-                disposition="complete",
-                wait_reason=None,
-                action_refs=[],
-            )
-        timestamp = datetime.now(UTC)
-        stopping = tuple(
-            key for key, item in statuses.items() if item.disposition == "stop"
+        completed, settled_outcomes = await publish_product(
+            connection,
+            owner,
+            turn.attempt_id,
+            inputs,
+            final,
+            rendered,
+            workspace=workspace,
         )
-        enrollment = None if workspace is None else workspace.enrollment()
-        drive_subject = None if enrollment is None else enrollment.subject
-        home: dict[str, object] = {}
-        if rendered.content is not None and not isinstance(final.response, Silent):
-            sources = await bind_sources(
-                connection,
-                owner.scope_id,
-                attempt["id"],
-                set(statuses),
-                set(stopping),
-                final.sources,
-                enrollment,
-            )
-            present = final.response.present
-            source_bound = False
-            if present is not None and isinstance(present.ref, SourceRef):
-                index = present.ref.slot - 1
-                source_bound = (
-                    index < len(sources)
-                    and sources[index]["state"] == "available"
-                    and final.sources[index].request_id == present.request_id
-                )
-            home = await _delivery_home(
-                connection,
-                owner.scope_id,
-                attempt["id"],
-                present,
-                final.response.artifact_links,
-                stopping,
-                drive_subject=drive_subject,
-                source_bound=source_bound,
-            )
-            home["sources_v1"] = sources
-        if isinstance(final.response, Answered | Partial):
-            link = await _todo_result_home(
-                connection,
-                owner.scope_id,
-                attempt["id"],
-                final.response,
-                tuple(statuses),
-                stopping,
-                drive_subject=drive_subject,
-            )
-            if link is not None:
-                home["todo_result"] = link
-        if rendered.content is not None:
-            send_request = (
-                final.response.send_request
-                if isinstance(final.response, Answered | Partial)
-                else None
-            )
-            drafts = await _draft_result_home(
-                connection,
-                owner.scope_id,
-                attempt["id"],
-                tuple(statuses),
-                stopping,
-                send_request=send_request,
-            )
-            if send_request is not None and (
-                drafts is None or "send_request" not in drafts
-            ):
-                LOGGER.warning(
-                    "native send review omitted: attempt=%s action=%s",
-                    attempt["id"],
-                    send_request,
-                )
-            if drafts is not None:
-                home.update(drafts)
-        if stopping:
-            await cancel_unentered_actions(connection, stopping, timestamp)
-        settled_outcomes: list[dict[str, object]] = []
-        for identifier, disposition in statuses.items():
-            target = inputs[identifier]
-            state = {
-                "complete": "completed",
-                "continue": "pending",
-                "waiting": "waiting",
-                "stop": "stopped",
-            }[disposition.disposition]
-            refs: set[UUID] = set(map(UUID, disposition.action_refs))
-            wait_reason = disposition.wait_reason
-            if wait_reason == "external_reconciliation":
-                component = await causal_component_ids(connection, (identifier,))
-                actions = (
-                    (
-                        await connection.execute(
-                            select(action)
-                            .where(action.c.origin_message_id.in_(component))
-                            .order_by(action.c.id)
-                            .with_for_update()
-                        )
-                    )
-                    .mappings()
-                    .all()
-                )
-                by_id = {item["id"]: item for item in actions}
-                if not refs or not refs.issubset(by_id):
-                    raise NativeContentDefect(
-                        "waiting disposition named a foreign action"
-                    )
-                # A delayed outcome may already have been published while main
-                # was finishing. Its own event carries this causal continuation.
-                observed = await connection.scalar(
-                    select(message.c.id)
-                    .where(
-                        message.c.source_conversation_id == owner.scope_id,
-                        message.c.source == "action",
-                        message.c.trace["action_id"]
-                        .as_string()
-                        .in_(tuple(map(str, refs))),
-                    )
-                    .order_by(message.c.created_at, message.c.id)
-                    .limit(1)
-                )
-                if observed is not None or all(
-                    by_id[ref]["status"] in {"succeeded", "failed", "cancelled"}
-                    for ref in refs
-                ):
-                    state = "completed"
-            trace = {**target["trace"], "native_attempt_id": turn.attempt_id}
-            trace.pop("native_context_retry", None)
-            trace.pop("native_retry", None)
-            trace.pop("waiting_action_ids", None)
-            if state == "waiting" and refs:
-                trace["waiting_action_ids"] = sorted(map(str, refs))
-            if state in {"completed", "stopped"}:
-                trace["settlement"] = {
-                    "run_id": turn.attempt_id,
-                    "through_checkpoint": str(identifier),
-                    "conclusion_message_id": str(conclusion_id)
-                    if rendered.content is not None
-                    else None,
-                    "conclusion_kind": rendered.conclusion_kind,
-                    "outcome": rendered.outcome,
-                }
-            if len(canonical_json_bytes(trace)) > MAX_TRACE_BYTES:
-                raise NativeContentDefect("request settlement trace exceeds its bound")
-            await connection.execute(
-                update(message)
-                .where(message.c.id == identifier)
-                .values(
-                    request_state=state,
-                    native_retry_after=None,
-                    wait_reason=wait_reason if state == "waiting" else None,
-                    processed_at=timestamp
-                    if state in {"completed", "stopped"}
-                    else None,
-                    trace=trace,
-                )
-            )
-            if state in {"completed", "stopped"}:
-                completed.append(identifier)
-            settled_outcomes.append(
-                {
-                    "input_id": str(identifier),
-                    "disposition": {
-                        "completed": "complete",
-                        "stopped": "stop",
-                        "pending": "continue",
-                        "waiting": "waiting",
-                    }[state],
-                    "wait_reason": wait_reason if state == "waiting" else None,
-                    "action_refs": sorted(map(str, refs)) if state == "waiting" else [],
-                }
-            )
-        if rendered.content is not None:
-            await connection.execute(
-                insert(message).values(
-                    id=conclusion_id,
-                    role="assistant",
-                    text=rendered.content,
-                    source="native_final",
-                    home=home,
-                    memory_admitted=memory_is_admitted(connection),
-                    source_conversation_id=owner.scope_id,
-                    processed_at=timestamp,
-                    trace={"native_attempt_id": turn.attempt_id},
-                )
-            )
-            await enqueue_notice(
-                connection,
-                conclusion_id,
-                kind="question"
-                if rendered.outcome == "needs_input"
-                or (final.has_question and final.waits_for_owner)
-                or "send_request" in home
-                else "reply",
-            )
         await connection.execute(
             update(native_attempt)
             .where(native_attempt.c.id == attempt["id"])
@@ -2006,6 +1808,249 @@ async def commit_product(
             )
         )
     return ProductSettlement("committed", tuple(completed))
+
+
+def dispatch_reply(
+    result: DispatchCompleted | DispatchSuspended | NativeRejected,
+) -> NativeReply:
+    if isinstance(result, DispatchCompleted):
+        return NativeReply(
+            result.model_text, result.result["type"] == "Success", result
+        )
+    if isinstance(result, DispatchSuspended):
+        value = {
+            "type": "pending_action",
+            "action_ref": str(result.host_ref),
+            "waiting_for": result.waiting_for.value,
+        }
+        return NativeReply(canonical_json_bytes(value).decode(), True, result)
+    return NativeReply(result.text, False, result)
+
+
+async def publish_product(
+    connection: AsyncConnection,
+    owner: JarvisOwner,
+    attempt_id: str,
+    inputs: dict[UUID, RowMapping],
+    final: JarvisTerminal,
+    rendered: RenderedTerminal,
+    *,
+    workspace: WorkspaceHost | None,
+    interactive: bool = False,
+) -> tuple[list[UUID], list[dict[str, object]]]:
+    """Publish carrier-independent Jarvis results in the caller's transaction."""
+    statuses = {UUID(item.input_id): item for item in final.input_outcomes}
+    if not set(statuses).issubset(inputs):
+        raise NativeContentDefect(
+            "final dispositions name input without live delivered authority"
+        )
+    # The native final consumes its delivered event. Only an explicit
+    # continuation can ask the scheduler to open it again.
+    for identifier in inputs.keys() - statuses.keys():
+        statuses[identifier] = InputOutcome(
+            input_id=str(identifier),
+            disposition="complete",
+            wait_reason=None,
+            action_refs=[],
+        )
+    timestamp = datetime.now(UTC)
+    conclusion_id = uuid5(UUID(attempt_id), "product-conclusion")
+    completed: list[UUID] = []
+    stopping = tuple(
+        key for key, item in statuses.items() if item.disposition == "stop"
+    )
+    enrollment = None if workspace is None else workspace.enrollment()
+    drive_subject = None if enrollment is None else enrollment.subject
+    home: dict[str, object] = {}
+    if rendered.content is not None and not isinstance(final.response, Silent):
+        sources = await bind_sources(
+            connection,
+            owner.scope_id,
+            UUID(attempt_id),
+            set(statuses),
+            set(stopping),
+            final.sources,
+            enrollment,
+        )
+        present = final.response.present
+        source_bound = False
+        if present is not None and isinstance(present.ref, SourceRef):
+            index = present.ref.slot - 1
+            source_bound = (
+                index < len(sources)
+                and sources[index]["state"] == "available"
+                and final.sources[index].request_id == present.request_id
+            )
+        home = await _delivery_home(
+            connection,
+            owner.scope_id,
+            UUID(attempt_id),
+            present,
+            final.response.artifact_links,
+            stopping,
+            drive_subject=drive_subject,
+            source_bound=source_bound,
+        )
+        home["sources_v1"] = sources
+    if isinstance(final.response, Answered | Partial):
+        link = await _todo_result_home(
+            connection,
+            owner.scope_id,
+            UUID(attempt_id),
+            final.response,
+            tuple(statuses),
+            stopping,
+            drive_subject=drive_subject,
+        )
+        if link is not None:
+            home["todo_result"] = link
+    if rendered.content is not None:
+        send_request = (
+            final.response.send_request
+            if isinstance(final.response, Answered | Partial)
+            else None
+        )
+        drafts = await _draft_result_home(
+            connection,
+            owner.scope_id,
+            UUID(attempt_id),
+            tuple(statuses),
+            stopping,
+            send_request=send_request,
+        )
+        if send_request is not None and (
+            drafts is None or "send_request" not in drafts
+        ):
+            LOGGER.warning(
+                "native send review omitted: attempt=%s action=%s",
+                UUID(attempt_id),
+                send_request,
+            )
+        if drafts is not None:
+            home.update(drafts)
+    if stopping:
+        await cancel_unentered_actions(connection, stopping, timestamp)
+    settled_outcomes: list[dict[str, object]] = []
+    for identifier, disposition in statuses.items():
+        target = inputs[identifier]
+        state = {
+            "complete": "completed",
+            "continue": "pending",
+            "waiting": "waiting",
+            "stop": "stopped",
+        }[disposition.disposition]
+        if interactive and state == "pending":
+            state = "waiting"
+            disposition = InputOutcome(
+                input_id=str(identifier),
+                disposition="waiting",
+                wait_reason="owner_input",
+                action_refs=[],
+            )
+        refs: set[UUID] = set(map(UUID, disposition.action_refs))
+        wait_reason = disposition.wait_reason
+        if wait_reason == "external_reconciliation":
+            component = await causal_component_ids(connection, (identifier,))
+            actions = (
+                (
+                    await connection.execute(
+                        select(action)
+                        .where(action.c.origin_message_id.in_(component))
+                        .order_by(action.c.id)
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            by_id = {item["id"]: item for item in actions}
+            if not refs or not refs.issubset(by_id):
+                raise NativeContentDefect("waiting disposition named a foreign action")
+            # A delayed outcome may already have been published while main
+            # was finishing. Its own event carries this causal continuation.
+            observed = await connection.scalar(
+                select(message.c.id)
+                .where(
+                    message.c.source_conversation_id == owner.scope_id,
+                    message.c.source == "action",
+                    message.c.trace["action_id"].as_string().in_(tuple(map(str, refs))),
+                )
+                .order_by(message.c.created_at, message.c.id)
+                .limit(1)
+            )
+            if observed is not None or all(
+                by_id[ref]["status"] in {"succeeded", "failed", "cancelled"}
+                for ref in refs
+            ):
+                state = "completed"
+        trace = {**target["trace"], "native_attempt_id": attempt_id}
+        trace.pop("native_context_retry", None)
+        trace.pop("native_retry", None)
+        trace.pop("waiting_action_ids", None)
+        if state == "waiting" and refs:
+            trace["waiting_action_ids"] = sorted(map(str, refs))
+        if state in {"completed", "stopped"}:
+            trace["settlement"] = {
+                "run_id": attempt_id,
+                "through_checkpoint": str(identifier),
+                "conclusion_message_id": str(conclusion_id)
+                if rendered.content is not None
+                else None,
+                "conclusion_kind": rendered.conclusion_kind,
+                "outcome": rendered.outcome,
+            }
+        if len(canonical_json_bytes(trace)) > MAX_TRACE_BYTES:
+            raise NativeContentDefect("request settlement trace exceeds its bound")
+        await connection.execute(
+            update(message)
+            .where(message.c.id == identifier)
+            .values(
+                request_state=state,
+                native_retry_after=None,
+                wait_reason=wait_reason if state == "waiting" else None,
+                processed_at=timestamp if state in {"completed", "stopped"} else None,
+                trace=trace,
+            )
+        )
+        if state in {"completed", "stopped"}:
+            completed.append(identifier)
+        settled_outcomes.append(
+            {
+                "input_id": str(identifier),
+                "disposition": {
+                    "completed": "complete",
+                    "stopped": "stop",
+                    "pending": "continue",
+                    "waiting": "waiting",
+                }[state],
+                "wait_reason": wait_reason if state == "waiting" else None,
+                "action_refs": sorted(map(str, refs)) if state == "waiting" else [],
+            }
+        )
+    if rendered.content is not None:
+        await connection.execute(
+            insert(message).values(
+                id=conclusion_id,
+                role="assistant",
+                text=rendered.content,
+                source="native_final",
+                home=home,
+                memory_admitted=memory_is_admitted(connection),
+                source_conversation_id=owner.scope_id,
+                processed_at=timestamp,
+                trace={"native_attempt_id": attempt_id},
+            )
+        )
+        await enqueue_notice(
+            connection,
+            conclusion_id,
+            kind="question"
+            if rendered.outcome == "needs_input"
+            or (final.has_question and final.waits_for_owner)
+            or "send_request" in home
+            else "reply",
+        )
+    return completed, settled_outcomes
 
 
 async def _product_inputs(

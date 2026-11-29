@@ -466,7 +466,7 @@ function discuss(ref, title, origin) {
 }
 async function request(path, { allowServerError = false, ...options } = {}) {
   const headers = new Headers(options.headers);
-  headers.set("X-Jarvis-Viewer-Contract", "one-main-v1");
+  headers.set("X-Jarvis-Viewer-Contract", "one-main-v2");
   const response = await fetch(path, { redirect: "manual", cache: "no-store", ...options, headers });
   if (response.type === "opaqueredirect" || [401, 403].includes(response.status)) {
     if (!loginRequired) {
@@ -991,6 +991,41 @@ function merge(items) {
   restoreChatAnchor(anchor);
 }
 
+function showNativePermission(permission) {
+  const node = $("native-permission");
+  if (node.dataset.id === (permission?.id || "")) return;
+  node.dataset.id = permission?.id || "";
+  node.replaceChildren();
+  node.hidden = !permission;
+  if (!permission) return;
+  const label = permission.target ? permission.action + " " + permission.target : permission.action;
+  const description = el("p", label);
+  const status = el("p");
+  status.setAttribute("role", "status");
+  node.append(description, status);
+  for (const option of permission.options) {
+    const control = button(option.label, async () => {
+      for (const item of node.querySelectorAll("button")) item.disabled = true;
+      try {
+        const path = "/api/submissions/" + encodeURIComponent(permission.submission_id) +
+          "/permissions/" + encodeURIComponent(permission.id);
+        const response = await request(path, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ option_id: option.id }),
+        });
+        if (response.ok || response.status === 409) {
+          if (node.dataset.id === permission.id) showNativePermission(null);
+          return;
+        }
+      } catch { /* The owner can retry after reconnecting. */ }
+      if (node.dataset.id !== permission.id) return;
+      status.textContent = "could not send your choice";
+      for (const item of node.querySelectorAll("button")) item.disabled = false;
+    });
+    node.append(control);
+  }
+}
+
 async function messagePage(cursor) {
   const sequence = attention.reading();
   const data = await read("/api/messages" + (cursor ? "?before=" + encodeURIComponent(cursor) : ""),
@@ -1061,6 +1096,8 @@ async function messages(ver, paired) {
     throw error;
   }
 
+  showNativePermission(pages[0].permission);
+  $("agy-queue").hidden = !pages[0].agy_queued;
   if (initial && !latestId) {
     visitOpening = false;
     attention.page(data, data.sequence);

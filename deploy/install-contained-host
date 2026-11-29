@@ -407,3 +407,6 @@ for unit in "$stock_paid_unit" "$AGY_HOST_UNIT"; do
   printf '%s remains enabled but is unavailable. installed containment verification requires repair.\n' "$unit" >&2
 done
 printf 'contained binding installation completed for %s; jarvis remains stopped\n' "$commit"
+
+# Subscriber plumbing does not enable the socket or touch any account.
+"$release/deploy/install-antigravity-personal"

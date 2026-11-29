@@ -191,3 +191,17 @@ content and activity, records missed evidence and operational costs, and states
 what the results support. use a small meaningful evaluation; no framework or
 standing model tournament is implied. [historical import](memory-historical-import.md)
 remains separate deferred work.
+
+## candidate recall case from the hermes comparison, 2026-11-28
+
+a search for the earlier uniichat discussion returned an owner question beginning
+“what makes those?” (source record `6873f076-dbe8-44fc-80c1-261208dd1abf`).
+opening the complete event returned that question alone. the predecessor open tool
+accepts record identities or one event. it offers no way to read the preceding
+and following events in that conversation from the hit.
+
+compare the existing tools with a bounded window around the same source event.
+give a fresh agent the question and score whether it recovers the referent and
+cites the right original. include an interleaved conversation and a later
+correction. record tokens and tool calls alongside correctness. this is one
+observed discovery problem and a proposed experiment. [hermes retrieval experiment](https://github.com/NousResearch/hermes-agent/tree/v0.23.5/evals/session_search_schema)

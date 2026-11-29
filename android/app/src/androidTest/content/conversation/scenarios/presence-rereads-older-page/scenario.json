@@ -30,6 +30,15 @@
       ]
     },
     {
+      "on": "GET /api/messages/e49a6460-3165-5f39-aa43-44356dcec979",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-fr-move-block.json"
+        }
+      ]
+    },
+    {
       "on": "GET /api/todos?all=true",
       "then": [
         {

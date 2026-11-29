@@ -80,7 +80,7 @@ route across a test.
 | `about-binds-a-todo` | | `board-main`'s rows with nothing new, three todos with details and results | 9 |
 | `docket-cycles-owed` | | the owed 14:11 reply on screen; two owed blocks above it (saturday's gmail label, friday's google question); the plumber's reply asks and is not owed; the 13:07 reply, a result of `summary of the three papers` | 10 |
 | `google-asks-on-every-leaf` | `-shown`, `-answered` | `board-night`'s content; after `Allow once`, the round gone and its block `checking` | 11 |
-| `presence-rereads-older-page` | `-superseded` | 71 rows over thursday to saturday in two pages; friday's google block on page two, then closed when the grant is replaced on the laptop, which also makes the head page's three sources unavailable; presence answers a new 200 with the chat token unchanged | 12, presence half |
+| `presence-rereads-older-page` | `-superseded` | 71 rows over thursday to saturday in two pages; friday's google block on page two, and by id while it is owed, since its title can be read before page two loads; then closed when the grant is replaced on the laptop, which also makes the head page's three sources unavailable; presence answers a new 200 with the chat token unchanged | 12, presence half |
 | `tail-says-owner-work` | | the owner's request pending; presence moves received, reading mail, updating the calendar | 14, tail half |
 | `clear-and-undo` | `-cleared` | three new replies, each taller than the screen, so none is shown before the press | 15 |
 | `full-foot` | `-shown` | `board-main`'s rows (the docket), then mail work's round and its block, the newest row, new and the third owed (the consent line), todos for `§`, a six-line draft, two shared files | 17 |

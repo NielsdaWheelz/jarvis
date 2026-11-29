@@ -14,8 +14,6 @@ load and failed reads"). hours adds no format and no failure wording of its
 own; it adds only the first-load words of its own reads. examples are the
 shell's output for now = saturday 28 november 2026, 14:30.
 
-rows marked † rest on a question for the lead.
-
 ## slots
 
 | slot | form | example |
@@ -56,7 +54,8 @@ the board draws it and the lead kept it (2026-11-28): the leaf is a day, and
 | the title's read (`GET /api/messages/{id}`, not polled) had no answer or a 5xx. these three rows are the title read's one failure rule (conversation/copy.md, docket), on the row's second line | `a reply`, then `jarvis did not answer` and `again` | `needs a reply, jarvis did not answer`; `again`: `try again` |
 | that read answered 404 | `a reply`, then `this message is no longer available` (the message plate's words); no `again`, and the row is not pressable | `needs a reply, this message is no longer available` |
 | that read answered anything else, or an answer that does not parse | `a reply`, then `jarvis sent an answer this phone cannot use`; no `again` | `needs a reply, jarvis sent an answer this phone cannot use` |
-| presence's `google` wait | no row of its own; the foot's consent line carries it. the round's block, which the server records as the round opens, is an owed row like any block: `calendar · create event: google needs a choice before this can continue` (conversation/copy.md, consent) | |
+| presence's `google` wait | no row of its own; the foot's consent line carries it | |
+| the round's block, which the server records as the round opens (`consent_required`) | no row while the consent line shows: the line is the round (spec §3, foot 4; conversation/copy.md, docket). hours learns a block's state from the message it reads for the title; while the consent line shows, an owed row whose message is not yet read is not drawn, so the round's block never shows and then goes. with no consent line, an unread row stands as `a reply` at once. after the round, the block is a row only while it still needs you: expired, `calendar · create event: google’s question expired before you answered` | |
 
 an unread row has no stamp: presence's `owed` names only the message
 (`/m/{id}`), so its time is unknown until the read. `again` follows the
@@ -118,7 +117,7 @@ only when it is blocked or doing now (good.md, rule 1).
 | result row; follows to its message | `result` (kind, small caps) · `{label}` · `{stamp}`: `result · found the photo rules · 27 nov` | `result, found the photo rules, 27 november`; action: `go to it` |
 | a result's file; follows to the file's plate | `file` (kind) · `drive file`, then ` · page {n}` when the ref has a page: the conversation's delivered drive file | `file, drive file`, `file, drive file, page 4`; action: `open the file` |
 | no results | nothing: no heading, no line | |
-| results beyond the first fifty † | no control: the next page loads when the last result comes into view, appended below | |
+| results beyond the first fifty | no control: the next page loads when the last result comes into view, appended below | |
 | that page in flight | `opening earlier results` | |
 | that page had no answer or a 5xx (not polled) | `jarvis did not answer`, then `again` | `again`: `try again` |
 | that page answered 404 | `this todo is no longer available`; no `again` | |
@@ -130,8 +129,9 @@ only when it is blocked or doing now (good.md, rule 1).
 | an answer the phone cannot use | `jarvis sent an answer this phone cannot use`, then ` · checked {at}` when content stays | |
 | the todo is gone (404) | `this todo is no longer available` | |
 
-† 0117 keeps results' paging; ruling 3 leaves no word-control for it and §8
-no sort, so reaching the end is the act. older pages are not polled.
+0117 keeps results' paging; ruling 3 leaves no word-control for it and §8
+no sort, so reaching the end is the act (the lead, spec §11). older pages
+are not polled.
 
 ## colophon
 

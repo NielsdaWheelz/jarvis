@@ -7,9 +7,8 @@ slots: `{N}` a count, `{title}`, `{name}`, `{label}` as each section says.
 `—` in words means drawn, not written; an empty spoken cell means the words
 are spoken as written. spoken labels join parts with commas, and a visible
 `·` is spoken as a comma. "action:" is a click label a screen reader offers
-("double-tap to …"). rows marked † wait on a ruling listed under "open".
-rows marked "Drafts.kt" are strings that file produces; it is untouched (§6),
-so the foot shows them verbatim.
+("double-tap to …"). rows marked "Drafts.kt" are strings that file
+produces; it is untouched (§6), so the foot shows them verbatim.
 
 ## stream
 
@@ -111,7 +110,7 @@ what an owed block's docket row quotes.
 | needs you, reconnect | `{product} is not connected to jarvis` | |
 | needs you, verify, label left | `jarvis’s label is still on the message. take it off in gmail` | |
 | needs you, verify | `the original change still needs checking` | |
-| the remedy sort † | — `again`, except on a `consent_required` block | answer google: `ask google again`; reconnect: `check the connection`; verify: `check the result` |
+| the remedy sort | — `again` (§8: try again; here, a blocked google step), except on a `consent_required` block | answer google: `ask google again`; reconnect: `check the connection`; verify: `check the result` |
 | a `consent_required` block that needs you | no sort: that state lasts only while google's round is live, the foot's `¶ google is waiting` holds the choices, and a resume would answer 409 (workspace_blocks.py:538-541). after a choice the block reads `checking with google`; after deny, `request denied`; after the expiry, as expired above | |
 | after the sort: 202 | `checking with google` | |
 | after the sort: 409, reconnect | `{product} is still not connected to jarvis`: a resume with no grant answers 409 (workspace_blocks.py:529-531) | |
@@ -239,8 +238,8 @@ is Drafts.kt's text.
 | `remove` on a slip | — | `remove {name}` |
 | reference row | `§ {title}`: a todo's title, a work's title, a file's name, `page {n} of {name}`; until known, `a todo`, `proposal`, `original file`, `drive file`, `{slug, dashes as spaces} · edition {hash}` (shelf/copy.md forms). the one statement of what is bound: `about` itself shows no bound state | `about {title}` |
 | `remove` on the reference | — | `stop writing about {title}` |
-| a second reference over words † | `move these words from {old} to {new}?` | |
-| its answers † | `move` · `keep`, on hairlines as the composer's answers | |
+| a second reference over words | `move these words from {old} to {new}?` | |
+| its answers | `move` · `keep`, on hairlines as the composer's answers | |
 
 ### docket
 
@@ -271,7 +270,7 @@ own read shows the words and `again`.
 |---|---|---|
 | row, an owed reply | `¶ {its first line}`: `¶ the referee report is due monday, and nothing is written yet.` | `needs a reply, {stamp}: {title}`; action: `go to it` |
 | row, an owed block | `¶ {product} · {operation, _ as space}: {its needs-you words}`: `¶ calendar · update event: google’s question expired before you answered` | `needs a reply, {stamp}: {title}`; action: `go to it` |
-| row, a live round's block † | as any owed block: `¶ calendar · create event: google needs a choice before this can continue`, above the consent line's `¶ google is waiting`, which is where the choice is made | as any owed block |
+| row, a live round's block | none: while the consent line shows, the round's own `consent_required` block is not an owed row, here or on hours; the line is the round (spec §3, foot 4), and while it shows an owed row whose message is not yet read is not drawn. when the line goes, the block is listed only while it still needs you: expired, `¶ calendar · create event: google’s question expired before you answered` | |
 | row, an owed row not yet read | `¶ a reply` until its message is read (`GET /api/messages/{id}`), then as above; a failed or 404 read keeps `a reply` (the title's read, above) | `needs a reply`; action: `go to it` |
 | row, several off screen | the next one a tap reaches, newest first | `needs a reply, {i} of {N}, {stamp}: {title}` |
 
@@ -280,7 +279,8 @@ own read shows the words and `again`.
 the round always has a block in the stream beside it (`calendar · create
 event`, `google needs a choice before this can continue`, `¶` in its
 gutter, no sort). the line is where the choice is made; the block is its
-record and moves on when the round ends.
+record, no row of the docket or of hours while the line shows (docket), and
+moves on when the round ends.
 
 | where | words | spoken |
 |---|---|---|
@@ -346,7 +346,7 @@ record and moves on when the round ends.
     `update jarvis to continue` (the spec deletes the second wording);
     `couldn’t complete this after retrying` is `could not complete this after
     trying again`; the word buttons `resume {product}`, `check connection`,
-    `verify result` become one sort (open 1), so `google’s choice expired.
+    `verify result` become one sort, §8's `again`, so `google’s choice expired.
     resume to ask again`, `reconnect {product} to jarvis, then retry` and
     `remove jarvis’s pending label from the affected message in gmail, then
     verify` (Workspace.kt:193-198) say the fact first and name no control:
@@ -408,28 +408,4 @@ record and moves on when the round ends.
     `latest` / `next new reply`.
 24. the delivered edition's kind `artifact` (0127:221) is `work`: spec §3
     names the plate a work and the shell announces it `work, {title}`, so the
-    row and the plate it raises use one word (lead to confirm).
-
-## open
-
-these contradict or stretch the spec until the lead rules. they belong in
-`docs/issues/`; this unit may not write there.
-
-1. **a block's remedy needs a sort.** answering google again, checking a
-   connection and checking a result post an owner act (the block's resume).
-   §8's `again` means "re-read after a failed read", and no other sort fits;
-   without one, android cannot resume a block at all. proposal: widen
-   `again`'s row to "try a failed thing again: a read, or a blocked google
-   step", spoken as in the remedy row above. the rulings on `again` (§3,
-   freshness) speak of reads only.
-2. **the second-reference question.** §3 keeps the question ("asks, as
-   now"); ruling 3 names `move` / `keep` only for alerts. this copy reuses
-   that pair, since the foot is this unit's surface. the alternative is to
-   drop the question and let `about` replace the reference outright.
-3. **a live round is owed twice in the foot.** its block is an owed row, so
-   with the block off screen the docket reads `¶ calendar · create event:
-   google needs a choice before this can continue` above the consent line's
-   `¶ google is waiting`, and a docket tap goes to a block that holds no
-   choice. §3's docket rule names no exception, so this copy follows it.
-   proposal: the docket skips a `consent_required` block while the consent
-   line shows, since the line is the round and the block only its record.
+    row and the plate it raises use one word (the lead's ruling).

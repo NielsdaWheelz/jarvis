@@ -45,7 +45,7 @@ with a hardware keyboard, focus is a 1.5dp ink ring 2dp outside the target
 | clear | clear the new replies | hair `M12 6 18 12 12 18 6 12Z` · stem `M4.5 12h15` | clear the new replies |
 | undo | undo the clear | hair `M7.3 9.5A6 6 0 1 1 7.3 15.5` · stem `M7.3 9.5V5.4` · hair `M7.3 9.5h4.1` | take the clear back |
 | exit | open outside jarvis | hair `M7 17 17 7` · hair `M9.5 7H17` · stem `M17 7v7.5` | open outside the app |
-| again | try again | hair `M16.7 9.5A6 6 0 1 0 16.7 15.5` · stem `M16.7 9.5V5.4` · hair `M16.7 9.5h-4.1` | re-read after a failed read |
+| again | try again | hair `M16.7 9.5A6 6 0 1 0 16.7 15.5` · stem `M16.7 9.5V5.4` · hair `M16.7 9.5h-4.1` | try again: re-read after a failed read; retry a blocked google step |
 | find | find a file | hair `M4.75 10.5a5.75 5.75 0 1 0 11.5 0a5.75 5.75 0 1 0 -11.5 0` (board: `circle cx 10.5 cy 10.5 r 5.75`) · stem `M14.7 14.7 19.2 19.2` | search the listing |
 | save | keep a copy on this phone | stem `M12 4.5V16` · stem `M6.6 10.6 12 16` · hair `M17.4 10.6 12 16` · hair `M6 19.8h12` | keep a copy on the phone |
 | before | previous page | hair `M14.5 6 9 12` · stem `M9 12l5.5 6` | pdf page |

@@ -298,7 +298,9 @@ fallback would be as true.
 | that line before its message is read (`GET /api/messages/{id}`, always: a plate has no history, spec §7) | caps `message` · `a reply` | `message, a reply` |
 | that read failed, or answered 404 | the title read's failure rule, stated once beside the title rule (conversation/copy.md, docket): `a reply`, then the shell's words for the failure; after no answer or a 5xx the plate's `again` re-reads it; a 404 reads `this message is no longer available` and the line is not pressable | `message, a reply, {the failure's words}` |
 | no delivering message (`message_id: null`) | (no line) | |
-| the discussion read failed (0123:100: it affects this line alone) | caps `message` · the shell's `jarvis did not answer`; the plate's `again` re-reads it | |
+| the discussion read had no answer or a 5xx (0123:100: a failure affects this line alone) | caps `message` · the shell's `jarvis did not answer`; the plate's `again` re-reads it | |
+| the discussion read answered 404 (the edition is gone from the catalog, `home_http.py:484-488`) | caps `message` · the 404's words, `this edition is no longer published`; no `again` | |
+| the discussion read's answer not usable | caps `message` · the shell's `jarvis sent an answer this phone cannot use`; no `again` | |
 | edition or work 404 | `this edition is no longer published` | |
 | `about` | | `write to jarvis about this edition` |
 | `exit` | | `open this edition in the browser` |
@@ -496,8 +498,8 @@ from the words in `src/main` and from the boards.
 
 ## rulings
 
-the lead's rulings of 2026-11-28 (spec §3, §11), as they land here. the six
-questions this file put to the lead are settled by them:
+the lead's rulings (spec §3, §11), as they land here. they settle the six
+questions this file put to the lead, all but the one still marked:
 
 - **origin status** (R15: the unit that owns the surface owns its words).
   `originStatus` is in Plates.kt (spec §6), this unit's file, so the table
@@ -512,15 +514,16 @@ questions this file put to the lead are settled by them:
   `{speaker} {at}`.
 - **answers** (R4). `again` only where a retry can succeed; a 400, 404,
   413, 415 or 424, and an answer the phone cannot parse, show their words
-  alone. a changed version (a file's stale cursor) and a rate limit keep
-  `again`; the shell's failure rows name both (lead to confirm: R4 lists
-  only no answer, a 5xx and a stale cursor).
+  alone. a changed version (409, a file's stale cursor) and a rate limit
+  (429) keep `again`, since a retry can succeed (the lead); the shell's
+  failure rows name both. a 404 from a work's discussion read shows the
+  404's words and no `again`.
 - **the shelf's colophon** (spec §3 gives one to hours alone; R15). none.
   each failure carries its own `checked {at}` where it happened (R3).
 - **`work`** (spec §3 names the plate a work; the shell announces it `work,
   {title}`). the conversation's delivered edition is printed `work ·
-  {label}` too, so the row and the plate it raises use one word (lead to
-  confirm: 0127:221 records `artifact`).
+  {label}` too, so the row and the plate it raises use one word (the lead's
+  ruling; 0127:221 recorded `artifact`).
 
 also applied: R1 (the work plate's message line takes the owed rows' title
 rule, `a reply` until read); R3 (`checked` is the device clock); R5 (`close

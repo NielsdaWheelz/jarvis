@@ -6,8 +6,9 @@ words is spoken as a comma. months are spoken in full.
 
 ## times and dates
 
-the app's one time vocabulary (R2): every unit names one of these forms and
-writes no pattern of its own. 24-hour, in the device zone, built from date
+the app's one time vocabulary (R2): every unit names one of these seven forms
+and writes no pattern of its own. R2 listed five; the lead names `{day head}`
+and `{elapsed}` beside them. 24-hour, in the device zone, built from date
 parts, never a locale pattern. `{at}`, `{stamp}` and `{due}` use short months,
 `jan feb mar apr may jun jul aug sep oct nov dec`; `{day head}` and `{full
 when}` use full weekdays and full months, lowercase. the examples take now as
@@ -101,8 +102,9 @@ gives it a year.
 ### unreachable on this server
 
 0126 has words for these, and the client draws them, but nothing on the
-server produces them. they get no fixture and no row above. the dead
-branches are listed for the lead to cut on both sides or keep knowingly.
+server produces them. they get no fixture and no row above. the table stays
+here; the lead records the dead branches under `docs/issues/`, to cut on
+both sides or keep knowingly.
 
 | state | why it cannot occur | dead branches |
 | --- | --- | --- |
@@ -157,20 +159,20 @@ that drive answers, and neither borrows presence's verbs.
 | the same, old content kept | `jarvis did not answer · checked {at}` | |
 | the same, on a read that is not polled | the row above that applies, then `again` | `again`: `try again` |
 | on drive, a 502 `drive_unavailable`: jarvis answered, and google failed or gave it nothing it could use (home_drive.py:178, 242-246, 430, 468) | `google drive did not answer`, with ` · checked {at}` when old content is kept; then `again` | `again`: `try again` |
-| an answer this phone cannot use: a 4xx other than 401, 403, 404 and 426, or a body its parser refuses | `jarvis sent an answer this phone cannot use`, with ` · checked {at}` when old content is kept; never `again` | |
+| an answer this phone cannot use: a 4xx other than 401, 403, 404 and 426 that no more specific row names, or a body its parser refuses. a more specific row wins: drive's own for 400, 409, 413, 415, 424 and 429 (shelf/copy.md, drive problems); Drafts.kt's for a send, its 409 and its refusals 400, 413, 422 and 426 (Drafts.kt:311-322); the conversation's for a block's remedy and google's question | `jarvis sent an answer this phone cannot use`, with ` · checked {at}` when old content is kept; never `again` | |
 | a 404 (the thing is gone) | the owning unit's words, e.g. `this todo is no longer available` (hours), `source unavailable` (shelf); no `checked`, no `again` | |
 | a stale drive cursor | the shelf's words, then `again` | `again`: `start the listing over` |
-| on drive, a changed file version (a file's stale cursor) or a rate limit (it lifts) | the shelf's words, then `again` | `again`: `try again` |
+| on drive, a changed file version (409, a file's stale cursor) or a rate limit (429, it lifts) | the shelf's words, then `again` | `again`: `try again` |
 | hours' colophon, the one colophon (spec §3; the shelf has none) | `checked {at}` | |
 
 `again` is offered only where a retry can succeed: no answer, a 5xx, a stale
-cursor (R4), and on drive a changed version and a rate limit, which are of
-the same kind (lead to confirm: R4 lists the first three). a definitive
-answer shows its words alone: for a read, a 404's words, the update page for
-a 426, the unusable-answer row, or drive's own words for a 400, 413, 415 or
-424; for a write (400, 413, 415), Drafts.kt's own words (R11). 401 and 403 reach none of these
-rows: a refused read reports to `ChatHistory.rejectAccess` (§5.4), and the
-page reads `signed out`.
+cursor (R4), and on drive a changed version (409) and a rate limit (429),
+which are of the same kind (the lead). a definitive answer shows its words
+alone: for a read, a 404's words, the update page for a 426, the
+unusable-answer row, or drive's own words for a 400, 413, 415 or 424; for a
+send's 400, 413, 422 or 426, Drafts.kt's own words (R11). 401 and 403 reach
+none of these rows: a refused read reports to `ChatHistory.rejectAccess`
+(§5.4), and the page reads `signed out`.
 
 `checked {at}` is the device clock at the last read that succeeded, the
 moment what is on screen was current (R3). it is never a server field such
@@ -330,15 +332,8 @@ check whether your message arrived` (329).
 
 ## open
 
-the lead's rulings of 2026-11-28 (spec §3, §11) settle the earlier list. what
-remains:
+the lead's rulings (spec §3, §11) settle the earlier list. what remains:
 
-1. R2 names `{clock}`, `{at}`, `{stamp}`, `{due}` and `{full when}`. this file
-   also keeps `{day head}`, which `{full when}` is built from and which the
-   day heads and hours' masthead (R13) need, and `{elapsed}`, 0126's tail
-   duration. lead to confirm.
-2. the dead branches under "unreachable" want a `docs/issues/` record; this
-   unit may not write there.
-3. proposed to the owner, not adopted: `{at}` in the coming six days as
+1. proposed to the owner, not adopted: `{at}` in the coming six days as
    `{weekday} {clock}` (`reset reported tuesday 09:00`). it reads faster than
    a date, but it amends 0126's words, which are the owner's.

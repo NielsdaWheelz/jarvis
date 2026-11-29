@@ -1018,13 +1018,17 @@ pb_, eb = presence("2026-11-28 14:30:09.640512", rs, owed=owed_after)
 assert pa["chat"] == pb_["chat"]
 older = f"GET /api/messages?before={quote(before[0]['next_before'], safe="_-!.~'()*")}"
 assert after[0]["next_before"] == before[0]["next_before"]
-for name, state, body, etag in (("presence-rereads-older-page", before, pa, ea),
-                                ("presence-rereads-older-page-superseded", after, pb_, eb)):
+for name, state, owed, body, etag in (("presence-rereads-older-page", before, owed_before, pa, ea),
+                                      ("presence-rereads-older-page-superseded", after, owed_after, pb_, eb)):
+    # an owed row on no first page has its title read by id (spec §3): friday's block, until it closes
+    head = {i["id"] for i in state[0]["items"]}
+    mroutes, mfiles = message_routes([n for n in owed if POOL[n].id not in head])
     scenario(name, rs, [
         ("GET /api/messages", [ok("messages.json")]),
         (older, [ok("messages-older.json")]),
         ("GET /api/presence", [presence_entry("presence.json", etag)]),
-    ], {"messages.json": state[0], "messages-older.json": state[1], "presence.json": body})
+        *mroutes,
+    ], {"messages.json": state[0], "messages-older.json": state[1], "presence.json": body, **mfiles})
 
 # test 14 (tail half): owner-work words, only in the tail
 rs = rows("sa-brief", "sa-photo-q", "sa-photo", "sa-referee-noted", "tail-q")

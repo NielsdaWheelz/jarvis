@@ -59,8 +59,10 @@ each rule: good, then bad.
 9. **a spoken label says what pressing does here.** a sort names its thing,
    since hours can hold several of one sort at once; a row's action is the
    act alone, since the row's label already names it. commas, never `·`; a
-   sort is never labelled with its own name. the one exception is the shell's
-   `again`, spoken `try again` straight after its failure words.
+   sort is never labelled with its own name. the exceptions are the three
+   leaf sorts, spoken `hours`, `conversation` and `shelf` as tabs, since a
+   tab's name is its leaf, and the shell's `again`, spoken `try again`
+   straight after its failure words.
    `write to jarvis about renew passport` · `open the week ahead in the
    browser` · `go to it`.
    `about` · `section sign button` · `open in browser` · `about, selected`

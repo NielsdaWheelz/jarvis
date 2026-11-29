@@ -1,5 +1,6 @@
 package dev.niels.jarvis
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,17 +13,23 @@ import android.os.Build
 import android.os.RemoteException
 import android.os.ext.SdkExtensions
 import android.util.Size
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,19 +39,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.pdf.PdfPasswordException
 import androidx.pdf.SandboxedPdfLoader
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import kotlin.math.ceil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -363,3 +378,226 @@ private suspend fun previewOriginal(context: Context, original: LocalPreview, nu
             Preview(number, problem = "preview unavailable")
         }
     }
+
+@Composable
+internal fun SourcePane(route: Route.Source, api: HomeApi, refresh: Int, auth: Int, navigate: (Route) -> Unit, back: (() -> Unit)?) {
+    val context = LocalContext.current
+    var visible by remember { mutableStateOf(false) }
+    var visit by remember { mutableIntStateOf(0) }
+    var source by remember(route, auth) { mutableStateOf<JSONObject?>(null) }
+    var failure by remember(route, auth) { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(route, auth) {
+        visible = true
+        onPauseOrDispose {
+            visit++
+            visible = false
+            source = null
+            failure = null
+        }
+    }
+    LaunchedEffect(route, refresh, auth, visit, visible, retry) {
+        if (!visible) return@LaunchedEffect
+        val requestVisit = visit
+        try {
+            val result = withTimeout(15_000) { api.read("/api/messages/${route.reply}/sources/${route.slot}") }
+                ?: JSONObject().put("state", "unavailable")
+            if (!visible || visit != requestVisit) return@LaunchedEffect
+            source = result
+            failure = null
+        } catch (_: TimeoutCancellationException) {
+            source = null
+            failure = "could not check source"
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: ViewerUpdateRequired) {
+            source = null
+            failure = UpdateViewerMessage
+        } catch (_: IOException) {
+            source = null
+            failure = "could not check source"
+        }
+    }
+    Pane {
+        val data = source
+        if (failure != null || data?.string("state") == "unavailable") {
+            BodyStatus(failure ?: "source unavailable")
+            if (failure != UpdateViewerMessage) TextButton(onClick = { retry++ }) { Text("retry") }
+        } else if (visible && data?.string("state") == "available") {
+            val coverage = data.getJSONObject("coverage")
+            val kind = data.getString("kind")
+            Heading(when (coverage.getString("kind")) {
+                "preview" -> "email preview"
+                "event" -> "calendar occurrence"
+                else -> "email excerpt"
+            })
+            Text("observed " + formattedTime(data.getString("observed_at"), "UTC"))
+            for (field in data.objects("fields")) {
+                SelectionContainer { Text(field.getString("label") + " · " + field.getString("value")) }
+            }
+            if (coverage.string("passage") == "missing") BodyStatus("exact passage unavailable")
+            val omissions = coverage.optJSONArray("omissions")
+            for (i in 0 until (omissions?.length() ?: 0)) BodyStatus(omissions!!.getString(i))
+            val focus = data.optJSONObject("focus")
+            val segments = data.objects("segments")
+            segments.forEachIndexed { index, segment ->
+                val part = segment.getString("part")
+                val digest = segment.getString("digest")
+                val start = segment.getLong("start")
+                key(part, digest, start) {
+                    val previous = segments.getOrNull(index - 1)
+                    if (previous != null && previous.getString("part") == part &&
+                        previous.getString("digest") == digest && previous.getLong("end") < start
+                    ) {
+                        Text(
+                            "unread bytes ${previous.getLong("end") + 1}–$start",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (segment.string("observed_at") != data.string("observed_at"))
+                        Text("observed " + formattedTime(segment.string("observed_at"), "UTC"))
+                    SourceSegment(segment, focus)
+                }
+            }
+            data.string("original_url")?.let(Uri::parse)?.takeIf {
+                it.scheme == "https" && it.userInfo == null &&
+                    it.host == (if (kind == "mail") "mail.google.com" else "calendar.google.com")
+            }?.let { uri ->
+                TextButton(onClick = {
+                    try { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                    catch (_: ActivityNotFoundException) { Toast.makeText(context, "browser unavailable", Toast.LENGTH_SHORT).show() }
+                }) { Text(if (kind == "mail") "open current in gmail" else "open current in calendar") }
+            }
+        } else if (visible) CircularProgressIndicator()
+        if (back == null) TextButton(onClick = { navigate(Route.Message(route.reply)) }) { Text("back to message") }
+    }
+}
+
+@Composable
+private fun SourceSegment(segment: JSONObject, focus: JSONObject?) {
+    val text = segment.getString("text")
+    val start = segment.getInt("start")
+    val end = segment.getInt("end")
+    val bytes = remember(text) { text.toByteArray(Charsets.UTF_8) }
+    val range = focus?.takeIf { it.string("part") == segment.string("part") && it.string("digest") == segment.string("digest") }
+        ?.let {
+            val from = maxOf(start, it.getInt("start"))
+            val to = minOf(end, it.getInt("end"))
+            if (from >= to || end - start != bytes.size) null
+            else bytes.decodeToString(0, from - start).length until bytes.decodeToString(0, to - start).length
+        }
+    val highlighted = buildAnnotatedString {
+        append(text)
+        if (range != null && !range.isEmpty()) addStyle(SpanStyle(background = MaterialTheme.colorScheme.tertiaryContainer), range.first, range.last + 1)
+    }
+    val bring = remember { BringIntoViewRequester() }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var positioned by rememberSaveable { mutableStateOf(false) }
+    SelectionContainer {
+        Text(highlighted, Modifier.bringIntoViewRequester(bring), onTextLayout = { layout = it })
+    }
+    LaunchedEffect(layout, range) {
+        if (!positioned && range != null && !range.isEmpty() && focus?.getInt("start") in start until end) {
+            val bounds: Rect = layout?.getBoundingBox(range.first) ?: return@LaunchedEffect
+            bring.bringIntoView(bounds)
+            positioned = true
+        }
+    }
+}
+
+@Composable
+internal fun TablePane(route: Route.Table, api: HomeApi, reload: Pair<Int, Int>, signIn: () -> Unit, navigate: (Route) -> Unit, back: (() -> Unit)?) {
+    val path = "/api/messages/${route.message}"
+    Read(path, reload, signIn, { api.read(path) }) { message ->
+        Pane {
+            val markdown = message?.getString("text")?.let { remember(it) { MessageDocument(it) } }
+            val table = markdown?.tables?.entries?.find { it.value == (route.ordinal to route.digest) }?.key
+            if (table == null) BodyStatus("table unavailable")
+            else {
+                Heading("table ${route.ordinal}")
+                MarkdownTable(table, null, reader(message, navigate))
+            }
+            if (back == null) TextButton(onClick = { navigate(Route.Message(route.message)) }) { Text("back to message") }
+        }
+    }
+}
+
+internal data class Edition(
+    val ref: DiscussionRef.Artifact, val title: String, val description: String?, val change: String?,
+    val date: String?, val current: Boolean,
+)
+
+internal data class Work(val editions: List<Edition>) {
+    fun label(edition: Edition): String {
+        val siblings = editions.filter { it.date == edition.date && it != edition }
+        val revision = edition.ref.revision
+        val prefixSize = siblings.maxOfOrNull { revision.commonPrefixWith(it.ref.revision).length + 1 } ?: 0
+        return listOfNotNull(
+            edition.date,
+            if (edition.date == null || siblings.isNotEmpty()) "edition " + revision.take(maxOf(8, prefixSize)) else null,
+            if (edition.current) "current" else null,
+        ).joinToString(" · ")
+    }
+}
+
+internal suspend fun HomeApi.work(slug: String): Work? {
+    val data = read("/api/artifacts/$slug") ?: return null
+    val current = data.getString("current")
+    val timezone = data.getString("timezone")
+    return Work(data.getJSONArray("editions").objects().map {
+        val revision = it.getString("rev")
+        Edition(DiscussionRef.Artifact(slug, revision), it.getString("title"), it.string("description"),
+            it.string("change"), publicationDate(it.string("published_at"), timezone), revision == current)
+    })
+}
+
+@Composable
+internal fun ArtifactPane(
+    route: Route.Artifact, api: HomeApi, reload: Pair<Int, Int>, signIn: () -> Unit, activity: Activity,
+    resolve: (Route) -> Unit, navigate: (Route) -> Unit, discuss: (DiscussionRef?) -> Unit,
+) {
+    var opened by rememberSaveable { mutableStateOf(false) }
+    var browserError by rememberSaveable { mutableStateOf(false) }
+    Read(route.slug, reload, signIn, { api.work(route.slug) }) { work ->
+        Pane {
+            val current = work?.editions?.find { it.current }
+            if (route.revision == null && current != null) {
+                LaunchedEffect(current.ref) { resolve(current.ref.route()) }
+                BodyStatus("opening current edition")
+                return@Pane
+            }
+            val edition = work?.editions?.find { it.ref.revision == route.revision }
+            if (work == null || edition == null) {
+                BodyStatus("this edition is no longer available")
+                return@Pane
+            }
+            val pin = edition.ref.route()
+            val open = { browserError = !Routes.openInBrowser(activity, pin) }
+            LaunchedEffect(pin) {
+                if (!opened) {
+                    opened = true
+                    open()
+                }
+            }
+            Heading(edition.title)
+            Text(work.label(edition))
+            edition.description?.let { Text(it) }
+            edition.change?.let { Text(it) }
+            if (browserError) BodyStatus("browser unavailable")
+            TextButton(onClick = open) { Text(if (browserError) "retry opening this edition in browser" else "open this edition in browser") }
+            TextButton(onClick = {
+                activity.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText(edition.title, Routes.url(pin).toString()))
+            }) { Text("copy edition link") }
+            if (current != null && !edition.current) TextButton(onClick = { navigate(current.ref.route()) }) { Text("open current edition") }
+            TextButton(onClick = { discuss(edition.ref) }) { Text("discuss this edition") }
+            val path = "/api/artifacts/" + route.slug + "/" + edition.ref.revision + "/discussion"
+            Read(path, reload, signIn, { api.read(path) }) { delivery ->
+                delivery?.string("message_id")?.takeIf(::canonicalUuid)?.let { id ->
+                    TextButton(onClick = { navigate(Route.Message(id)) }) { Text("open chat message") }
+                }
+            }
+        }
+    }
+}

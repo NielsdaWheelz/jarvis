@@ -23,8 +23,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +34,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -63,7 +66,19 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONException
+import org.json.JSONObject
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -246,4 +261,84 @@ internal fun ChatDock(
             }
         }
     }
+}
+
+@Composable
+internal fun WorkspaceApprovalPanel(api: HomeApi, authRevision: Int) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    var current by remember(authRevision) { mutableStateOf<WorkspaceApproval?>(null) }
+    var submitted by remember(authRevision) { mutableStateOf<String?>(null) }
+    var status by remember(authRevision) { mutableStateOf<String?>(null) }
+    LaunchedEffect(lifecycle, api, authRevision) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                while (true) {
+                    current = try {
+                        api.pendingApproval()
+                    } catch (_: IOException) {
+                        null
+                    } catch (_: JSONException) {
+                        null
+                    } catch (_: java.time.DateTimeException) {
+                        null
+                    }
+                    delay(1500)
+                }
+            } finally {
+                current = null
+            }
+        }
+    }
+    val form = current?.takeIf { it.id != submitted }
+    if (form == null) {
+        status?.let { Text(it) }
+        return
+    }
+    fun respond(choice: String?) {
+        if (submitted == form.id || current?.id != form.id) return
+        submitted = form.id
+        if (!form.expires.isAfter(Instant.now())) {
+            status = "google’s question expired"
+            return
+        }
+        status = "recording your choice…"
+        scope.launch {
+            val body = JSONObject().put("choice", choice ?: JSONObject.NULL).toString().toRequestBody(jsonMedia)
+            status = try {
+                api.request("$approvals/${form.id}", "POST", body).use { response ->
+                    when (response.code) {
+                        204 -> if (choice == null) "cancellation recorded" else "choice recorded"
+                        409 -> "this question was already answered or replaced"
+                        410 -> "google’s question expired"
+                        else -> "your choice is unconfirmed"
+                    }
+                }
+            } catch (_: IOException) {
+                "your choice is unconfirmed"
+            }
+        }
+    }
+    WorkspaceApprovalDialog(form, ::respond)
+}
+
+@Composable
+internal fun WorkspaceApprovalDialog(form: WorkspaceApproval, respond: (String?) -> Unit) {
+    val local = DateTimeFormatter.ofPattern("HH:mm:ss z").withZone(ZoneId.systemDefault()).format(form.expires)
+    AlertDialog(
+        onDismissRequest = { respond(null) },
+        properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text("google needs your choice") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("${form.product} · ${form.operation}")
+                Text(form.prompt)
+                Text("expires at $local")
+                form.choices.forEach { (value, label) ->
+                    TextButton(onClick = { respond(value) }) { Text(label) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { respond(null) }) { Text("cancel request") } },
+    )
 }

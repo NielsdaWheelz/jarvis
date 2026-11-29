@@ -1,6 +1,5 @@
 package dev.niels.jarvis
 
-import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,24 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.service.notification.StatusBarNotification
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationCompat
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
@@ -523,62 +505,5 @@ private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { conti
     addOnCompleteListener { task ->
         if (task.isSuccessful) continuation.resume(task.result)
         else continuation.resumeWithException(IOException("push registration unavailable"))
-    }
-}
-
-@Composable
-internal fun PhoneSetupAction(phone: PhoneAlerts, signIn: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val setup by phone.setup.collectAsState()
-    var changing by remember { mutableStateOf(false) }
-    var permissionGeneration by remember { mutableStateOf<String?>(null) }
-
-    fun perform(operation: suspend () -> Unit) {
-        changing = true
-        scope.launch {
-            try {
-                operation()
-            } finally {
-                changing = false
-            }
-        }
-    }
-
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val generation = permissionGeneration
-        permissionGeneration = null
-        if (generation != null) {
-            perform { if (granted) phone.connect(generation) else phone.denied() }
-        }
-    }
-    val action = setup ?: return
-    Column(Modifier.padding(horizontal = 12.dp)) {
-        if (action.movesAlerts) Text("enabling here moves future alerts to this phone.")
-        val label = when (action.repair) {
-            SetupRepair.SETTINGS -> "open notification settings"
-            SetupRepair.SIGN_IN -> "sign in to finish alert setup"
-            SetupRepair.RETRY -> "retry alert setup"
-            null -> "enable alerts on this phone"
-        }
-        if (action.repair == SetupRepair.SETTINGS) Text("notifications are blocked on this phone.")
-        if (action.repair == SetupRepair.RETRY) Text("alert setup is unconfirmed.")
-        TextButton(enabled = !changing && permissionGeneration == null, onClick = {
-            when {
-                action.repair == SetupRepair.SIGN_IN -> signIn()
-                action.repair == SetupRepair.SETTINGS && !phone.hasPermission() ->
-                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                action.generation == null -> perform { phone.refresh(true) }
-                else -> perform {
-                    if (!phone.begin(action.generation)) return@perform
-                    if (phone.hasPermission()) phone.connect(action.generation)
-                    else {
-                        permissionGeneration = action.generation
-                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                }
-            }
-        }) { Text(label) }
     }
 }

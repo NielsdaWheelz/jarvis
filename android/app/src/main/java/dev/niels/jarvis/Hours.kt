@@ -1,10 +1,15 @@
 package dev.niels.jarvis
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.interaction.DragInteraction
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,11 +26,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -41,6 +48,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.time.Instant
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal class TodoReads {
@@ -322,4 +330,61 @@ private fun controlFocus(id: String, pending: String?, focused: (String) -> Unit
         .onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
         .focusRequester(requester)
         .onFocusChanged { if (it.isFocused) focused(id) }
+}
+
+@Composable
+internal fun PhoneSetupAction(phone: PhoneAlerts, signIn: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val setup by phone.setup.collectAsState()
+    var changing by remember { mutableStateOf(false) }
+    var permissionGeneration by remember { mutableStateOf<String?>(null) }
+
+    fun perform(operation: suspend () -> Unit) {
+        changing = true
+        scope.launch {
+            try {
+                operation()
+            } finally {
+                changing = false
+            }
+        }
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val generation = permissionGeneration
+        permissionGeneration = null
+        if (generation != null) {
+            perform { if (granted) phone.connect(generation) else phone.denied() }
+        }
+    }
+    val action = setup ?: return
+    Column(Modifier.padding(horizontal = 12.dp)) {
+        if (action.movesAlerts) Text("enabling here moves future alerts to this phone.")
+        val label = when (action.repair) {
+            SetupRepair.SETTINGS -> "open notification settings"
+            SetupRepair.SIGN_IN -> "sign in to finish alert setup"
+            SetupRepair.RETRY -> "retry alert setup"
+            null -> "enable alerts on this phone"
+        }
+        if (action.repair == SetupRepair.SETTINGS) Text("notifications are blocked on this phone.")
+        if (action.repair == SetupRepair.RETRY) Text("alert setup is unconfirmed.")
+        TextButton(enabled = !changing && permissionGeneration == null, onClick = {
+            when {
+                action.repair == SetupRepair.SIGN_IN -> signIn()
+                action.repair == SetupRepair.SETTINGS && !phone.hasPermission() ->
+                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                action.generation == null -> perform { phone.refresh(true) }
+                else -> perform {
+                    if (!phone.begin(action.generation)) return@perform
+                    if (phone.hasPermission()) phone.connect(action.generation)
+                    else {
+                        permissionGeneration = action.generation
+                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
+        }) { Text(label) }
+    }
 }

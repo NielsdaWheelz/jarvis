@@ -29,10 +29,82 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import java.io.IOException
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import org.json.JSONException
 import org.json.JSONObject
+
+internal fun publicationDate(value: String?, timezone: String): String? = value?.let {
+    try {
+        DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
+            .withZone(ZoneId.of(timezone)).format(Instant.parse(it))
+    } catch (error: DateTimeException) {
+        throw IOException("invalid publication date", error)
+    }
+}
+
+private data class ShelfItem(
+    val pin: DiscussionRef.Artifact, val title: String, val description: String?, val count: Int, val lastPublished: String?,
+)
+
+private suspend fun HomeApi.shelf(): List<ShelfItem> {
+    val page = read("/api/artifacts") ?: throw IOException("library unavailable")
+    val timezone = page.getString("timezone")
+    return page.getJSONArray("items").objects().map {
+        ShelfItem(DiscussionRef.Artifact(it.getString("slug"), it.getString("current")), it.getString("title"),
+            it.string("description"), it.getInt("edition_count"), publicationDate(it.string("last_published_at"), timezone))
+    }
+}
+
+@Composable
+internal fun ArtifactShelf(api: HomeApi, reload: Pair<Int, Int>, signIn: () -> Unit, navigate: (Route) -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    Read("artifacts", reload, signIn, api::shelf) { works ->
+        if (works == null) return@Read
+        LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            item { Heading("artifacts") }
+            if (works.isEmpty()) item { Text("no published artifacts") }
+            items(works, key = { it.pin.slug }) { work ->
+                val slug = work.pin.slug
+                TextButton(onClick = { navigate(work.pin.route()) }, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(work.title, style = MaterialTheme.typography.titleMedium)
+                        Text("current edition " + work.pin.revision.take(12), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                work.description?.let { Text(it) }
+                work.lastPublished?.let { BodyStatus("last published $it") }
+                if (work.count > 1) {
+                    val open = expanded == slug
+                    TextButton(
+                        onClick = { expanded = if (open) null else slug },
+                        modifier = Modifier.semantics { stateDescription = if (open) "expanded" else "collapsed" },
+                    ) { Text("${work.count} editions of ${work.title}") }
+                    if (open) Read(slug, reload, signIn, { api.work(slug) }) { detail ->
+                        if (detail == null) BodyStatus("this work is no longer available")
+                        else for (edition in detail.editions) {
+                            TextButton(onClick = { navigate(edition.ref.route()) }, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(edition.title)
+                                    Text(detail.label(edition))
+                                    edition.change?.let { Text(it) }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+    }
+}
 
 private class DirectoryVisit {
     var rows by mutableStateOf<List<JSONObject>>(emptyList())

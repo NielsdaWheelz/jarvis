@@ -48,7 +48,7 @@ import org.json.JSONObject
 
 private val bare = Regex("""https?://[^\s<>]+|/(?:[mft]/|mail/|files\b|artifacts\b|todos\b)[^\s<>]*|attachment:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}""", RegexOption.IGNORE_CASE)
 
-private class Reader(
+internal class Reader(
     val message: JSONObject?, val navigate: (Route) -> Unit, val chat: Boolean, val external: (Uri) -> Unit,
 ) {
     val owner = chat && message?.string("role") == "owner"
@@ -72,7 +72,7 @@ private class Reader(
 }
 
 @Composable
-private fun reader(
+internal fun reader(
     message: JSONObject?, navigate: (Route) -> Unit, onExternal: () -> Unit = {}, chat: Boolean = false,
 ): Reader {
     val context = LocalContext.current
@@ -117,23 +117,6 @@ internal fun MessageMarkdown(message: JSONObject, navigate: (Route) -> Unit, onE
                     }
                 } else BodyStatus("source unavailable")
             }
-        }
-    }
-}
-
-@Composable
-internal fun TablePane(route: Route.Table, api: HomeApi, reload: Pair<Int, Int>, signIn: () -> Unit, navigate: (Route) -> Unit, back: (() -> Unit)?) {
-    val path = "/api/messages/${route.message}"
-    Read(path, reload, signIn, { api.read(path) }) { message ->
-        Pane {
-            val markdown = message?.getString("text")?.let { remember(it) { MessageDocument(it) } }
-            val table = markdown?.tables?.entries?.find { it.value == (route.ordinal to route.digest) }?.key
-            if (table == null) BodyStatus("table unavailable")
-            else {
-                Heading("table ${route.ordinal}")
-                MarkdownTable(table, null, reader(message, navigate))
-            }
-            if (back == null) TextButton(onClick = { navigate(Route.Message(route.message)) }) { Text("back to message") }
         }
     }
 }
@@ -189,7 +172,7 @@ private fun CodeBlock(text: String) {
 }
 
 @Composable
-private fun MarkdownTable(table: TableBlock, expand: Route.Table?, reader: Reader) {
+internal fun MarkdownTable(table: TableBlock, expand: Route.Table?, reader: Reader) {
     val rows = table.children.flatMap { it.children }.map { it.children.filterIsInstance<TableCell>().toList() }.toList()
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current

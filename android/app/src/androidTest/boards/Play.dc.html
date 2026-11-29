@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jarvis, playable</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,200..900;1,7..72,200..900&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit}a:hover{color:inherit}
+.pg{font-family:Literata,Georgia,serif;font-optical-sizing:auto;-webkit-font-smoothing:antialiased;color:var(--ink);background:var(--paper)}
+.b{font-size:17px;line-height:25.5px;font-variant-numeric:oldstyle-nums;hyphens:auto;text-wrap:pretty;margin:0}
+.y{font-style:italic}
+.a{font-size:15px;line-height:24px;font-variant-numeric:oldstyle-nums}
+.m{font-size:15px;line-height:24px;font-style:italic;color:var(--faded)}
+.c{font-size:12px;line-height:24px;font-variant-caps:all-small-caps;font-variant-numeric:oldstyle-nums;letter-spacing:.06em;color:var(--faded)}
+.d{font-size:27px;line-height:36px;font-weight:380;margin:0}
+.w{font-size:22px;line-height:29px;font-weight:400;margin:0}
+.t{float:right;margin-left:14px}
+svg{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;display:block}
+.s{stroke-width:1.75}.h{stroke-width:1.1}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:left;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+button:active .s{stroke-width:2.2}
+button:focus-visible,input:focus-visible{outline:1.5px solid var(--ink);outline-offset:2px}
+.strip{display:flex;width:1170px;height:100%;transition:transform 420ms cubic-bezier(.2,.8,.2,1)}
+.at0{transform:translateX(0)}.at1{transform:translateX(-390px)}.at2{transform:translateX(-780px)}
+.leaf{width:390px;height:100%;box-sizing:border-box;padding:4px 20px 0 28px;overflow-y:auto;scrollbar-width:none}
+.leaf::-webkit-scrollbar{display:none}
+.talk{display:flex;flex-direction:column-reverse}
+.en{position:relative;margin-top:22px}
+@keyframes cross{from{transform:translateY(64px)}to{transform:none}}
+.cross{animation:cross 420ms cubic-bezier(.2,.8,.2,1) both}
+@keyframes sets{from{opacity:0}to{opacity:1}}
+.sets{animation:sets 280ms ease-out both}
+.loz{position:absolute;left:-22.5px;top:8px}
+.loz path{fill:currentColor;stroke-width:1.4;transition:fill-opacity 700ms cubic-bezier(.22,.61,.36,1)}
+.wet path{fill-opacity:1}.dry{color:var(--faded)}.dry path{fill-opacity:0}
+.nv{display:flex;align-items:center;justify-content:center;gap:5px;height:52px;width:100%;color:var(--faded)}
+.nv.on{color:var(--ink)}
+.field{flex:1;min-width:0;font:italic 17px/25.5px Literata,Georgia,serif;color:var(--ink);background:none;border:0;padding:0;outline:none}
+.field.flight{color:var(--faded)}
+.field::placeholder{color:var(--faded);opacity:1}
+.snd{width:48px;height:48px;display:flex;align-items:center;justify-content:center;color:var(--faded)}
+.snd.rdy{color:var(--ink)}
+@keyframes beat{0%{transform:scale(1)}12%{transform:scale(1.5)}100%{transform:scale(1)}}
+.dot{width:6px;height:6px;border-radius:50%;margin-top:5px;background:var(--ink);animation:beat 1200ms cubic-bezier(.3,0,.1,1) 1}
+@media (prefers-reduced-motion: reduce){.strip{transition-duration:120ms}.cross{animation:sets 120ms both}.loz path{transition-duration:120ms}.dot{animation:none}}
+</style>
+</helmet>
+<div class="pg" style="--paper: #F6F3EA; --ink: #1B1C19; --faded: #63655C; --rule: #D9D6C8; --rubric: #A33B25; --wash: #ECE6D2; width: 390px; height: 844px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden">
+
+<header style="height: 40px; margin-top: 36px; padding: 0 20px 0 28px; display: flex; align-items: center; gap: 5px; flex: none">
+<span style="font-size: 19px; line-height: 24px; font-weight: 520; letter-spacing: .01em">jarvis</span>
+<sc-if value="{{ owed }}" hint-placeholder-val="{{ true }}"><span role="img" aria-label="waiting on you" style="font-size: 19px; line-height: 24px; color: var(--rubric); margin-left: 1px">¶</span></sc-if>
+<sc-if value="{{ working }}" hint-placeholder-val="{{ false }}"><span class="dot" role="img" aria-label="jarvis is working"></span></sc-if>
+<sc-if value="{{ headLegend }}" hint-placeholder-val="{{ false }}"><span class="m" style="margin-left: 8px; margin-top: 2px">{{ legend }}</span></sc-if>
+</header>
+
+<div style="flex: 1; min-height: 0; overflow: hidden">
+<div class="{{ stripCls }}">
+
+<section class="leaf" aria-label="hours">
+<h1 class="d" style="font-size: 34px; line-height: 40px">{{ weekday }}<br>{{ dayMonth }}</h1>
+<h2 class="c" style="margin: 22px 0 0; font-weight: 400; color: var(--rubric)">owed</h2>
+<button onClick="{{ goTalk }}" style="position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px">
+<span aria-hidden="true" style="position: absolute; left: -24px; font-size: 19px; color: var(--rubric)">¶</span>
+<span class="b" style="flex: 1">which flight, 07:10 or 09:40?</span><span class="c">09:12</span>
+</button>
+<h2 class="c" style="margin: 16px 0 0; font-weight: 400">due today</h2>
+<div style="position: relative; display: flex; align-items: center; gap: 12px; min-height: 44px">
+<span aria-hidden="true" style="position: absolute; left: -22px; width: 8px; height: 8px; border: 1.25px solid var(--ink); border-radius: 50%"></span>
+<span class="b" style="flex: 1">renew passport</span><span class="c" style="color: var(--ink)">today</span>
+</div>
+<div style="position: relative; display: flex; align-items: center; gap: 12px; min-height: 44px">
+<span aria-hidden="true" style="position: absolute; left: -22px; width: 8px; height: 8px; border: 1.25px solid var(--ink); border-radius: 50%"></span>
+<span class="b" style="flex: 1">reply to the referee</span><span class="c">monday</span>
+</div>
+<h2 class="c" style="margin: 16px 0 0; font-weight: 400">doing now</h2>
+<div style="position: relative; display: flex; align-items: center; gap: 12px; min-height: 44px">
+<span aria-hidden="true" style="position: absolute; left: -22px; width: 8px; height: 8px; border: 1.25px solid var(--ink); border-radius: 50%"></span>
+<span class="b" style="flex: 1">summary of the three papers</span>
+</div>
+</section>
+
+<section class="leaf talk" aria-label="conversation">
+<div style="padding-bottom: 26px">
+<h1 class="d">{{ weekday }} {{ dayMonth }}</h1>
+<sc-for list="{{ entries }}" as="e" hint-placeholder-count="3">
+<div class="{{ e.wrapCls }}">
+<sc-if value="{{ e.you }}" hint-placeholder-val="{{ false }}">
+<span aria-hidden="true" style="position: absolute; left: -22px; top: 12px; width: 10px; height: 1.75px; background: var(--faded)"></span>
+<p class="b y">{{ e.text }}<span class="c t" style="font-style: normal">{{ e.time }}</span></p>
+</sc-if>
+<sc-if value="{{ e.jarvis }}" hint-placeholder-val="{{ true }}">
+<svg class="{{ e.lozCls }}" role="img" aria-label="{{ e.lozSays }}" width="11" height="11" viewBox="0 0 11 11"><path d="M5.5 1 10 5.5 5.5 10 1 5.5Z"/></svg>
+<p class="b">{{ e.text }}<span class="c t">{{ e.time }}</span></p>
+</sc-if>
+<sc-if value="{{ e.rule }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; align-items: center; gap: 10px; height: 24px">
+<span aria-hidden="true" style="width: 56px; height: 1px; background: currentColor"></span>
+<span class="c" style="flex: 1; color: inherit">{{ e.text }}</span>
+<sc-if value="{{ e.canClear }}" hint-placeholder-val="{{ true }}"><button onClick="{{ e.clear }}" aria-label="clear the new replies" style="width: 48px; height: 48px; margin: -12px -12px -12px 0; display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path class="h" d="M12 6 18 12 12 18 6 12Z"/><path class="s" d="M4.5 12h15"/></svg></button></sc-if>
+<sc-if value="{{ e.canUndo }}" hint-placeholder-val="{{ false }}"><button onClick="{{ e.undo }}" aria-label="undo the clear" style="width: 48px; height: 48px; margin: -12px -12px -12px 0; display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path class="h" d="M7.3 9.5A6 6 0 1 1 7.3 15.5"/><path class="s" d="M7.3 9.5V5.4"/><path class="h" d="M7.3 9.5h4.1"/></svg></button></sc-if>
+</div>
+</sc-if>
+</div>
+</sc-for>
+<sc-if value="{{ hasTail }}" hint-placeholder-val="{{ false }}">
+<div class="en sets" style="display: flex; align-items: baseline">
+<span aria-hidden="true" style="position: absolute; left: -20px; top: 10px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink)"></span>
+<span class="m" style="flex: 1">{{ legend }}</span>
+</div>
+</sc-if>
+</div>
+</section>
+
+<section class="leaf" aria-label="shelf">
+<h2 class="c" style="margin: 6px 0 4px; font-weight: 400">works</h2>
+<div style="padding: 7px 0"><h3 class="w">the seminar, autumn term</h3><span class="c" style="display: block">edition a41f09 · today · 3 editions</span></div>
+<div style="padding: 7px 0"><h3 class="w">notes for the referee</h3><span class="c" style="display: block">edition 0c2e77 · 26 nov</span></div>
+<div style="padding: 7px 0"><h3 class="w">reading list, december</h3><span class="c" style="display: block">edition 91bd3a · 21 nov · 5 editions</span></div>
+<h2 class="c" style="margin: 18px 0 0; font-weight: 400">files</h2>
+<div style="display: flex; align-items: center; gap: 12px; min-height: 46px"><span class="c" style="width: 26px">pdf</span><span class="b" style="flex: 1">passport form, filled</span><span class="c">thursday</span></div>
+<div style="display: flex; align-items: center; gap: 12px; min-height: 46px"><span class="c" style="width: 26px">doc</span><span class="b" style="flex: 1">referee report, draft</span><span class="c">wednesday</span></div>
+</section>
+
+</div>
+</div>
+
+<footer style="flex: none; padding: 0 12px 18px 28px">
+<span aria-hidden="true" style="display: block; width: 56px; height: 1px; background: var(--ink)"></span>
+
+<sc-if value="{{ askWaiting }}" hint-placeholder-val="{{ true }}">
+<button onClick="{{ openAsk }}" style="position: relative; display: flex; align-items: center; gap: 12px; width: 100%; height: 44px; padding-right: 8px; box-sizing: border-box">
+<span aria-hidden="true" style="position: absolute; left: -23px; font-size: 17px; color: var(--rubric)">¶</span>
+<span class="a" style="flex: 1">google is waiting</span>
+<span class="c">open</span>
+</button>
+</sc-if>
+
+<sc-if value="{{ askOpen }}" hint-placeholder-val="{{ false }}">
+<section class="sets" aria-label="google asks" style="padding-bottom: 4px">
+<div style="display: flex; align-items: baseline; gap: 10px; height: 34px; margin: 6px 8px 0 0">
+<span class="c" style="flex: 1">google · calendar · change an event</span>
+<span class="c">{{ expires }}</span>
+</div>
+<p class="b" style="margin-right: 8px">jarvis asks to move thursday’s seminar to 14:30.</p>
+<button onClick="{{ allow }}" style="display: flex; align-items: center; width: 100%; height: 50px; margin-top: 4px">
+<span class="b" style="flex: 1">allow once</span>
+<span aria-hidden="true" style="width: 48px; height: 48px; display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24"><path class="s" d="M5.5 12.5l4.2 4.8"/><path class="h" d="M9.7 17.3 18.5 6.2"/></svg></span>
+</button>
+<button onClick="{{ cancelAsk }}" style="display: flex; align-items: center; width: 100%; height: 46px">
+<span class="b" style="flex: 1; color: var(--faded)">cancel request</span>
+</button>
+</section>
+</sc-if>
+
+<div style="position: relative; display: flex; align-items: center; height: 52px">
+<span aria-hidden="true" style="position: absolute; left: -22px; top: 25px; width: 10px; height: 1.75px; background: var(--faded)"></span>
+<input class="{{ fieldCls }}" type="text" aria-label="to jarvis" placeholder="to jarvis" value="{{ draft }}" readOnly="{{ inFlight }}" onChange="{{ onDraft }}" onKeyDown="{{ onKey }}" autocomplete="off">
+<button onClick="{{ send }}" class="{{ sendCls }}" aria-label="send"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path class="s" d="M12 19.5V5"/><path class="h" d="M12 4.8 6.6 10.2"/><path class="s" d="M12 4.8l5.4 5.4"/></svg></button>
+</div>
+<nav aria-label="leaves" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); height: 52px; margin-left: -16px">
+<button onClick="{{ goHours }}" class="{{ navHours }}" aria-label="hours"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><circle class="h" cx="12" cy="12" r="7.75"/><path class="s" d="M12 12l4.2-2.4"/></svg></button>
+<button onClick="{{ goTalk }}" class="{{ navTalk }}" aria-label="{{ talkSays }}"><svg class="{{ navLoz }}" style="position: static" width="18" height="18" viewBox="0 0 11 11" aria-hidden="true"><path d="M5.5 1 10 5.5 5.5 10 1 5.5Z"/></svg><sc-if value="{{ hasNew }}" hint-placeholder-val="{{ true }}"><span class="a">{{ newCount }}</span></sc-if></button>
+<button onClick="{{ goShelf }}" class="{{ navShelf }}" aria-label="shelf"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path class="s" d="M7.5 5.5V19M11.5 7.5V19"/><path class="h" d="M14.6 19 17.6 7"/><path class="h" d="M5 20.3h14"/></svg></button>
+</nav>
+</footer>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  state = {
+    leaf: 1,
+    draft: '',
+    inFlight: false,
+    ask: 'waiting',
+    legend: null,
+    working: false,
+    clear: 'new',
+    cleared: 0,
+    turn: 0,
+    entries: [
+      { id: 'y0', you: true, text: 'can you move thursday’s seminar and tell marta?', time: '13:58' },
+      { id: 'r0', rule: true },
+      { id: 'j0', jarvis: true, text: 'thursday is free after two. room 204 is held until friday, and i drafted a note to marta.', time: '14:05', wet: true },
+      { id: 'j1', jarvis: true, text: 'google wants your leave before i move the event itself.', time: '14:05', wet: true }
+    ]
+  };
+
+  timers = [];
+  later = (ms, fn) => { this.timers.push(setTimeout(fn, ms)); };
+  componentWillUnmount() { this.timers.forEach(clearTimeout); clearTimeout(this.undoTimer); }
+
+  clock = (plus) => {
+    const d = new Date(Date.now() + (plus || 0) * 60000);
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  };
+
+  patch = (id, change) => this.state.entries.map((e) => (e.id === id ? Object.assign({}, e, change) : e));
+
+  onDraft = (ev) => { if (!this.state.inFlight) this.setState({ draft: ev.target.value }); };
+  onKey = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); this.send(); } };
+
+  // the words stay in the foot, pale, until the receipt; only then do they cross into the page.
+  send = () => {
+    const text = (this.state.draft || '').trim();
+    if (!text || this.state.inFlight) return;
+    this.setState({ inFlight: true, leaf: 1 });
+    this.later(900, () => {
+      this.setState({
+        inFlight: false, draft: '', working: true, legend: 'reading your note',
+        entries: this.state.entries.concat([{ id: 'y' + Date.now(), you: true, text: text, time: this.clock(), fresh: true }])
+      });
+      const lines = [
+        'noted. i will fold it into the summary and tell you when it is done.',
+        'i have it. nothing else is waiting on you.',
+        'done. the note is on today’s list.'
+      ];
+      const line = lines[this.state.turn % lines.length];
+      this.later(2300, () => { this.setState({ turn: this.state.turn + 1 }); this.answer(line); });
+    });
+  };
+
+  answer = (text) => {
+    const id = 'j' + Date.now();
+    this.setState({
+      legend: null, working: false,
+      entries: this.state.entries.concat([{ id: id, jarvis: true, text: text, time: this.clock(), wet: true, fresh: true }])
+    });
+    this.later(2400, () => this.setState({ entries: this.patch(id, { wet: false }) }));
+  };
+
+  clearNew = () => {
+    const n = this.state.entries.filter((e) => e.jarvis && e.wet).length;
+    if (!n) return;
+    this.before = this.state.entries;
+    this.setState({ clear: 'pending', cleared: n, entries: this.state.entries.map((e) => (e.jarvis ? Object.assign({}, e, { wet: false }) : e)) });
+    clearTimeout(this.undoTimer);
+    this.undoTimer = setTimeout(() => this.setState({ clear: 'kept' }), 5000);
+  };
+
+  undoClear = () => {
+    clearTimeout(this.undoTimer);
+    const back = {};
+    (this.before || []).forEach((e) => { back[e.id] = e.wet; });
+    this.setState({ clear: 'new', entries: this.state.entries.map((e) => (e.jarvis && back[e.id] ? Object.assign({}, e, { wet: true }) : e)) });
+  };
+
+  openAsk = () => this.setState({ ask: 'open' });
+  allow = () => {
+    this.setState({ ask: 'gone', working: true, legend: 'moving the event' });
+    this.later(2200, () => this.answer('the seminar is at 14:30 in your calendar. marta’s note waits for your word.'));
+  };
+  cancelAsk = () => {
+    this.setState({ ask: 'gone' });
+    this.later(600, () => this.answer('i left the calendar as it was.'));
+  };
+
+  goHours = () => this.setState({ leaf: 0 });
+  goShelf = () => this.setState({ leaf: 2 });
+  goTalk = () => this.setState({ leaf: 1 });
+
+  renderVals() {
+    const s = this.state;
+    const now = new Date();
+    const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+    const newCount = s.entries.filter((e) => e.jarvis && e.wet).length;
+    const entries = s.entries.map((e) => {
+      if (e.rule) {
+        return Object.assign({}, e, {
+          wrapCls: 'en',
+          text: s.clear === 'pending' ? s.cleared + ' cleared' : 'new since 13:58',
+          canClear: s.clear === 'new' && newCount > 0,
+          canUndo: s.clear === 'pending',
+          clear: this.clearNew, undo: this.undoClear
+        });
+      }
+      return Object.assign({}, e, {
+        wrapCls: 'en' + (e.fresh ? (e.you ? ' cross' : ' sets') : ''),
+        lozCls: 'loz ' + (e.wet ? 'wet' : 'dry'),
+        lozSays: e.wet ? 'new' : 'seen'
+      });
+    });
+    return {
+      stripCls: 'strip at' + s.leaf,
+      navHours: 'nv' + (s.leaf === 0 ? ' on' : ''),
+      navTalk: 'nv' + (s.leaf === 1 ? ' on' : ''),
+      navShelf: 'nv' + (s.leaf === 2 ? ' on' : ''),
+      navLoz: 'loz ' + (newCount ? 'wet' : 'dry'),
+      hasNew: newCount > 0, newCount: newCount,
+      talkSays: newCount ? 'conversation, ' + newCount + ' new' : 'conversation',
+      weekday: days[now.getDay()], dayMonth: now.getDate() + ' ' + months[now.getMonth()],
+      entries: entries,
+      hasTail: !!s.legend, legend: s.legend || '',
+      headLegend: !!s.legend && s.leaf !== 1,
+      owed: s.ask !== 'gone' && !s.working,
+      working: s.working,
+      askWaiting: s.ask === 'waiting', askOpen: s.ask === 'open',
+      expires: 'expires ' + this.clock(5),
+      openAsk: this.openAsk, allow: this.allow, cancelAsk: this.cancelAsk,
+      draft: s.draft, inFlight: s.inFlight, onDraft: this.onDraft, onKey: this.onKey, send: this.send,
+      fieldCls: 'field' + (s.inFlight ? ' flight' : ''),
+      sendCls: 'snd' + ((s.draft || '').trim() && !s.inFlight ? ' rdy' : ''),
+      goHours: this.goHours, goShelf: this.goShelf, goTalk: this.goTalk
+    };
+  }
+}
+</script>
+</body>
+</html>

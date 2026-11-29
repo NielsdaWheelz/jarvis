@@ -26,7 +26,7 @@ dependencies = [
   "python-multipart==0.0.32",
   "provider-runtime @ git+https://github.com/NielsdaWheelz/llm-calling.git@05b9523d75668e07ee5cb13d50562ade490eab3f",
   "sqlalchemy[asyncio]==2.0.43",
-  "universal-memory @ git+https://github.com/NielsdaWheelz/universal-memory.git@dcd1fc514677079ce3d513195ceedee8f3b4af28",
+  "universal-memory @ git+https://github.com/NielsdaWheelz/universal-memory.git@7ba54453969270a5c9514eadd8565b6f2d31c536",
   "uvicorn==0.54.0",
 ]
 

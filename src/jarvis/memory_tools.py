@@ -118,7 +118,7 @@ def memory_family(service: MemoryService) -> ToolFamily:
     }
     revisions = {
         MEMORY_VIEW_SPEC.id: 7,
-        MEMORY_OPEN_SPEC.id: 5,
+        MEMORY_OPEN_SPEC.id: 6,
         MEMORY_ZOOM_SPEC.id: 5,
         MEMORY_DATE_SPEC.id: 4,
         MEMORY_SEARCH_SPEC.id: 4,

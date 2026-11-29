@@ -383,6 +383,31 @@ class ResolutionInsert:
     inserted: bool
 
 
+def _workspace_effect_target(effect: FrozenWorkspaceWrite) -> str:
+    write = effect.effect
+    if isinstance(write, FrozenCompose) and write.old is not None:
+        return f"gmail:{write.old.draft_id}"
+    if isinstance(write, FrozenDriveRevise | FrozenDocsUpdate):
+        return f"drive:{write.id}"
+    if isinstance(write, FrozenCalendar) and write.event_id is not None:
+        return f"calendar:{write.event_id}"
+    if isinstance(write, FrozenCatalogWrite):
+        arguments = write.arguments()
+        names = {
+            "gmail": ("draftId", "messageId", "threadId"),
+            "calendar": ("eventId", "calendarId"),
+            "drive": ("fileId", "documentId", "spreadsheetId", "presentationId"),
+            "docs": ("documentId",),
+            "sheets": ("spreadsheetId",),
+        }[write.product]
+        product = "drive" if write.product in ("docs", "sheets") else write.product
+        for name in names:
+            if isinstance(identifier := arguments.get(name), str) and identifier:
+                return f"{product}:{identifier}"
+    arguments = write.model_dump(mode="json", exclude={"editor"})
+    return hashlib.sha256(canonical_json_bytes(arguments)).hexdigest()
+
+
 class ActionStore:
     """Explicit PostgreSQL transactions over the existing action table."""
 
@@ -425,6 +450,41 @@ class ActionStore:
                     raise ActionPersistenceDefect(
                         "workspace preparation belongs to another action"
                     )
+                origin = (
+                    await connection.execute(
+                        select(
+                            message.c.source_conversation_id, message.c.route_owner
+                        ).where(message.c.id == origin_message_id)
+                    )
+                ).one()
+                candidates = (
+                    await connection.execute(
+                        select(action)
+                        .join(message, message.c.id == action.c.origin_message_id)
+                        .where(
+                            message.c.source_conversation_id
+                            == origin.source_conversation_id,
+                            action.c.status.in_(("queued", "executing", "uncertain")),
+                            action.c.execution_contract["workspace"][
+                                "account"
+                            ].as_string()
+                            == frozen.account,
+                            *(
+                                (message.c.route_owner == "antigravity_personal",)
+                                if origin.route_owner == "main"
+                                else ()
+                            ),
+                        )
+                    )
+                ).mappings()
+                target = _workspace_effect_target(frozen)
+                for previous in candidates:
+                    original = _stored_action(previous).workspace_effect
+                    if (
+                        original is not None
+                        and _workspace_effect_target(original) == target
+                    ):
+                        raise WorkspaceError("uncertain", known_no_effect=True)
             row = (
                 (
                     await connection.execute(

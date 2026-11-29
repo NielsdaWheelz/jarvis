@@ -19,13 +19,18 @@ for file in /etc/jarvis/database-runtime.env /etc/jarvis/jarvis.env \
   fi
 done
 
+if [[ ! -e /etc/jarvis/antigravity-personal.json ]]; then
+  ! systemctl is-active --quiet jarvis-agy-personal.socket
+  [[ ! -S /run/jarvis-agy-personal/agent.sock ]]
+fi
+
 systemctl is-active --quiet jarvis-home-tunnel.service
 [[ "$(stat -c '%U:%G:%a' /run/jarvis-home)" == jarvis:jarvis-home:2750 ]]
 [[ "$(stat -c '%U:%G:%a' /run/jarvis-home/http.sock)" == jarvis:jarvis-home:660 ]]
 for path in /api/home /api/artifacts; do
   sudo -n -u jarvis-tunnel curl -fsS --max-time 5 --noproxy '*' \
     --unix-socket /run/jarvis-home/http.sock \
-    --header 'X-Jarvis-Viewer-Contract: one-main-v1' \
+    --header 'X-Jarvis-Viewer-Contract: one-main-v2' \
     "http://jarvis.nielseriknandal.com$path" >/dev/null
 done
 sudo -n -u jarvis-memory test ! -w /run/jarvis-home/http.sock

@@ -57,7 +57,7 @@ internal class HomeApi(context: Context) {
         val request = Request.Builder().url(url).method(method, payload)
         for ((name, value) in headers) request.header(name, value)
         request.header("Cache-Control", "no-store")
-        request.header("X-Jarvis-Viewer-Contract", "one-main-v1")
+        request.header("X-Jarvis-Viewer-Contract", "one-main-v2")
         if (method != "GET" && method != "HEAD") request.header("Origin", Routes.origin)
         var bearer = access.currentBearer() ?: throw SignInRequired()
         var response = execute(request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
@@ -121,6 +121,14 @@ internal class HomeApi(context: Context) {
     suspend fun submitControl(id: String, control: OwnerControl): Int {
         val body = JSONObject().put("control", control.wire).toString().toRequestBody("application/json".toMediaType())
         return putSubmission(id, body).first
+    }
+
+    suspend fun choosePermission(permission: NativePermission, option: String) {
+        val path = "/api/submissions/${Uri.encode(permission.submission)}/permissions/${Uri.encode(permission.id)}"
+        val body = JSONObject().put("option_id", option).toString().toRequestBody("application/json".toMediaType())
+        request(path, "POST", body, timeoutMillis = 3_000).use { response ->
+            if (!response.isSuccessful && response.code != 409) throw IOException("could not send your choice")
+        }
     }
 
     private suspend fun putSubmission(id: String, body: RequestBody): Pair<Int, SubmissionReceipt?> =

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from hashlib import sha256
 from json import JSONDecodeError
 from pathlib import Path
@@ -22,10 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
 
+from jarvis.antigravity_personal import PermissionChoiceConflict, Permissions
 from jarvis.attachments import AttachmentStore, SpoolFull, WebUpload
 from jarvis.citation_sources import MAX_SOURCES, read_source, source_is_available
 from jarvis.connectors import GoogleCredentialDefect
-from jarvis.db import message
+from jarvis.db import agy_chat_turn, message
 from jarvis.home_drive import DriveReader, mount_drive
 from jarvis.home_pages import (
     HOME_ORIGIN,
@@ -101,6 +102,12 @@ class _ShownClear(BaseModel):
     through: CanonicalUUID
 
 
+class _NativePermissionChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    option_id: str
+
+
 def create_home_app(
     *,
     database: Database,
@@ -115,6 +122,8 @@ def create_home_app(
     drive_reader: DriveReader | None = None,
     mail_editor: MailEditor | None = None,
     source_enrollment: Callable[[], WorkspaceEnrollment | None] | None = None,
+    observe_chat: Callable[[], Awaitable[None]] | None = None,
+    permissions: Permissions | None = None,
 ) -> FastAPI:
     app = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
@@ -149,7 +158,7 @@ def create_home_app(
             or request.url.path.startswith(
                 ("/api/messages/", "/api/submissions/", "/api/artifacts/")
             )
-        ) and request.headers.getlist("x-jarvis-viewer-contract") != ["one-main-v1"]:
+        ) and request.headers.getlist("x-jarvis-viewer-contract") != ["one-main-v2"]:
             response = JSONResponse(
                 {"detail": "reload the jarvis viewer or update the android app"},
                 status_code=426,
@@ -220,7 +229,24 @@ def create_home_app(
             )
             if identifier is None:
                 raise HTTPException(404)
-            return await receipt(conn, identifier)
+            result = await receipt(conn, identifier)
+        result["permission"] = (
+            None if permissions is None else permissions.view(str(submission_id))
+        )
+        return result
+
+    async def choose_native_permission(
+        submission_id: UUID,
+        permission_id: str,
+        body: _NativePermissionChoice,
+    ) -> dict[str, str]:
+        try:
+            if permissions is None:
+                raise PermissionChoiceConflict("permission stream is closed")
+            await permissions.answer(str(submission_id), permission_id, body.option_id)
+        except PermissionChoiceConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"option_id": body.option_id}
 
     async def read_presence(request: Request) -> Response:
         if request.query_params:
@@ -255,12 +281,14 @@ def create_home_app(
             return None
 
     async def history(before: str | None = None) -> dict[str, Any]:
+        if before is None and observe_chat is not None:
+            await observe_chat()
         async with database.connect() as conn:
             await conn.execute(
                 text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             )
             try:
-                return await conversation(
+                result = await conversation(
                     conn,
                     scope,
                     before,
@@ -269,6 +297,20 @@ def create_home_app(
                 )
             except ValueError as exc:
                 raise HTTPException(422, "invalid cursor") from exc
+        if before is None:
+            async with database.connect() as conn:
+                result["agy_queued"] = (
+                    await conn.scalar(
+                        select(agy_chat_turn.c.app_turn_id)
+                        .where(
+                            agy_chat_turn.c.conversation_id == scope,
+                            agy_chat_turn.c.state == "queued",
+                        )
+                        .limit(1)
+                    )
+                ) is not None
+        result["permission"] = None if permissions is None else permissions.view()
+        return result
 
     async def message_row(
         conn: AsyncConnection, identifier: UUID
@@ -482,6 +524,11 @@ def create_home_app(
     app.middleware("http")(private)
     app.add_api_route("/api/messages/{submission_id}", put, methods=["PUT"])
     app.add_api_route("/api/submissions/{submission_id}", submission, methods=["GET"])
+    app.add_api_route(
+        "/api/submissions/{submission_id}/permissions/{permission_id}",
+        choose_native_permission,
+        methods=["POST"],
+    )
     app.add_api_route("/api/messages", history, methods=["GET"])
     app.add_api_route("/api/messages/{identifier}", one_message, methods=["GET"])
     app.add_api_route("/api/shown", shown, methods=["GET"])

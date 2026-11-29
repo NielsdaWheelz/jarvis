@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+[ "$#" = 4 ]
+[ "$1" = /opt/antigravity/agy ]
+[ "$2" = acp ]
+[ "$3" = --stdio ]
+[ "$4" = --sandbox ]
+exec /opt/jarvis/current/.venv/bin/python -m llm_agent_kernel.mcp_stdio \
+    /run/jarvis-agy-personal/agent.sock

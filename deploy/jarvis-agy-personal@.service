@@ -1,0 +1,43 @@
+[Unit]
+Description=Jarvis contained personal Antigravity turn
+ConditionSecurity=apparmor
+
+[Service]
+Type=exec
+User=jarvis-agy-personal
+Group=jarvis-agy-personal
+SupplementaryGroups=jarvis-agy-personal-tools
+WorkingDirectory=/var/lib/jarvis-agy-personal/workspace
+Environment=HOME=/var/lib/jarvis-agy-personal/profile
+Environment=LANG=C.UTF-8
+ExecStart=/opt/jarvis/current/.venv/bin/python -I -m llm_agent_kernel.agy_socket /opt/antigravity/agy /etc/jarvis/antigravity-personal.sha256
+StandardInput=socket
+StandardOutput=inherit
+StandardError=null
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateDevices=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectProc=ptraceable
+ProtectClock=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelTunables=true
+ReadWritePaths=/var/lib/jarvis-agy-personal/workspace
+ReadWritePaths=/var/lib/jarvis-agy-personal/profile
+BindReadOnlyPaths=/etc/jarvis/antigravity-personal-settings.json:/var/lib/jarvis-agy-personal/profile/.gemini/antigravity-cli/settings.json
+InaccessiblePaths=/var/lib/jarvis /var/lib/jarvis-owner-gmail /var/lib/jarvis-notes /run/jarvis-home /run/jarvis-codex-cognition /run/jarvis-contained -/run/jarvis-contained-neon -/run/jarvis-agy-host /run/jarvis-memory /run/postgresql -/etc/jarvis/keys
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=true
+LockPersonality=true
+# Keep local service and other account endpoints unreachable. The resolver is
+# the one local address required for direct Google HTTPS.
+IPAddressDeny=127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+IPAddressAllow=127.0.0.53/32
+SystemCallArchitectures=native
+KillMode=control-group
+TimeoutStopSec=2s
+TasksMax=128
+LimitCORE=0

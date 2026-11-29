@@ -1,0 +1,15 @@
+[Unit]
+Description=Jarvis personal Antigravity stdio socket
+ConditionSecurity=apparmor
+ConditionPathExists=/etc/jarvis/antigravity-personal.json
+
+[Socket]
+ListenStream=/run/jarvis-agy-personal/agent.sock
+Accept=yes
+SocketMode=0600
+SocketUser=jarvis
+DirectoryMode=0755
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

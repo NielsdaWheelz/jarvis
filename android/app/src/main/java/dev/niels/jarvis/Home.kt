@@ -571,6 +571,30 @@ private fun Conversation(
     Column(Modifier.fillMaxSize()) {
         history.latest.status(signIn, retry = refresh, opening = "opening conversation")
         history.writeProblem?.let { BodyStatus(it) }
+        if (history.agyQueued) BodyStatus("queued for agy")
+        history.permission?.let { request ->
+            var choosing by remember(request.id) { mutableStateOf(false) }
+            var problem by remember(request.id) { mutableStateOf<String?>(null) }
+            Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
+                Text(listOfNotNull(request.action, request.target).joinToString(" "), style = ChatMurmur)
+                for ((option, label) in request.options) {
+                    if (choosing) Text(label, style = ChatMurmur)
+                    else ChatWord(label, {
+                        choosing = true
+                        scope.launch {
+                            try {
+                                history.choosePermission(request, option)
+                            } catch (_: IOException) {
+                                problem = "could not send your choice"
+                            } finally {
+                                choosing = false
+                            }
+                        }
+                    })
+                }
+                problem?.let { BodyStatus(it) }
+            }
+        }
         if (!loaded || fetchingAnchor) {
             Box(Modifier.weight(1f)) {
                 if (fetchingAnchor) Text("opening conversation", Modifier.padding(24.dp), style = ChatMurmur)

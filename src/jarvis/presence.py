@@ -74,6 +74,36 @@ class Presence:
                 activity = "web"
             self._stock[event.tool_call_id] = activity
 
+    def interactive(self, session_id: str, update: dict[str, object]) -> None:
+        kind = update.get("sessionUpdate")
+        if kind == "subagent_update" and isinstance(
+            child := update.get("sessionId"), str
+        ):
+            key = "child:" + child
+            if update.get("state") in ("completed", "failed", "cancelled", "idle"):
+                self._stock.pop(key, None)
+            else:
+                self._stock[key] = "agent"
+            return
+        tool_id = update.get("toolCallId")
+        if kind not in ("tool_call", "tool_call_update") or not isinstance(
+            tool_id, str
+        ):
+            return
+        key = session_id + ":" + tool_id
+        status = update.get("status")
+        if status in ("completed", "failed"):
+            self._stock.pop(key, None)
+        elif status in ("pending", "in_progress"):
+            activity = update.get("kind")
+            match activity:
+                case "execute":
+                    self._stock[key] = "shell"
+                case "search" | "fetch":
+                    self._stock[key] = "web"
+                case _:
+                    self._stock[key] = "other"
+
     def enter_effect(self, stored: StoredAction) -> None:
         self._effects[stored.id] = (datetime.now(UTC), _activity(stored.tool_name))
 

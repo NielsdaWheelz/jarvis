@@ -9,7 +9,16 @@ from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID, uuid4, uuid5
 
 from llm_tools import canonical_json_bytes
-from sqlalchemy import ColumnElement, RowMapping, Text, case, func, select, update
+from sqlalchemy import (
+    ColumnElement,
+    RowMapping,
+    Text,
+    case,
+    func,
+    insert,
+    select,
+    update,
+)
 from sqlalchemy import cast as sql_cast
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -18,11 +27,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from jarvis.db import (
     action,
     active_native_attempt,
+    agy_chat_turn,
     control_sequence,
     message,
     native_attempt,
     native_input_delivery,
     native_invocation,
+    owner_chat_route,
 )
 from jarvis.home_notices import enqueue_notice
 from jarvis.home_pages import DEFAULT_EXPORT
@@ -35,6 +46,7 @@ if TYPE_CHECKING:
 
 MessageRole = Literal["owner", "assistant", "host"]
 OwnerControl = Literal["pause", "resume"]
+ChatRoute = Literal["main", "antigravity_personal"]
 
 # A capacity refusal retains its origin but only explicit pins steer admission.
 native_retry_pin = case(
@@ -115,6 +127,7 @@ class StoredMessage:
     control_kind: str | None
     home: dict[str, object] | None = None
     native_retry_after: datetime | None = None
+    route_owner: ChatRoute = "main"
 
 
 def native_retry_evidence(trace: dict[str, object]) -> dict[str, object]:
@@ -205,6 +218,7 @@ async def append_waking_input(
     message_id: UUID | None = None,
     home: dict[str, object] | None = None,
     attachment_manifest: tuple[dict[str, object], ...] = (),
+    route_owner: ChatRoute = "main",
 ) -> InboundInsert:
     """Append one source fact within the producer's existing transaction."""
     if role not in {"owner", "host"}:
@@ -264,6 +278,7 @@ async def append_waking_input(
                     source=source,
                     source_conversation_id=source_conversation_id,
                     source_message_id=source_message_id,
+                    route_owner=route_owner,
                     created_at=created_at,
                     parent_request_id=parent_request_id,
                     request_state="pending",
@@ -497,6 +512,18 @@ class MessageStore:
                 if context is None:
                     raise InvalidReference("that reference is no longer available")
                 home.update(context)
+            selection = None
+            if control is None:
+                selection = (
+                    await connection.execute(
+                        select(
+                            owner_chat_route.c.model, owner_chat_route.c.effort
+                        ).where(
+                            owner_chat_route.c.conversation_id == scope,
+                            owner_chat_route.c.route == "antigravity_personal",
+                        )
+                    )
+                ).one_or_none()
             result = await append_waking_input(
                 connection,
                 role="owner",
@@ -507,7 +534,18 @@ class MessageStore:
                 created_at=datetime.now(UTC),
                 attachment_manifest=ingress_manifest(uploads),
                 home=home,
+                route_owner="main" if selection is None else "antigravity_personal",
             )
+            if selection is not None:
+                await connection.execute(
+                    insert(agy_chat_turn).values(
+                        app_turn_id=result.message.id,
+                        conversation_id=scope,
+                        request_digest=digest,
+                        model=selection.model,
+                        effort=selection.effort,
+                    )
+                )
             if uploads:
                 await register_ingress(
                     connection,
@@ -557,6 +595,7 @@ class MessageStore:
                         .where(
                             message.c.source_conversation_id == scope,
                             message.c.role.in_(("owner", "host")),
+                            message.c.route_owner == "main",
                             message.c.id != command.id,
                             message.c.control_kind.is_(None),
                             message.c.request_state.in_(("pending", "waiting")),
@@ -679,6 +718,7 @@ class MessageStore:
             .where(
                 message.c.source_conversation_id == source_conversation_id,
                 message.c.role.in_(("owner", "host")),
+                message.c.route_owner == "main",
                 message.c.request_state == "pending",
                 message.c.control_kind.is_(None),
                 message.c.native_retry_after.is_(None)
@@ -697,6 +737,77 @@ class MessageStore:
             row = (await connection.execute(query)).mappings().one_or_none()
         return _stored_message(row) if row is not None else None
 
+    async def set_owner_chat_route(
+        self,
+        scope: str,
+        selection: tuple[str, str] | None,
+        *,
+        emergency: bool = False,
+    ) -> None:
+        if emergency and selection is not None:
+            raise ValueError("emergency disable selects main")
+        async with self._engine.begin() as connection:
+            await lock_conversation(connection, scope)
+            unsettled = await connection.scalar(
+                select(message.c.id)
+                .where(
+                    message.c.source_conversation_id == scope,
+                    message.c.role == "owner",
+                    message.c.source == "web",
+                    message.c.control_kind.is_(None),
+                    message.c.request_state.in_(("pending", "waiting")),
+                )
+                .limit(1)
+            )
+            if unsettled is not None and not emergency:
+                raise SubmissionConflict("settle foreground work before switching")
+            model, effort = selection if selection is not None else (None, None)
+            values = {
+                "route": "main" if selection is None else "antigravity_personal",
+                "model": model,
+                "effort": effort,
+            }
+            if emergency:
+                stopped = (
+                    (
+                        await connection.execute(
+                            update(agy_chat_turn)
+                            .where(
+                                agy_chat_turn.c.conversation_id == scope,
+                                agy_chat_turn.c.state.in_(("queued", "prepared")),
+                            )
+                            .values(state="settled", result={"status": "cancelled"})
+                            .returning(agy_chat_turn.c.app_turn_id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if stopped:
+                    await connection.execute(
+                        update(message)
+                        .where(message.c.id.in_(stopped))
+                        .values(request_state="stopped", processed_at=func.now())
+                    )
+                await connection.execute(
+                    update(native_attempt)
+                    .where(
+                        native_attempt.c.conversation_id == scope,
+                        native_attempt.c.id.in_(
+                            select(agy_chat_turn.c.attempt_id).where(
+                                agy_chat_turn.c.conversation_id == scope,
+                                agy_chat_turn.c.state == "possibly_sent",
+                            )
+                        ),
+                    )
+                    .values(fenced_at=func.now())
+                )
+            await connection.execute(
+                postgresql_insert(owner_chat_route)
+                .values(conversation_id=scope, **values)
+                .on_conflict_do_update(index_elements=["conversation_id"], set_=values)
+            )
+
     async def next_native_retry_at(
         self, source_conversation_id: str
     ) -> datetime | None:
@@ -705,6 +816,7 @@ class MessageStore:
                 select(func.min(message.c.native_retry_after)).where(
                     message.c.source_conversation_id == source_conversation_id,
                     message.c.role.in_(("owner", "host")),
+                    message.c.route_owner == "main",
                     message.c.request_state == "pending",
                     message.c.control_kind.is_(None),
                     message.c.processing_parked_at.is_(None),
@@ -925,6 +1037,7 @@ def _stored_message(row: RowMapping) -> StoredMessage:
         control_kind=row["control_kind"],
         home=row["home"],
         native_retry_after=row["native_retry_after"],
+        route_owner=cast(ChatRoute, row["route_owner"]),
     )
 
 

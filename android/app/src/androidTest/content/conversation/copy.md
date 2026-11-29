@@ -409,3 +409,12 @@ moves on when the round ends.
 24. the delivered edition's kind `artifact` (0127:221) is `work`: spec §3
     names the plate a work and the shell announces it `work, {title}`, so the
     row and the plate it raises use one word (the lead's ruling).
+
+## added by the tests
+
+rows a test needed that the copy above does not give. the builders build to
+them.
+
+| where | words | spoken |
+|---|---|---|
+| entry, bracketed: the message a follow lands on (spec §5.2, route `Message`: "scrolled to and bracketed"), from an owed row on hours, a notice or a link | — the bracket beside it | as in the stream; state `selected`, set on the one node that holds the entry's words. no other entry is selected while it is (AcrossTest, test 3) |

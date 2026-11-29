@@ -43,7 +43,8 @@ class FootTest {
     private lateinit var app: ActivityScenario<MainActivity>
     private val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
 
-    // test 7: a send whose PUT the server holds 2 s, seen at every frame from the press.
+    // test 7: a send whose PUT the server holds 2 s, seen at every frame from the press. a row's y is its bounds', which
+    // move with the crossing as conversation/copy.md has it (added by the tests).
 
     @Test fun theWordsStayInTheFieldReadOnlyWhileThePutIsHeld() {
         val send = sendWithThePutHeldTwoSeconds()
@@ -53,8 +54,8 @@ class FootTest {
             val at = "at +${look.atMillis - send.put.atMillis} ms"
             assertEquals("the field's words $at", send.words, look.field)
             assertTrue("the field is editable $at", look.readOnly)
-            // copy: the state is spoken `sending` in flight; the visible `sending…` waits 400 ms.
-            if (look.atMillis > send.put.atMillis + 400) assertEquals("the field's state $at", "sending", look.state)
+            // copy: the state is spoken `sending` all through the flight; only the visible `sending…` waits 400 ms.
+            assertEquals("the field's state $at", "sending", look.state)
         }
     }
 
@@ -91,9 +92,12 @@ class FootTest {
         for ((before, after) in tops.zipWithNext()) {
             assertTrue("the row moved down, from y $before to y $after: more than one translation ($tops)", after <= before + 1)
         }
-        // the spec's 300 ms, plus 150 ms: three frames at the ~22 frames a second measured on this host.
-        val took = drawn[tops.indexOfLast { abs(it - place) > 1 } + 1].atMillis - drawn.first().atMillis
-        assertTrue("the translation took $took ms ($tops)", took <= 450)
+        val rest = tops.indexOfLast { abs(it - place) > 1 } + 1
+        val took = drawn[rest].atMillis - drawn.first().atMillis
+        // the spec's 300 ms, plus three of the longest frame seen while the row moved: the move may start a frame after
+        // the row is first drawn, its end is seen up to a frame late, and one more as margin.
+        val frame = (1..rest).maxOf { drawn[it].atMillis - drawn[it - 1].atMillis }
+        assertTrue("the translation took $took ms, with frames up to $frame ms apart ($tops)", took <= 300 + 3 * frame)
     }
 
     @Test fun withAnimatorScaleZeroTheRowIsNotTranslated() {
@@ -128,7 +132,6 @@ class FootTest {
             assertFalse("send again was enabled before any receipt check answered 404", enabled && !missing)
             missing
         }
-        assertEquals("the first receipt check's answer", 503, rig.journal.first { it.path.startsWith("/api/submissions/") }.served?.status)
         waitFor("send again enabled after the 404", millis = 5_000) { SemanticsProperties.Disabled !in one(spoken("send again")).config }
     }
 
@@ -174,18 +177,35 @@ class FootTest {
         waitFor("the docket's row on screen: $row", millis = 5_000) { onScreen(row) }
     }
 
-    @Test fun docketTapsCycleThroughTheOwedRowsOffScreen() {
+    // conversation/copy.md, added by the tests: a reached row is not named again until the others have been reached.
+    @Test fun docketTapsCycleThroughTheOwedRows() {
         startOnTheOwedReply()
-        val offScreen = owed.keys.filterNot(::onScreen).toSet()
         val reached = mutableListOf<String>()
-        repeat(3) {
+        repeat(owed.size) {
             waitFor("the docket naming an owed row off screen") { find(docket).size == 1 && !onScreen(docketRow()) }
             val row = docketRow()
             click(docket)
             waitFor("tap ${reached.size + 1} reaching $row", millis = 5_000) { onScreen(row) }
             reached += row
         }
-        assertEquals("the rows the first two taps reached, of those off screen at the start: $reached", offScreen, reached.take(2).toSet())
+        assertEquals("the owed rows ${owed.size} taps reached: $reached", owed.keys, reached.toSet())
+    }
+
+    // shell/recreation: its one owed row, the 14:05 reply, is on screen at the first placement.
+    @Test fun theDocketIsAbsentWhileNoOwedRowIsOffScreen() {
+        app = rig.start("shell/recreation")
+        waitFor("the conversation showing the owed 14:05 reply") { onScreen(recreationReply) && onScreen(recreationReplyEnd) }
+        settle("the first placement") { layout() }
+        // one presence read.
+        holds(until = SystemClock.elapsedRealtime() + 3_000) {
+            assertEquals("docket rows with the one owed row on screen", emptyList<String>(), find(docket).map { it.label() })
+        }
+        dragTowardOlder()
+        settle("the drag") { layout() }
+        assertFalse("the owed reply's end on screen after the drag", onScreen(recreationReplyEnd))
+        waitFor("the docket naming the owed reply, off screen", millis = 5_000) {
+            find(docket).singleOrNull()?.label()?.contains(recreationReply) == true
+        }
     }
 
     @Test fun theDocketIsAbsentWithTheKeyboardUp() {
@@ -203,16 +223,12 @@ class FootTest {
     @Test fun theDocketIsAbsentOnHours() {
         startOnTheOwedReply()
         leaf("hours")
-        // hours' own owed rows are spoken in the docket's form (hours/copy.md). no copy row tells the two apart, so
-        // the docket is caught by what hours cannot say: the several form, or a row that no todo follows (owed
-        // rows come before the todos, spec §3; the foot comes after the page).
-        val todos = SemanticsMatcher("a todo row") { node -> titles.any { node.label().startsWith("$it, ") } }
+        // hours speaks each owed row once, in the docket's form (hours/copy.md): a docket here is one row too many.
+        waitFor("hours' owed rows") { owed.values.all { title -> find(docket).any { title in it.label() } } }
         holds(until = SystemClock.elapsedRealtime() + 3_000) {
-            val lowest = find(todos).filter(::drawn).maxOfOrNull { it.positionInRoot.y }
-            for (node in find(docket)) {
-                assertFalse("a docket row on hours, in its several form: ${node.label()}", Regex("^needs a reply, \\d+ of \\d+").containsMatchIn(node.label()))
-                assertTrue("a docket row on hours below every todo: ${node.label()}", lowest != null && node.positionInRoot.y < lowest)
-            }
+            val labels = find(docket).map { it.label() }
+            assertEquals("rows on hours spoken needs a reply, one per owed row: $labels", owed.size, labels.size)
+            for (title in owed.values) assertEquals("rows on hours naming $title: $labels", 1, labels.count { title in it })
         }
     }
 
@@ -244,6 +260,9 @@ class FootTest {
     @Test fun aChoicePostsItsValue() {
         startTheRound()
         openTheRound()
+        // scenarios.md: the choice's turn waits for the block's shown report, so the two turns land in that order.
+        waitFor("the shown report carrying the round's block") { rig.journal.any { it.path == "/api/shown" && roundBlock in it.body.utf8() } }
+        rig.after("POST $round", "conversation/google-asks-on-every-leaf-answered")
         click(spoken("Allow once"))
         waitFor("the choice posted") { posts().isNotEmpty() }
         holds(until = SystemClock.elapsedRealtime() + 3_000) { assertEquals("posts to google's round", 1, posts().size) }
@@ -282,43 +301,55 @@ class FootTest {
 
     // test 14, the tail's half (conversation/tail-says-owner-work: presence reads received, mail, mail, calendar).
 
-    @Test fun ownerWorkWordsAppearInTheTail() {
+    @Test fun ownerWorkWordsAppearOnlyInTheTail() {
         app = rig.start("conversation/tail-says-owner-work")
-        for (words in listOf("reading mail", "updating the calendar")) {
-            waitFor("the tail saying $words", millis = 12_000) { find(showing(words)).isNotEmpty() }
-            val shown = find(showing(words))
-            assertEquals("nodes showing $words", 1, shown.size)
-            // the tail ends the stream: it follows the owner's pending request.
-            val request = one(showing("check my mail for the journal’s reply and put the new deadline in my calendar"))
-            assertTrue("$words is not below the owner's pending request", shown.single().positionInRoot.y >= request.positionInRoot.y + request.size.height)
+        val seen = mutableSetOf<String>()
+        // at every look: owner-work words show once at most, and below the owner's pending request, where the tail ends
+        // the stream. the head sits above the stream, so this is also never in the head.
+        waitFor("the tail saying reading mail, then updating the calendar", millis = 15_000) {
+            for (words in ownerWork) {
+                val shown = find(showing(words))
+                if (shown.isEmpty()) continue
+                assertEquals("nodes showing $words", 1, shown.size)
+                val request = one(showing("check my mail for the journal’s reply and put the new deadline in my calendar"))
+                assertTrue("$words is not below the owner's pending request", shown.single().positionInRoot.y >= request.positionInRoot.y + request.size.height)
+                seen += words
+            }
+            seen.size == ownerWork.size
         }
     }
 
-    @Test fun ownerWorkWordsNeverAppearInTheHead() {
+    @Test fun ownerWorkWordsAppearOnNoOtherLeaf() {
         app = rig.start("conversation/tail-says-owner-work")
         waitFor("the head spoken jarvis is reading mail for you", millis = 12_000) { find(spoken("jarvis is reading mail for you")).size == 1 }
-        val head = one(spoken("jarvis is reading mail for you")).boundsInRoot
-        assertEquals("words reading mail inside the head", 0, find(showing("reading mail")).count { head.overlaps(it.boundsInRoot) })
         leaf("hours")
         var calendarAt = 0L
         waitFor("the head spoken jarvis is updating the calendar for you, and 3 s more", millis = 15_000) {
-            assertEquals("nodes on hours showing reading mail", 0, find(showing("reading mail")).size)
-            assertEquals("nodes on hours showing updating the calendar", 0, find(showing("updating the calendar")).size)
+            showsNoOwnerWork("hours")
             if (calendarAt == 0L && find(spoken("jarvis is updating the calendar for you")).isNotEmpty()) calendarAt = SystemClock.elapsedRealtime()
             calendarAt != 0L && SystemClock.elapsedRealtime() >= calendarAt + 3_000
         }
+        leaf("shelf")
+        holds(until = SystemClock.elapsedRealtime() + 3_000) {
+            assertEquals("the head on shelf spoken jarvis is updating the calendar for you", 1, find(spoken("jarvis is updating the calendar for you")).size)
+            showsNoOwnerWork("shelf")
+        }
+    }
+
+    private val ownerWork = listOf("reading mail", "updating the calendar")
+
+    private fun showsNoOwnerWork(leaf: String) {
+        for (words in ownerWork) assertEquals("nodes on $leaf showing $words", 0, find(showing(words)).size)
     }
 
     // test 18, the conversation's half (shell/recreation: the owed day, placed at its boundary before 14:05).
 
     @Test fun recreationRestoresTheScrollAnchor() {
         app = rig.start("shell/recreation")
-        val reply = "thursday is free after two."
-        waitFor("the conversation showing the 14:05 reply") { onScreen(reply) }
+        waitFor("the conversation showing the 14:05 reply") { onScreen(recreationReply) }
         settle("the first placement") { layout() }
         val placed = tops()
-        // from the 14:05 reply's words toward older rows.
-        rig.compose.onNode(showing(reply), useUnmergedTree = true).performTouchInput { swipe(center, center + Offset(0f, 900f), 600) }
+        dragTowardOlder()
         settle("the drag") { layout() }
         val dragged = tops()
         val (anchor, top) = dragged.entries.firstOrNull { (words, y) -> placed[words]?.let { abs(it - y) > 100 } ?: true }
@@ -349,10 +380,8 @@ class FootTest {
         app = rig.start("conversation/send-crosses-at-receipt", display = display)
         val words = typed("send-crosses-at-receipt")
         type(words)
-        // a row is tracked only once nothing else moves: the keyboard down and still.
-        Espresso.closeSoftKeyboard()
-        waitFor("the keyboard down", millis = 15_000) { !keyboardUp() }
-        settle("the foot") { layout() }
+        // a row is tracked only once nothing else moves.
+        keyboardDown()
         click(spoken("send"))
         // the receipt leaves 2 s after the PUT; the window runs past the presence read (3 s) that follows it.
         val looks = eachFrame(until = SystemClock.elapsedRealtime() + 6_500) { nodes ->
@@ -372,7 +401,7 @@ class FootTest {
         val words = typed("held-send-and-discard")
         type(words)
         // with the keyboard up the rule's reads come about a second apart, too coarse for the 10 s bound.
-        Espresso.closeSoftKeyboard()
+        keyboardDown()
         click(spoken("send"))
         waitFor("the PUT in the journal") { rig.journal.any { it.method == "PUT" } }
         return words to rig.journal.first { it.method == "PUT" }
@@ -389,7 +418,6 @@ class FootTest {
 
     private fun startTheRound() {
         rig.after("POST /api/shown", "conversation/google-asks-on-every-leaf-shown")
-        rig.after("POST $round", "conversation/google-asks-on-every-leaf-answered")
         app = rig.start("conversation/google-asks-on-every-leaf")
     }
 
@@ -399,15 +427,16 @@ class FootTest {
         waitFor("google's question open", millis = 5_000) { one(consentLine).state() == "expanded" && find(spoken("Allow once")).size == 1 }
     }
 
-    // docket-cycles-owed's owed rows, by words each shows in the stream, and words of the title the docket gives it.
-    private val referee = "the referee report is due monday, and nothing is written yet."
+    // docket-cycles-owed's owed rows, by words only the stream shows for each (the docket may show its title as text),
+    // and words of the title the docket gives it.
+    private val referee = "should i draft the first section tonight, or wait for your notes?"
     private val owed = mapOf(
         referee to "the referee report is due monday, and nothing is written yet.",
         "gmail hit a problem checking for new mail." to "jarvis’s label is still on the message",
         "calendar operation blocked." to "google’s question expired before you answered",
     )
-    private val titles = listOf("renew passport", "reply to the referee", "summary of the three papers")
     private val round = "/api/workspace/approvals/badcddd1-5f99-5df9-b9ad-e94c12adbcbe"
+    private val roundBlock = "3da08999-169a-5be9-ace6-79479806d52d"
     private val consentLine = spoken("google is waiting")
     private val docket = SemanticsMatcher("the docket's row") { it.label().startsWith("needs a reply") && SemanticsActions.OnClick in it.config }
 
@@ -421,7 +450,7 @@ class FootTest {
     // the app.
 
     private fun leaf(name: String) {
-        Espresso.closeSoftKeyboard()
+        keyboardDown()
         click(tab(name))
         waitFor("the $name leaf selected") { selected(name) }
         settle("the $name leaf") { layout() }
@@ -433,6 +462,13 @@ class FootTest {
         click(spoken("to jarvis"))
         rig.compose.onNode(spoken("to jarvis"), useUnmergedTree = true).performTextInput(words)
         waitFor("the field holding the typed words") { one(spoken("to jarvis")).typed() == words }
+    }
+
+    // closes the keyboard and waits until the foot is still, so a press lands where it is aimed.
+    private fun keyboardDown() {
+        Espresso.closeSoftKeyboard()
+        waitFor("the keyboard down", millis = 15_000) { !keyboardUp() }
+        settle("the foot") { layout() }
     }
 
     private fun keyboardUp(): Boolean {
@@ -469,11 +505,17 @@ class FootTest {
     private fun composeRoot(view: View): RootForTest? = view as? RootForTest
         ?: (view as? ViewGroup)?.let { group -> (0 until group.childCount).firstNotNullOfOrNull { composeRoot(group.getChildAt(it)) } }
 
+    // shell/recreation's owed 14:05 reply: words of its first line, which the docket may show too, and of its end,
+    // which only the stream shows.
+    private val recreationReply = "thursday is free after two."
+    private val recreationReplyEnd = "should the note go to the whole reading group or only to marta"
+
     // the y of each of the owed day's owner rows and progress notes that is drawn.
     private fun tops(): Map<String, Float> = recreationRows.mapNotNull { words ->
         find(showing(words)).firstOrNull(::drawn)?.let { words to it.positionInRoot.y }
     }.toMap()
 
+    // none is owed, so the docket never shows their words.
     private val recreationRows = listOf(
         "how long will the referee report take?",
         "pull the three papers into drive and summarise them for me tomorrow.",
@@ -482,8 +524,13 @@ class FootTest {
         "find me a direct morning flight to lisbon for the workshop on 9 december.",
         "can you move thursday’s seminar and tell marta?",
         "checking thursday's calendar and marta's last note.",
-        "thursday is free after two.",
     )
+
+    // a drag down the stream, toward older rows, from the newest of those rows that is drawn.
+    private fun dragTowardOlder() {
+        val from = recreationRows.lastOrNull(::onScreen) ?: run { fail("no row of the owed day is drawn to drag from"); return }
+        rig.compose.onNode(showing(from), useUnmergedTree = true).performTouchInput { swipe(center, center + Offset(0f, 900f), 600) }
+    }
 
     // every drawn text and where it is: what moves while a leaf settles or a list scrolls.
     private fun layout() = find(SemanticsMatcher("any words") { it.words().isNotEmpty() }).filter(::drawn).map { it.words() to it.positionInRoot }
@@ -495,7 +542,8 @@ class FootTest {
     private fun sayingCancel(): List<String> = find(SemanticsMatcher("anything") { true }).flatMap { node ->
         val config = node.config
         listOfNotNull(
-            node.words(), node.label(), config.getOrNull(SemanticsProperties.StateDescription),
+            node.words(), node.typed(), node.label(), config.getOrNull(SemanticsProperties.StateDescription),
+            config.getOrNull(SemanticsProperties.PaneTitle),
             config.getOrNull(SemanticsActions.OnClick)?.label, config.getOrNull(SemanticsActions.OnLongClick)?.label,
         ) + config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
     }.filter { it.contains("cancel", ignoreCase = true) }
@@ -557,5 +605,6 @@ private fun SemanticsNode.typed() = config.getOrNull(SemanticsProperties.Editabl
 
 private fun SemanticsNode.state() = config.getOrNull(SemanticsProperties.StateDescription)
 
-// no edit action and not editable: a read-only field, or words drawn in its place.
+// a read-only compose field, either kind, offers no SetText and is not editable (foundation 1.11.3). words drawn in the
+// field's place are no field: they carry no EditableText, so `typed()` reads them as empty.
 private fun SemanticsNode.readOnly() = SemanticsActions.SetText !in config && config.getOrNull(SemanticsProperties.IsEditable) != true

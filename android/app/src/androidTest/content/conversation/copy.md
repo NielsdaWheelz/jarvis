@@ -409,3 +409,13 @@ moves on when the round ends.
 24. the delivered edition's kind `artifact` (0127:221) is `work`: spec §3
     names the plate a work and the shell announces it `work, {title}`, so the
     row and the plate it raises use one word (the lead's ruling).
+
+## added by the tests
+
+what FootTest observes that the rows above leave open (spec §10, 7 and 10).
+the builders build to these; the lead may rule otherwise.
+
+| where | words | spoken |
+|---|---|---|
+| the owner's row at a receipt, its place on screen (the crossing, spec §3) | — first drawn below its place, toward the field, it moves up once to its place within 300 ms. the move is a placement offset or a layer translation, so the row's bounds travel with what is drawn and a screen reader's outline follows the row; never a translation inside the draw alone, which leaves the bounds at rest. at animator scale 0 the row is drawn at its place from its first frame | as in the stream: `you, {clock}`, then the text |
+| docket, tap after tap | taps cycle, newest first: a row a tap reached is not named again until every other owed row has been reached by a tap or is on screen. `docket-cycles-owed`'s three owed rows, far apart, take three taps to reach all three | |

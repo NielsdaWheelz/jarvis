@@ -96,18 +96,22 @@ system leaves the app. predictive back scrubs only a plate.
 **foot**, bottom up:
 
 1. index: hours · conversation · shelf. hidden while the keyboard is up or a
-   plate is open. the conversation sort is a lozenge, filled with `new_total`
-   beside it when anything is new; on the conversation leaf a tap goes to the
-   next new reply (paging older as today), else to the live edge.
-2. composer: the dash, the field, `add`, `send`. sending: field read-only at
-   58% ink; after 10s `remove` appears, spoken "stop waiting". held: the
+   plate is open. the shown leaf's sort is drawn in ink with its stems; the
+   others in faded hairline. the conversation sort is a lozenge, filled with
+   `new_total` beside it when anything is new; on the conversation leaf a tap
+   goes to the next new reply (paging older as today), else to the live edge,
+   and the same act is a custom accessibility action (a selected tab has no
+   click for a screen reader).
+2. composer: the dash, the field, `add`, `send`. sending: field read-only in
+   faded ink; after 10s `remove` appears, spoken "stop waiting". held: the
    status words, `send` (enabled only when the receipt check says missing),
    `remove`, then the question "discard these words?" with keep / discard.
    protocol unchanged.
 3. slips, and one "§ title" row with `remove`.
 4. docket, on the conversation leaf only, when an owed row is off screen and
-   the keyboard is down: "¶ title". tap goes to it; taps cycle. title: the
-   awaiting proposal's, else the reply's first line.
+   the keyboard is down: "¶ title". tap goes to it; taps cycle. title: a
+   reply's first line; a workspace block's "product · operation: words";
+   "a reply" until it is read. spoken "needs a reply, {stamp}: {title}".
 5. consent, on every leaf: "¶ google is waiting". open shows product ·
    operation, "expires HH:mm", the prompt and the server's choices as rows.
    keyboard-up or back collapses it. nothing but a choice posts.
@@ -118,6 +122,8 @@ at most six lines and then scrolls.
 
 **reference.** set only by `about` (§) on an unfolded todo, a work plate, a
 file plate or a pdf page. never by leafing, unfolding, opening or the docket.
+`about` is not a toggle and shows no bound state; the foot's reference row is
+the one statement of what is bound.
 a second reference with words present asks, as now. a locked draft refuses,
 as now.
 
@@ -139,7 +145,8 @@ move / keep.
 **freshness.** no refresh control. §5.4. stale is 0126's: wordmark at 65%,
 "last heard HH:mm"; the poll is the retry. a failed read that is not polled
 shows its words with the `again` sort; for a stale drive cursor `again`
-restarts the listing with no cursor.
+restarts the listing with no cursor. `again` is offered only where a retry
+can succeed (no answer, a 5xx, a stale cursor), never on a definitive answer.
 
 **links.** a long-press on a todo, edition, file or page title copies its
 link; the title carries the long-click label "copy link". `exit` opens
@@ -155,15 +162,18 @@ the existing 5s. never "seen" (0125:41). no cascade.
 motion or animated text (0126, 0127). allowed: the crossing (the row
 translates in once from the foot, ≤300ms, only if on screen); tail to reply;
 lozenge emptying; the 0126 beats; pager settle; plate rise and fall. press:
-a sort's stems thicken, words snap to full ink; no ripple. animator scale 0:
+a sort's stems thicken; a pressable word rests on a hairline that thickens
+to a stem; no ripple, no change of ink. animator scale 0:
 no transforms, and nothing commits on an animation's end. haptics, by
 `LocalHapticFeedback`: `Confirm` at a receipt; one tick at reply handoff
 while the conversation is the page; one tick when a user's leaf change
 settles.
 
 **words.** first load is words. re-reads keep old content. errors are words
-where they happened, with "checked HH:mm". times are 24-hour everywhere. no
-toast.
+where they happened, with "checked HH:mm": the device clock at the last read
+that succeeded. times are 24-hour everywhere and take one of the shell's
+named forms (clock, at, stamp, due; `content/shell/copy.md`). a plate's
+dismissal is spoken "close {kind}". no toast.
 
 ## 4. rules
 
@@ -479,6 +489,15 @@ install.
   has no firebase and the handset upgrades in place.
 - ruling 12 is read narrowly for alerts: android's prompt is shown once, not
   on every open, and a denial is not asked again.
+- lead's rulings during the build (2026-11-28), each a departure from the
+  first text or a board: words in flight are faded, not 58% ink (58% is
+  4.10:1 on paper); pressable words carry a hairline, since full-ink words
+  had no rest state to snap from; the proposal clause of the owed title is
+  gone (the server's presence sends no approval kind); the bound todo's `§`
+  shows no pressed state, against the hours board; `checked` is the phone's
+  clock, not the server's `as_of`.
+- the login activity shows Access.kt's own failure words and one general
+  line for everything else; Access.kt and Drafts.kt keep their words (§6).
 
 ## 12. open
 

@@ -342,13 +342,22 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
       firstLine = [...range.getClientRects()].find((rect) => rect.height && rect.width);
     }
     firstLine ??= node.querySelector(".stamp").getBoundingClientRect();
-    const end = node.controls?.lastElementChild || reader;
-    range.selectNodeContents(end);
-    const trailing = end.lastElementChild;
-    if (trailing?.getAttribute("aria-hidden") === "true") range.setEndBefore(trailing);
-    const lastLine = [...range.getClientRects()].filter((rect) => rect.height && rect.width)
-      .reduce((low, rect) => !low || rect.bottom > low.bottom ? rect : low, null)
-      ?? end.getBoundingClientRect();
+    let end = node.controls?.lastElementChild || reader.lastElementChild;
+    if (end?.getAttribute("aria-hidden") === "true") end = end.previousElementSibling;
+    let lastLine;
+    if (end) {
+      // A container's box can span many screens. Measure the lines inside the last
+      // thing or markdown block; flex can place an earlier line below a later one.
+      const parts = document.createNodeIterator(end, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      for (let part = parts.nextNode(); part; part = parts.nextNode()) {
+        if (part.nodeType !== Node.TEXT_NODE && part.nodeName !== "HR") continue;
+        range.selectNode(part);
+        for (const rect of range.getClientRects()) {
+          if (rect.width && rect.height && (!lastLine || rect.bottom > lastLine.bottom)) lastLine = rect;
+        }
+      }
+    }
+    lastLine ??= (end || reader).getBoundingClientRect();
     return [firstLine, lastLine].map((line) =>
       line.height > 0 && line.top >= viewport.top && line.bottom <= viewport.bottom);
   }

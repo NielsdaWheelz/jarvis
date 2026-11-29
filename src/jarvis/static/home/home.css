@@ -1150,12 +1150,8 @@ a {
 #messages > [data-role="assistant"]:not([data-source="native_progress"]) + [data-role="assistant"],
 #messages > [data-role="assistant"]:not([data-source="native_progress"]) + .new-boundary + [data-role="assistant"],
 #messages:has(> [data-role="assistant"]:not([data-source="native_progress"]):last-child) + #presence-tail { margin-block-start: calc(3.5 * var(--u)); }
-#messages > article[data-role="owner"] + article[data-role="assistant"],
-#messages > article[data-role="owner"] + .new-boundary + article[data-role="assistant"],
-#messages:has(> article[data-role="owner"]:last-child) + #presence-tail { margin-block-start: var(--u); }
-#messages > [data-source="native_progress"] + [data-source="native_progress"] { margin-block-start: 0; }
-#messages > [data-role="owner"] + [data-role="owner"],
-#messages > [data-role="owner"] + .new-boundary + [data-role="owner"] { margin-block-start: var(--u); }
+#messages > [data-source="native_progress"] + [data-source="native_progress"],
+#messages > [data-source="native_progress"] + .new-boundary + [data-source="native_progress"] { margin-block-start: 0; }
 #messages > [data-role="assistant"] + .new-boundary { margin-block-start: var(--u); }
 
 /* ── work notes: a quiet trace under the question. the entry already has its time ── */
@@ -1185,7 +1181,7 @@ a {
 /* inside the owner's column, a list or a quote, a band starts at its own text edge and still runs off the right */
 #messages > [data-role="owner"] > .things:not(:empty),
 #messages > [data-role="owner"] .chat-markdown :is(pre, .chat-table),
-#messages .chat-markdown :is(li, blockquote) :is(pre, .chat-table) { margin-inline-start: -.5rem; padding-inline-start: .5rem; }
+#messages .chat-markdown :is(li, blockquote) :is(pre, .chat-table) { margin-inline-start: 0; padding-inline-start: 0; }
 #messages > [data-role="owner"] > .things:not(:empty) { margin-block-start: calc(.5 * var(--u)); font-style: normal; }
 
 /* a handle: name, leader, what it is */
@@ -1221,7 +1217,6 @@ a {
 /* the owner's decision on an act is signed in the owner's ink */
 #messages .proposal > .apparatus [data-kind="you"] { color: var(--hand); font-style: italic; }
 #messages .proposal > .apparatus [data-kind="you"] .apparatus-kind { color: inherit; }
-#messages .proposal > .apparatus a::after { content: none; }
 
 /* a notice is the host reporting, not jarvis speaking: one slip of stock, small, closing with its time like any jarvis message */
 #messages > :is([data-source="native_failure"], [data-source="native_control"], [data-source="workspace_block"]) > .chat-markdown {

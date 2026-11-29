@@ -804,7 +804,6 @@ function renderMessage(m, existing) {
 
   const proposals = m.proposals.map(proposal => {
     const group = el("section", undefined, "proposal");
-    group.dataset.status = proposal.status;
     group.append(el("div", proposal.title, "proposal-title"),
       proposal.draft_revision_id ? el("p", proposal.detail, "prose") : linkedText(proposal.detail));
     const details = [];

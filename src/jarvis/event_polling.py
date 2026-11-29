@@ -25,6 +25,8 @@ from jarvis.gmail_arrivals import (
 from jarvis.workspace_mcp import WorkspaceError, WorkspaceRequest, workspace_target_key
 
 _UNREADABLE_ITEM = {
+    "unattended_unavailable",
+    "unknown",
     "partial",
     "denied",
     "policy_block",
@@ -107,26 +109,12 @@ class EventPoller:
     ) -> dict[str, object]:
         assert self._source is not None and self._episode is not None
         await self._admit(cursor)
-        key = workspace_target_key(self._source.grant_id, args)
-        attended = await self._store.attended(cursor, self._episode, tool, key)
-        try:
-            result = await self._source.call(
-                tool,
-                args,
-                before_send=before_send or (lambda: self._admit(cursor)),
-                episode=self._episode,
-                attended=attended,
-            )
-        except WorkspaceError as error:
-            if (
-                error.kind == "consent_required"
-                and tool in {"get_thread", "get_message"}
-                and await self._store.previously_denied(self._episode, tool, key)
-            ):
-                denied = WorkspaceError("denied", known_no_effect=True)
-                denied.request = error.request
-                raise denied from None
-            raise
+        result = await self._source.call(
+            tool,
+            args,
+            before_send=before_send or (lambda: self._admit(cursor)),
+            episode=self._episode,
+        )
         if before_send is None:
             await self._admit(cursor)
         return result
@@ -451,10 +439,10 @@ def _failure(error: WorkspaceError) -> Failure:
         return Failure("RateLimited", retry_at=error.retry_at, issue=error)
     if error.kind in {"grant_unavailable", "scope_missing"}:
         return Failure("AuthUnavailable", blocked=True, issue=error)
-    if error.kind in {"consent_required", "consent_expired"}:
-        return Failure("ConsentRequired", blocked=True, issue=error)
-    if error.kind == "approval_busy":
-        return Failure("ConsentRequired", retry_at=error.retry_at, issue=error)
+    if error.kind == "unattended_unavailable":
+        return Failure("Forbidden", blocked=True, issue=error)
+    if error.kind == "unknown":
+        return Failure("InvalidResponse", blocked=True, issue=error)
     if error.kind == "withheld":
         return Failure("Partial", blocked=True, issue=error)
     if error.kind in {"denied", "policy_block", "screened"}:

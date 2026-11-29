@@ -18,7 +18,7 @@ from jarvis.db import (
     native_invocation,
 )
 from jarvis.home_reads import conversation_token, owed_messages
-from jarvis.messages import latest_control, pending_input_order
+from jarvis.messages import latest_control
 
 if TYPE_CHECKING:
     from provider_runtime.agent_runtime import AgentToolUse
@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from jarvis.actions import StoredAction
     from jarvis.kernel import DeferredRoute
     from jarvis.ownership import Database
-    from jarvis.workspace_mcp import WorkspaceApprovals
 
 _TRIGGERS = {
     ("owner", "web"): "you",
@@ -34,7 +33,6 @@ _TRIGGERS = {
     ("host", "event_status"): "mail",
     ("host", "work_wake"): "todo",
     ("host", "action"): "result",
-    ("host", "workspace_retry"): "retry",
 }
 _ACTIVITY_FAMILIES = frozenset(
     ("gmail", "calendar", "drive", "maps", "memory", "web", "work", "agent", "receipt")
@@ -82,16 +80,13 @@ class Presence:
     def leave_effect(self, identifier: UUID) -> None:
         self._effects.pop(identifier)
 
-    async def read(
-        self, approvals: WorkspaceApprovals | None
-    ) -> tuple[str, dict[str, object]]:
+    async def read(self) -> tuple[str, dict[str, object]]:
         # The owned connection serializes every writer of these facts.
         async with self._database.connect() as connection:
             attempt = self._attempt
             effect = next(iter(self._effects.values()), None)
             stock = self._stock[next(reversed(self._stock))] if self._stock else None
             deferral = self.deferral
-            google_waiting = approvals is not None and bool(approvals.pending())
             as_of = datetime.now(UTC)
 
             paused = await connection.scalar(latest_control(self._scope)) == "pause"
@@ -172,7 +167,7 @@ class Presence:
                         message.c.processing_parked_at.is_(None),
                         message.c.id.not_in(delivered),
                     )
-                    .order_by(*pending_input_order)
+                    .order_by(message.c.created_at, message.c.id)
                 )
             ).all()
             owner = (
@@ -202,8 +197,6 @@ class Presence:
                 {"kind": kind, "href": f"/m/{identifier}"}
                 for identifier, kind in await owed_messages(connection, self._scope)
             ]
-            if google_waiting:
-                owed.append({"kind": "google", "href": None})
             chat = await conversation_token(connection, self._scope)
 
         until, reason = None, None

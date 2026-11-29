@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, Never
+from typing import Any, Literal, Never, cast
 
 from llm_agent_kernel import (
     CODEX_NATIVE_OPTIONS,
@@ -31,10 +32,14 @@ from provider_runtime.agent_runtime import (
     SessionUnavailable,
     UnsafeConfirmation,
 )
+from provider_runtime.agent_runtime.codex_app_server import (
+    CodexAppServerClient,
+    CodexAppServerConfig,
+    CodexAppServerResponseError,
+)
 from provider_runtime.types import Present
 
 from jarvis.codex_config import (
-    PAID_ROUTES,
     CodexHostConfig,
     NativeRoute,
     PaidRoute,
@@ -69,6 +74,51 @@ class DeferredRoute:
         return cls(route, _OPENING_FAILED, datetime.now(UTC))
 
 
+async def _main_stock_inventory(socket: Path) -> bool:
+    # Main binds application tools as callbacks. No independently advertised MCP
+    # server belongs to its frozen plan, even on an older running host.
+    try:
+        async with (
+            asyncio.timeout(5),
+            CodexAppServerClient(
+                CodexAppServerConfig(
+                    endpoint=CodexUnixEndpoint(socket),
+                    request_policy="observe_only",
+                    experimental_api=True,
+                )
+            ) as client,
+        ):
+            response = await client.request("experimentalFeature/list", {"limit": 500})
+            if not isinstance(response, dict):
+                return False
+            rows = cast(dict[str, object], response).get("data")
+            if not isinstance(rows, list):
+                return False
+            for item in cast(list[object], rows):
+                match item:
+                    case {"name": "apps", "enabled": False}:
+                        break
+                    case _:
+                        continue
+            else:
+                return False
+            match await client.request(
+                "mcpServerStatus/list", {"detail": "toolsAndAuthOnly", "limit": 1}
+            ):
+                case {"data": [], "nextCursor": None}:
+                    return True
+                case _:
+                    return False
+    except (
+        OSError,
+        TimeoutError,
+        CodexAppServerResponseError,
+        AgentRuntimeError,
+        AgentRuntimeDefect,
+    ):
+        return False
+
+
 class RouteSelector:
     """Choose one route for a new opening from current admission evidence."""
 
@@ -82,6 +132,7 @@ class RouteSelector:
         | None = None,
     ) -> None:
         self._runtime = runtime
+        self._stock_sockets = host.endpoints
         self._primary = host.personal
         self._paid_ready = paid_ready
         self._paid_provider = paid_provider
@@ -165,18 +216,16 @@ class RouteSelector:
         role: CodexRole,
         *,
         pinned: NativeRoute | None = None,
-        after: SelectedRoute | None = None,
     ) -> SelectedRoute | DeferredRoute:
-        if role != "main" and (pinned not in {None, "personal"} or after is not None):
+        if role != "main" and pinned not in {None, "personal"}:
             raise ValueError("only main can open on paid routes")
-        if after is not None:
-            if pinned is not None or after.route != "agy_neon":
-                raise ValueError(
-                    "a paid opening can only continue after a fresh agy selection"
-                )
-            result = await self._resolve_paid("google_neon")
-        elif pinned is not None and pinned != "personal":
-            result = await self._select_paid((pinned,))
+        if pinned == "agy_neon":
+            # Pinned work must wait. This host lacks main's stock goal authority.
+            result = DeferredRoute(
+                pinned, "tool_inventory_unqualified", datetime.now(UTC)
+            )
+        elif pinned == "google_neon":
+            result = await self._select_paid()
         else:
             evidence = await self.observe_personal()
             if isinstance(evidence, DeferredRoute):
@@ -186,7 +235,7 @@ class RouteSelector:
                 and pinned is None
                 and evidence.state in INCLUDED_EXHAUSTED
             ):
-                result = await self._select_paid(PAID_ROUTES)
+                result = await self._select_paid()
             elif evidence.state in {"available", "available_with_credits"} or (
                 evidence.state == "unavailable"
                 and self._primary_grace(evidence.observed_at)
@@ -206,6 +255,20 @@ class RouteSelector:
                 result = DeferredRoute(
                     "personal", evidence.state, evidence.observed_at, evidence.reset_at
                 )
+
+        if (
+            role == "main"
+            and isinstance(result, SelectedRoute)
+            and result.route == "personal"
+        ):
+            socket = self._stock_sockets[result.route]
+            if not await _main_stock_inventory(socket):
+                if pinned is None:
+                    result = await self._select_paid()
+                else:
+                    result = DeferredRoute(
+                        result.route, "tool_inventory_unqualified", datetime.now(UTC)
+                    )
 
         reason = result.reason if isinstance(result, DeferredRoute) else "selected"
         status = (result.route, reason)
@@ -227,30 +290,26 @@ class RouteSelector:
             )
         return result
 
-    async def _select_paid(
-        self, routes: tuple[PaidRoute, ...]
-    ) -> SelectedRoute | DeferredRoute:
-        if self._paid_ready is None:
-            return DeferredRoute(routes[0], "route_unavailable", datetime.now(UTC))
+    async def _select_paid(self) -> SelectedRoute | DeferredRoute:
+        if self._paid_ready is None or self._paid_provider is None:
+            return DeferredRoute("google_neon", "route_unavailable", datetime.now(UTC))
         try:
             blocked = await self._paid_ready()
         except (AgentRuntimeDefect, AgentRuntimeError, OSError, ValueError):
-            return DeferredRoute(routes[0], "capacity_unverified", datetime.now(UTC))
+            return DeferredRoute(
+                "google_neon", "capacity_unverified", datetime.now(UTC)
+            )
         if blocked is not None:
-            return replace(blocked, route=routes[0])
-        first = await self._resolve_paid(routes[0])
-        if isinstance(first, DeferredRoute) and len(routes) == 2:
-            return await self._resolve_paid(routes[1])
-        return first
-
-    async def _resolve_paid(self, route: PaidRoute) -> SelectedRoute | DeferredRoute:
-        if self._paid_provider is None:
-            return DeferredRoute(route, "route_unavailable", datetime.now(UTC))
+            return replace(blocked, route="google_neon")
         try:
-            candidate = await self._paid_provider(route)
+            candidate = await self._paid_provider("google_neon")
         except (AgentRuntimeDefect, AgentRuntimeError, OSError, ValueError):
-            return DeferredRoute(route, "catalog_unverified", datetime.now(UTC))
-        return SelectedRoute(route, candidate)
+            return DeferredRoute("google_neon", "catalog_unverified", datetime.now(UTC))
+        if not await _main_stock_inventory(self._stock_sockets["google_neon"]):
+            return DeferredRoute(
+                "google_neon", "tool_inventory_unqualified", datetime.now(UTC)
+            )
+        return SelectedRoute("google_neon", candidate)
 
     def _primary_grace(self, observed_at: datetime) -> bool:
         if self._primary_available is None:

@@ -85,8 +85,10 @@ SELECT m.id,
        m.source, {_CHAT_TIME} AS at, m.text,
        CASE WHEN b.id IS NOT NULL THEN jsonb_build_object(
          'id', b.id, 'revision', b.revision, 'product', b.product,
-         'operation', b.operation, 'reason', b.reason, 'state', b.state,
-         'remedy', b.remedy, 'retry_at', b.retry_at
+         'operation', b.operation, 'reason', b.reason, 'recorded_state', b.state,
+         'state', CASE WHEN b.state IN ('waiting', 'needs_owner', 'checking')
+                       THEN 'superseded' ELSE b.state END,
+         'remedy', 'none', 'retry_at', b.retry_at
        ) END AS workspace_block,
        COALESCE(NULLIF(m.home->'ref','null'::jsonb),
          (SELECT jsonb_build_object('kind','todo','id',w.id)
@@ -163,10 +165,6 @@ WHERE final.source_conversation_id = :scope
     WHERE reply.source_conversation_id = :scope
       AND reply.role = 'owner' AND reply.request_state = 'pending'
   ), '-infinity'::timestamptz)
-UNION ALL
-SELECT b.id, 'owner_input' AS kind, m.created_at
-FROM workspace_block b JOIN message m ON m.id=b.id
-WHERE m.source_conversation_id = :scope AND b.state = 'needs_owner'
 """
 
 
@@ -267,6 +265,43 @@ def _cursor(before: str) -> tuple[datetime, UUID]:
     return at, UUID(identifier)
 
 
+def _dated_workspace_block(block: Record | None) -> Record | None:
+    if block is None:
+        return None
+    reason, state = block["reason"], block["recorded_state"]
+    if reason == "target_observed":
+        history = (
+            "google verified the change"
+            if state == "resolved"
+            else "the intended state was visible. the original change was unconfirmed"
+        )
+    elif state == "resolved":
+        history = "this operation was resolved"
+    else:
+        history = {
+            "uncertain": "the original change was unconfirmed",
+            "target_differs": (
+                "the observed state differed. the original change was unconfirmed"
+            ),
+            "consent_required": "google requested approval. that request is closed",
+            "consent_expired": "the approval request expired",
+            "approval_busy": "another approval was open at the time",
+            "denied": "the request was denied",
+            "policy_block": "google blocked this operation under its policy",
+            "screened": "jarvis screened some content",
+            "withheld": "google returned an error without a recorded reason",
+            "partial": "some results were unavailable",
+            "not_found": "google could not confirm the item was available",
+            "exhausted": "the recorded retries ended",
+            "temporary": "google was temporarily unavailable",
+            "rate_limited": "google rate-limited this operation",
+            "grant_unavailable": "the connection was unavailable",
+            "scope_missing": "the connection lacked access",
+            "label_still_present": "the pending label was still present",
+        }.get(reason, "this operation was unavailable")
+    return {**block, "history": history}
+
+
 def _source_metadata(
     row: Record, grant: WorkspaceEnrollment | None
 ) -> list[Record] | None:
@@ -338,6 +373,7 @@ async def conversation(
     ids = [item["id"] for item in page]
     proposals = await _proposals(connection, scope, ids)
     for item in page:
+        item["workspace_block"] = _dated_workspace_block(item["workspace_block"])
         item["sources"] = _source_metadata(item, source_grant)
         item["proposals"] = proposals[item["id"]]
     owed = [identifier for identifier, _ in await owed_messages(connection, scope)]
@@ -461,6 +497,7 @@ async def visible_message(
     proposals = await _proposals(connection, scope, [identifier])
     return {
         **row,
+        "workspace_block": _dated_workspace_block(row["workspace_block"]),
         "sources": _source_metadata(dict(row), source_grant),
         "proposals": proposals[identifier],
     }

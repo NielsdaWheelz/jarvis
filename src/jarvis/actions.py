@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
@@ -82,17 +83,18 @@ from jarvis.messages import (
     append_waking_input,
     causal_component_ids,
     latest_control,
-    rearm_action_waiters,
 )
 from jarvis.ownership import Database, lock_conversation
 from jarvis.work_tools import WORK_MUTATION_IDS, validate_work_result
-from jarvis.workspace_mcp import HUMAN_WAIT_SECONDS, MAX_CONSENT_ROUNDS, WorkspaceError
+from jarvis.workspace_mcp import WorkspaceError
 from jarvis.workspace_write_models import (
     CalendarWriteReceipt,
+    CatalogWriteReceipt,
     DraftSnapshot,
     DraftWriteReceipt,
     DriveWriteReceipt,
     FrozenCalendar,
+    FrozenCatalogWrite,
     FrozenCompose,
     FrozenDocsUpdate,
     FrozenDriveCopy,
@@ -101,10 +103,10 @@ from jarvis.workspace_write_models import (
     FrozenWorkspaceWrite,
 )
 from jarvis.write_connectors import (
+    GoogleWriteFailure,
     WorkspaceReceipt,
     WorkspaceWriteEntry,
     WorkspaceWriteFailure,
-    submission_source_id,
 )
 from jarvis.write_tools import (
     GMAIL_CREATE_DRAFT_SPEC,
@@ -175,6 +177,22 @@ _RETIRED_WORKSPACE_REVISIONS[GMAIL_CREATE_DRAFT_SPEC.id].update(
     (WORKSPACE_IMPLEMENTATION, WORKSPACE_MAIL_SNAPSHOT_IMPLEMENTATION)
 )
 
+
+# These issued actions still carry a typed frozen effect. Recovery can settle
+# their recorded position locally, but no current binding can dispatch them.
+_RETIRED_FROZEN_TOOLS = frozenset(
+    {
+        "calendar.create_event",
+        "calendar.update_event",
+        "calendar.delete_event",
+        "drive.create",
+        "drive.copy",
+        "drive.revise",
+        "docs.update",
+    }
+)
+for _tool in _RETIRED_FROZEN_TOOLS:
+    _RETIRED_WORKSPACE_REVISIONS.setdefault(_tool, set()).add(WORKSPACE_IMPLEMENTATION)
 
 for _tool in RETIRED_DRAFT_WRITE_IDS:
     _RETIRED_WORKSPACE_REVISIONS[_tool] = {WORKSPACE_IMPLEMENTATION}
@@ -266,11 +284,9 @@ class ExecutionContract(_ExecutionEnvelope):
     workspace_prepare_attempts: Annotated[int, Field(ge=0)] = 0
     workspace_prepare_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0.0
     workspace_prepare_human_elapsed: Annotated[
-        float, Field(ge=0, le=HUMAN_WAIT_SECONDS, allow_inf_nan=False)
+        float, Field(ge=0, le=120, allow_inf_nan=False)
     ] = 0.0
-    workspace_prepare_consent_rounds: Annotated[
-        int, Field(ge=0, le=MAX_CONSENT_ROUNDS)
-    ] = 0
+    workspace_prepare_consent_rounds: Annotated[int, Field(ge=0, le=3)] = 0
 
     def as_json(self) -> dict[str, object]:
         value = cast(dict[str, object], self.model_dump(mode="json"))
@@ -280,8 +296,13 @@ class ExecutionContract(_ExecutionEnvelope):
             del value["workspace"]
             del value["workspace_prepare_attempts"]
             del value["workspace_prepare_seconds"]
-            del value["workspace_prepare_human_elapsed"]
-            del value["workspace_prepare_consent_rounds"]
+        # Only a historical contract carries a human wait.
+        for key in (
+            "workspace_prepare_human_elapsed",
+            "workspace_prepare_consent_rounds",
+        ):
+            if key not in self.model_fields_set:
+                del value[key]
         return value
 
 
@@ -333,6 +354,12 @@ class StoredAction:
         if not isinstance(self.execution_contract, ExecutionContract):
             raise ActionPersistenceDefect("archived action has no execution authority")
         return self.execution_contract
+
+    @property
+    def workspace_effect(self) -> FrozenWorkspaceWrite | None:
+        if isinstance(self.execution_contract, ExecutionContract):
+            return self.execution_contract.workspace
+        return None
 
     @property
     def agent_target(self) -> AgentWriteTarget | None:
@@ -439,9 +466,7 @@ class ActionStore:
                 await check_admitted(connection)
             return stored
 
-    async def accepted_actions(
-        self, request_id: UUID
-    ) -> tuple[tuple[StoredAction, ...], bool]:
+    async def accepted_actions(self, request_id: UUID) -> tuple[StoredAction, ...]:
         async with self.engine.connect() as connection:
             ids = await causal_component_ids(connection, (request_id,))
             rows = (
@@ -455,26 +480,7 @@ class ActionStore:
                 .mappings()
                 .all()
             )
-        actions = tuple(map(_stored_action, rows))
-        unknown = any(
-            (
-                stored.status == "uncertain"
-                and not (
-                    stored.tool_name == "gmail.send_draft"
-                    and isinstance(
-                        stored.execution_contract, _ArchivedExecutionContract
-                    )
-                    and "mail" not in stored.execution_contract.as_json()
-                )
-            )
-            or (
-                stored.attempts > 0
-                and stored.status == "executing"
-                and action_replay_result(stored) is None
-            )
-            for stored in actions
-        )
-        return actions, unknown
+        return tuple(map(_stored_action, rows))
 
     async def get(
         self, action_id: UUID, *, source_conversation_id: str | None = None
@@ -1012,6 +1018,7 @@ class ActionPositionRecorder:
         self._reservation_accepted: bool | None = None
         self._settlement: Settlement | None = None
         self._draft_revision: DraftSnapshot | None = None
+        self._catalog_ack: CatalogWriteReceipt | None = None
 
     @property
     def durable(self) -> bool:
@@ -1144,13 +1151,6 @@ class ActionPositionRecorder:
                     )
                 try:
                     await entry.authorize(connection)
-                    if source := submission_source_id(entry.frozen):
-                        from jarvis.attachments import CustodyConflict
-
-                        try:
-                            await entry.submissions.bind(connection, source, stored.id)
-                        except CustodyConflict as exc:
-                            raise WorkspaceError("source_changed") from exc
                 except WorkspaceError as exc:
                     failure: ToolResult = {
                         "type": "Failure",
@@ -1256,11 +1256,13 @@ class ActionPositionRecorder:
                 and (stored.result or {}).get("type") != "workspace_ack_v1"
             ):
                 # The provider returned an ack while the first local commit failed.
-                receipt = validate_workspace_receipt(stored, canonical_result["value"])
-                if receipt.reason != "ack_recording_failed":
+                if canonical_result["value"].get("reason") != "ack_recording_failed":
                     raise ActionPersistenceDefect(
                         "workspace success lacks its acknowledgement"
                     )
+                receipt = self._catalog_ack or validate_workspace_receipt(
+                    stored, canonical_result["value"]
+                )
                 stored = await _record_workspace_ack(
                     connection, stored, self.workspace_entry.invocation_id, receipt
                 )
@@ -1270,7 +1272,15 @@ class ActionPositionRecorder:
                 and stored.result.get("type") == "workspace_ack_v1"
             ):
                 acknowledged = stored.result["value"]
-                if canonical_result["type"] != "Success":
+                if self._catalog_ack is not None:
+                    # The action keeps the complete provider response. The model
+                    # and all redeliveries get the same bounded acknowledgement.
+                    full = CatalogWriteReceipt.model_validate(acknowledged)
+                    canonical_result = {
+                        "type": "Success",
+                        "value": full.for_callback().model_dump(mode="json"),
+                    }
+                elif canonical_result["type"] != "Success":
                     canonical_result = {"type": "Success", "value": acknowledged}
                 elif not _same_workspace_ack(acknowledged, canonical_result["value"]):
                     raise ActionPersistenceDefect(
@@ -1308,8 +1318,9 @@ class ActionPositionRecorder:
             if stored.tool_name in WRITE_TOOL_IDS and (
                 ambiguous_boundary_failure
                 or (
-                    error.get("type") == "WorkspaceWriteFailure"
-                    and error.get("code") == "uncertain"
+                    canonical_result["type"] == "Failure"
+                    and stored.attempts > 0
+                    and error.get("known_no_effect") is not True
                 )
             ):
                 await _update_action(
@@ -1317,7 +1328,7 @@ class ActionPositionRecorder:
                     stored.id,
                     status="uncertain",
                     completed_at=datetime.now(UTC),
-                    result=_workspace_uncertainty(),
+                    result=_workspace_uncertainty(error),
                 )
             elif ambiguous_boundary_failure:
                 status, receipt_result = _agent_receipt_resolution(stored)
@@ -1330,6 +1341,11 @@ class ActionPositionRecorder:
                 )
             else:
                 durable_result: dict[str, object] = dict(canonical_result)
+                if self._catalog_ack is not None and stored.result is not None:
+                    durable_result = {
+                        "type": "Success",
+                        "value": stored.result["value"],
+                    }
                 if (
                     self._draft_revision is not None
                     and canonical_result["type"] == "Success"
@@ -1352,16 +1368,6 @@ class ActionPositionRecorder:
                     and stored.result.get("type") == "agent_control_v5"
                     else durable_result,
                 )
-            entry = self.workspace_entry
-            if entry is not None and (source := submission_source_id(entry.frozen)):
-                if error.get("known_no_effect") is True:
-                    await entry.submissions.release_unentered(
-                        connection, source, stored.id
-                    )
-                elif ambiguous_boundary_failure or error.get("code") == "uncertain":
-                    await entry.submissions.mark_uncertain(
-                        source, stored.id, connection=connection
-                    )
             self._settlement = settlement
         if ambiguous_boundary_failure:
             raise RecoveryRequired("entered effect requires durable reporting")
@@ -1404,6 +1410,8 @@ class ActionPositionRecorder:
     async def record_workspace_ack(self, receipt: WorkspaceReceipt) -> None:
         if self.workspace_entry is None:
             raise ActionPersistenceDefect("acknowledgement lacks a workspace entry")
+        if isinstance(receipt, CatalogWriteReceipt):
+            self._catalog_ack = receipt
         await self._store.record_workspace_ack(
             self._action_id, self.workspace_entry.invocation_id, receipt
         )
@@ -1617,12 +1625,17 @@ async def _record_workspace_ack(
     return stored
 
 
-def _workspace_uncertainty() -> dict[str, object]:
-    return {
+def _workspace_uncertainty(error: dict[str, object] | None = None) -> dict[str, object]:
+    observation: dict[str, object] = {
         "type": "action_uncertainty_v1",
         "evidence_code": "workspace_effect_unknown",
         "recorded_at": datetime.now(UTC).isoformat(),
     }
+    if error is not None and error.get("type") == "WorkspaceWriteFailure":
+        observation["error"] = GoogleWriteFailure.model_validate(error).model_dump(
+            mode="json"
+        )
+    return observation
 
 
 def validate_workspace_receipt(stored: StoredAction, value: object) -> WorkspaceReceipt:
@@ -1630,7 +1643,20 @@ def validate_workspace_receipt(stored: StoredAction, value: object) -> Workspace
     if frozen is None or frozen.action_id != stored.id:
         raise ValueError("receipt lacks its frozen workspace action")
     effect = frozen.effect
-    if isinstance(effect, FrozenCompose):
+    if isinstance(effect, FrozenCatalogWrite):
+        receipt = CatalogWriteReceipt.model_validate(value)
+        if (receipt.product, receipt.operation) != (effect.product, effect.name):
+            raise ValueError("google receipt differs from its frozen operation")
+        raw = receipt.response_text.encode()
+        if (
+            not receipt.response_complete
+            or len(raw) != receipt.response_bytes
+            or hashlib.sha256(raw).hexdigest() != receipt.response_digest
+        ):
+            raise ValueError(
+                "stored google acknowledgement lacks the original response"
+            )
+    elif isinstance(effect, FrozenCompose):
         receipt = DraftWriteReceipt.model_validate(value)
         old = effect.old
         if (
@@ -1707,6 +1733,8 @@ def _same_workspace_ack(ack: object, latest: object) -> bool:
         return False
     original = cast(dict[str, object], ack)
     observed = cast(dict[str, object], latest)
+    if original.get("outcome") == "acknowledged":
+        return original == observed
     # A draft acknowledgement may omit the message id that readback establishes.
     stable = (
         "action_id",
@@ -1786,42 +1814,6 @@ async def _lock_new_action(
     )
     if paused == "pause":
         raise ActionPersistenceDefect("paused conversation cannot admit actions")
-    component = await causal_component_ids(connection, (origin_id,))
-    relevant = action.c.origin_message_id.in_(component)
-    if contract.workspace is not None:
-        relevant |= (
-            (message.c.source_conversation_id == scope)
-            & (action.c.tool_name == tool_name)
-            & (action.c.arguments["arguments"] == payload)
-            & (
-                action.c.execution_contract["workspace"]["grant_id"].as_string()
-                == str(contract.workspace.grant_id)
-            )
-        )
-    unknown = await connection.scalar(
-        select(action.c.id)
-        .join(message, message.c.id == action.c.origin_message_id)
-        .where(
-            relevant,
-            or_(
-                and_(
-                    action.c.status == "uncertain",
-                    ~(
-                        (action.c.tool_name == "gmail.send_draft")
-                        & ~action.c.execution_contract.op("?")("mail")
-                        & ~action.c.execution_contract.op("?")("workspace")
-                    ),
-                ),
-                and_(action.c.status == "executing", action.c.attempts > 0),
-            ),
-        )
-        .limit(1)
-    )
-    if unknown is not None and tool_name not in (
-        *WORK_MUTATION_IDS,
-        *EVENT_MUTATION_IDS,
-    ):
-        raise WorkspaceError("effect_outcome_unknown")
     attempt_id = await connection.scalar(
         select(native_invocation.c.attempt_id).where(
             native_invocation.c.id == invocation_id
@@ -2071,7 +2063,12 @@ def _validate_new_action(
     if str(origin_message_id) not in contract.input_message_ids:
         raise ValueError("origin request must be delivered in this attempt")
     if isinstance(contract, ExecutionContract):
-        if (tool_name in WRITE_TOOL_IDS) != (contract.workspace is not None):
+        frozen_tool = tool_name in WRITE_TOOL_IDS or (
+            historical
+            and tool_name in _RETIRED_FROZEN_TOOLS
+            and contract.implementation_revision == WORKSPACE_WRITE_IMPLEMENTATION
+        )
+        if frozen_tool != (contract.workspace is not None):
             raise ValueError("workspace write requires its exact frozen effect")
         if contract.workspace is not None and (
             contract.workspace.tool != tool_name
@@ -2138,15 +2135,12 @@ def _validate_stored_action(stored: StoredAction) -> None:
         return
     if (
         (stored.tool_name in AGENT_WRITE_IDS and stored.tool_name != AGENT_DELEGATE_ID)
-        or stored.tool_name in WRITE_TOOL_IDS
+        or stored.workspace_effect is not None
     ) != (stored.execution_contract.replay_policy is ReplayPolicy.BilledOnce):
         raise ValueError("write action replay policy differs from its tool family")
-    if stored.tool_name in WRITE_TOOL_IDS:
-        frozen = stored.current_execution_contract.workspace
-        if (
-            frozen is None
-            or frozen.action_id != stored.id
-            or stored.arguments["request_ref"] != str(stored.origin_message_id)
+    if (frozen := stored.workspace_effect) is not None:
+        if frozen.action_id != stored.id or stored.arguments["request_ref"] != str(
+            stored.origin_message_id
         ):
             raise ValueError("workspace action identity changed")
         if stored.status == "succeeded":
@@ -2324,17 +2318,55 @@ def _registration_result(stored: StoredAction) -> ToolResult:
     }
 
 
+def _workspace_uncertainty_callback(observation: dict[str, object]) -> ToolResult:
+    detail = observation.get("error")
+    if detail is None:
+        # This was the complete callback shape before provider diagnostics existed.
+        error = WorkspaceWriteFailure(code="uncertain").model_dump(mode="json")
+    else:
+        error = GoogleWriteFailure.model_validate(detail).model_dump(
+            mode="json", exclude_unset=True
+        )
+    return {"type": "Failure", "error": error}
+
+
+async def published_workspace_uncertainty(
+    connection: AsyncConnection, action_id: UUID, scope: str
+) -> ToolResult | None:
+    """Recover the published uncertainty after a late acknowledgement."""
+    original = await connection.scalar(
+        select(message.c.text).where(
+            message.c.source == "action",
+            message.c.source_conversation_id == scope,
+            message.c.source_message_id == f"{action_id}:uncertain",
+            message.c.trace["action_id"].as_string() == str(action_id),
+        )
+    )
+    if original is None or not original.startswith("{"):
+        return None
+    value: object = json.loads(original).get("result")
+    if not isinstance(value, dict):
+        return None
+    observation = cast(dict[str, object], value)
+    if (
+        observation.get("type") != "action_uncertainty_v1"
+        or observation.get("evidence_code") != "workspace_effect_unknown"
+    ):
+        return None
+    return _workspace_uncertainty_callback(observation)
+
+
 def action_replay_result(stored: StoredAction) -> ToolResult | None:
     """Return the immutable callback result, independently of later host outcomes."""
     if isinstance(stored.execution_contract, _ArchivedExecutionContract):
         raise ActionPersistenceDefect("archived actions cannot replay")
     if is_registered_delegation(stored):
         return _registration_result(stored)
-    if stored.status == "uncertain" and stored.tool_name in WRITE_TOOL_IDS:
-        return {
-            "type": "Failure",
-            "error": WorkspaceWriteFailure(code="uncertain").model_dump(mode="json"),
-        }
+    if stored.status == "uncertain" and stored.workspace_effect is not None:
+        return _workspace_uncertainty_callback(stored.result or {})
+    if stored.status == "succeeded" and stored.tool_name == "workspace.write":
+        full = CatalogWriteReceipt.model_validate(_stored_tool_result(stored)["value"])
+        return {"type": "Success", "value": full.for_callback().model_dump(mode="json")}
     if stored.status in {"succeeded", "failed"} and stored.result is not None:
         return _stored_tool_result(stored)
     return None
@@ -2370,6 +2402,10 @@ def _uncertainty_result(
 ) -> dict[str, object]:
     canonical = _json_object(result, "action uncertainty result")
     keys = {"type", "evidence_code", "recorded_at"}
+    if "error" in canonical and stored.workspace_effect is not None:
+        if GoogleWriteFailure.model_validate(canonical["error"]).known_no_effect:
+            raise ValueError("uncertain work cannot prove absence of an effect")
+        keys.add("error")
     if canonical.get("type") == "agent_uncertainty_v1":
         keys.add("control")
         _agent_evidence(stored, canonical.get("control"))
@@ -2865,7 +2901,25 @@ async def _publish_action_outcome(
         message_id=uuid5(NAMESPACE_URL, f"jarvis-action-resolution-v1:{source_id}"),
     )
     if result.inserted:
-        await rearm_action_waiters(connection, stored.id)
+        # This delayed result is the next waking event. Its parent remains
+        # reachable through parent_request_id without opening a second turn.
+        await connection.execute(
+            update(message)
+            .where(
+                message.c.source_conversation_id == source_conversation_id,
+                message.c.request_state == "waiting",
+                message.c.wait_reason == "external_reconciliation",
+                message.c.trace["waiting_action_ids"].contains([str(stored.id)]),
+            )
+            .values(
+                request_state="completed",
+                processed_at=timestamp,
+                wait_reason=None,
+                trace=message.c.trace.op("-")("waiting_action_ids").op("||")(
+                    {"continued_by": str(result.message.id)}
+                ),
+            )
+        )
     return ResolutionInsert(result.message.id, result.inserted)
 
 
@@ -2938,6 +2992,7 @@ __all__ = [
     "agent_uncertainty_result",
     "archived_worker_action",
     "complete_local_action",
+    "published_workspace_uncertainty",
     "recorded_action",
     "recorded_action_result",
     "require_locked_action",

@@ -13,29 +13,28 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.mail_files import MailFileFailure
+from jarvis.workspace_catalog import CATALOG_RPC_LIMIT, CATALOG_WRITE_ID
 from jarvis.workspace_mcp import (
-    HUMAN_WAIT_SECONDS,
-    WORKSPACE_DRIVE_RPC_LIMIT,
     WorkspaceError,
     workspace_attempts,
 )
 from jarvis.workspace_write_models import (
     CalendarWriteReceipt,
+    CatalogWriteReceipt,
     DraftWriteReceipt,
     DriveWriteReceipt,
     FrozenDriveCreate,
     FrozenDriveRevise,
     FrozenWorkspaceWrite,
     SubmissionSource,
-    can_observe_workspace_target,
 )
 
 if TYPE_CHECKING:
-    from jarvis.attachments import AttachmentStore
-    from jarvis.workspace_blocks import WorkspaceBlocks
     from jarvis.workspace_writes import WorkspaceWrites
 
-type WorkspaceReceipt = DraftWriteReceipt | CalendarWriteReceipt | DriveWriteReceipt
+type WorkspaceReceipt = (
+    DraftWriteReceipt | CalendarWriteReceipt | DriveWriteReceipt | CatalogWriteReceipt
+)
 
 
 def submission_source_id(frozen: FrozenWorkspaceWrite) -> UUID | None:
@@ -49,12 +48,12 @@ def submission_source_id(frozen: FrozenWorkspaceWrite) -> UUID | None:
 
 
 def write_rpc_limit(tool: str) -> int:
-    # RPCs are preflight/readback traffic under a single logical write entry.
+    # Discovery and supporting RPCs share a budget under one write entry.
     from jarvis.write_tools import GMAIL_WRITE_POLICY
 
     return (
-        WORKSPACE_DRIVE_RPC_LIMIT
-        if tool.startswith(("drive.", "docs."))
+        CATALOG_RPC_LIMIT
+        if tool == CATALOG_WRITE_ID
         else GMAIL_WRITE_POLICY.max_attempts
     )
 
@@ -69,7 +68,21 @@ class WorkspaceWriteFailure(BaseModel):
     differences: Annotated[str, Field(max_length=8192)] | None = None
 
 
-def workspace_failure(exc: WorkspaceError) -> WorkspaceWriteFailure:
+class GoogleWriteFailure(WorkspaceWriteFailure):
+    """The current result adds safe provider facts to the historical write contract."""
+
+    origin: str | None = None
+    representation: str | None = None
+    service: str | None = None
+    operation: str | None = None
+    http_status: int | None = None
+    rpc_code: int | None = None
+    provider_reason: str | None = None
+
+
+def workspace_failure(
+    exc: WorkspaceError, *, service: str | None = None, operation: str | None = None
+) -> GoogleWriteFailure:
     from jarvis.workspace_writes import WorkspaceWriteConflict
 
     detail = None
@@ -77,7 +90,14 @@ def workspace_failure(exc: WorkspaceError) -> WorkspaceWriteFailure:
         detail = json.dumps(exc.differences, ensure_ascii=False, separators=(",", ":"))
         if len(detail.encode()) > 8192:
             detail = json.dumps({"changed_fields": sorted(exc.differences)})
-    return WorkspaceWriteFailure(
+    return GoogleWriteFailure(
+        origin=exc.origin,
+        representation=exc.representation,
+        service=exc.request.product if exc.request else service,
+        operation=exc.request.operation if exc.request else operation,
+        http_status=exc.http_status,
+        rpc_code=exc.rpc_code,
+        provider_reason=exc.provider_reason,
         code=exc.kind,
         retry_at=exc.retry_at,
         differences=detail,
@@ -92,10 +112,6 @@ class WorkspaceWriteEntry:
     authorize: Callable[[AsyncConnection | None], Awaitable[None]]
     prepare_attempts: int
     prepare_seconds: float
-    prepare_human_elapsed: float
-    prepare_consent_rounds: int
-    submissions: AttachmentStore
-    blocks: WorkspaceBlocks
 
     async def before_send(self) -> None:
         await self.authorize(None)
@@ -118,64 +134,26 @@ async def execute_workspace_write(
         or entry.frozen.tool != context.grant.id
     ):
         raise RuntimeError("workspace write differs from its recorded action")
-    source = submission_source_id(entry.frozen)
-
-    async def acknowledge(receipt: WorkspaceReceipt) -> None:
-        await recorder.record_workspace_ack(receipt)
-        await entry.blocks.effect_succeeded(receipt.action_id)
-        if source is not None and isinstance(receipt, DriveWriteReceipt):
-            await entry.submissions.acknowledge(
-                source, receipt.action_id, receipt.subject, receipt.file_id
-            )
-
-    async def on_readback_failure(error: WorkspaceError) -> None:
-        await entry.blocks.observe(
-            error,
-            invocation_id=entry.invocation_id,
-            action_id=entry.frozen.action_id,
-            verification=True,
-            tool_id=entry.frozen.tool,
-        )
-
     try:
-        seconds = (
-            context.grant.limits.deadline_seconds
-            - HUMAN_WAIT_SECONDS
-            - entry.prepare_seconds
-        )
+        seconds = context.grant.limits.deadline_seconds - entry.prepare_seconds
         maximum = write_rpc_limit(entry.frozen.tool) - entry.prepare_attempts
         if seconds <= 0 or maximum <= 0:
-            raise WorkspaceError("budget_exceeded", known_no_effect=source is not None)
-        with workspace_attempts(
-            maximum,
-            seconds=seconds,
-            human_elapsed=entry.prepare_human_elapsed,
-            consent_rounds=entry.prepare_consent_rounds,
-        ):
+            raise WorkspaceError("budget_exceeded", known_no_effect=True)
+        with workspace_attempts(maximum, seconds=seconds):
             result = await writes.execute(
                 entry.frozen,
                 invocation_id=str(entry.invocation_id),
                 before_send=entry.before_send,
-                record_ack=acknowledge,
+                record_ack=recorder.record_workspace_ack,
                 capture_draft=recorder.capture_draft_revision
                 if entry.frozen.tool == "gmail.create_draft"
                 else None,
-                verification_blocked=on_readback_failure,
             )
     except MailFileFailure as exc:
         raise DeclaredToolFailure(exc.detail, actual_attempts=1) from exc
     except WorkspaceError as exc:
-        await entry.blocks.observe(
-            exc,
-            invocation_id=entry.invocation_id,
-            action_id=entry.frozen.action_id,
-            tool_id=entry.frozen.tool,
-            verification_available=(
-                exc.kind != "uncertain" or can_observe_workspace_target(entry.frozen)
-            ),
-        )
         raise DeclaredToolFailure(workspace_failure(exc), actual_attempts=1) from exc
-    if source is not None and isinstance(result, DriveWriteReceipt):
-        if result.verification == "verified":
-            await entry.submissions.verify(source, result.action_id)
-    return HandlerSuccess(result, actual_attempts=1)
+    return HandlerSuccess(
+        result.for_callback() if isinstance(result, CatalogWriteReceipt) else result,
+        actual_attempts=1,
+    )

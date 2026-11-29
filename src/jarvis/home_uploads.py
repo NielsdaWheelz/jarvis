@@ -19,6 +19,7 @@ from jarvis._thread_io import joined_thread
 from jarvis.attachments import AttachmentStore, CustodyConflict, WebUpload
 from jarvis.home_file_content import file_response, media_type
 from jarvis.mail_files import canonical_media_type
+from jarvis.messages import OwnerControl
 from jarvis.read_tools import ATTACHMENT_MAX_BYTES
 
 BODY_LIMIT = 90 * 1024 * 1024
@@ -75,7 +76,7 @@ class CompleteMultipartParser(MultiPartParser):
 @asynccontextmanager
 async def read_submission(
     request: Request, submission_id: UUID
-) -> AsyncGenerator[tuple[str, object, tuple[WebUpload, ...]]]:
+) -> AsyncGenerator[tuple[str, object, tuple[WebUpload, ...], OwnerControl | None]]:
     async def limited() -> AsyncGenerator[bytes]:
         size = 0
         async for chunk in request.stream():
@@ -134,16 +135,28 @@ async def read_submission(
             if not isinstance(value, dict):
                 raise HTTPException(422, "invalid message")
             fields = cast(dict[str, object], value)
-            text, ref = fields.get("text"), fields.get("ref")
-            if (
-                set(fields) - {"text", "ref"}
-                or not isinstance(text, str)
-                or "\0" in text
-                or (not text.strip() and not files)
-            ):
-                raise HTTPException(422, "invalid message")
-            if len(text.encode()) > TEXT_LIMIT:
-                raise HTTPException(413, "text exceeds 16 kib")
+            control: OwnerControl | None = None
+            if "control" in fields:
+                kind = fields["control"]
+                if (
+                    set(fields) != {"control"}
+                    or kind not in ("pause", "resume")
+                    or files
+                ):
+                    raise HTTPException(422, "invalid owner control")
+                control = kind
+                text, ref = control, None
+            else:
+                text, ref = fields.get("text"), fields.get("ref")
+                if (
+                    set(fields) - {"text", "ref"}
+                    or not isinstance(text, str)
+                    or "\0" in text
+                    or (not text.strip() and not files)
+                ):
+                    raise HTTPException(422, "invalid message")
+                if len(text.encode()) > TEXT_LIMIT:
+                    raise HTTPException(413, "text exceeds 16 kib")
             uploads = (
                 await joined_thread(_fingerprint, files, submission_id) if files else ()
             )
@@ -155,7 +168,7 @@ async def read_submission(
             raise HTTPException(422, "invalid multipart message") from exc
         except ValueError as exc:
             raise HTTPException(422, "invalid message body") from exc
-        yield text, ref, uploads
+        yield text, ref, uploads, control
     finally:
         if form is not None:
             await form.close()

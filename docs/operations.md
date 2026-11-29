@@ -142,12 +142,11 @@ installed or activated. these instructions describe that source. the active
 installed memory release retains older event behavior; settle obligations under its
 original contracts before the cutover below.
 
-owner and host events share the full main plan and retain source attribution.
-main chooses work, notification or silence and interprets conversational consent
-through `approval.respond`. deterministic tool policy, immutable action arguments,
-original receipts and effect reconciliation remain. ordinary `stop` reaches main;
-its final dispositions stop only named delivered requests. exact administrative
-`pause` and `resume` remain host-owned.
+each owner or host event opens a distinct turn with the same main tool plan.
+the model chooses its work and response. ordinary chat, including `stop`,
+`pause` and `resume`, goes to main. the controls in the presence header submit
+an explicit owner operation. sending email uses the owner mail viewer.
+google calendar owns mutations involving another participant.
 
 the old scheduler and approval components are removed. intermediate source slices
 need not be independently usable. slice 2 implements todos and their timer;
@@ -258,6 +257,10 @@ project `DELETE_REQUESTED` on 2026-11-23 after the resource and budget review.
 all three maps reads passed again after shutdown, and both polling families
 were healthy.
 
+### main route qualification
+
+fresh main turns use the personal or paid google stock host with built-in apps disabled and an empty independently configured mcp inventory. the route selector examines the running app-server before opening a turn. a fresh request can move to the other qualified stock host. earlier route-pinned work keeps its identity. antigravity remains unavailable to main pending native tool parity. the deployment and historical sdk settlement procedures below retain their own scope. [qualified route contract](google-workspace-catchup.md)
+
 ### private workspace handoff
 
 [f3](subscription-model-runtime.md#implementation-evidence) implements and qualifies
@@ -340,7 +343,7 @@ tmux sessions and live Codex processes. V1 deliberately has no backup or restore
 path and accepts possible total loss of local Jarvis state.
 
 each fresh top-level main turn gets one fixed admitted view plus exact operative
-requests/receipts. active steering retains the running loop. callers choose their
+requests and receipts. later arrivals queue for separate turns. callers choose their
 shared retrieval steps; there is no automatic recaller or rememberer.
 
 historical reminder inventory uses `action.tool_name = schedule.wake` and
@@ -530,11 +533,7 @@ project key restricted to embeddings. The deployment fixes
 `text-embedding-3-small` at 1,536 dimensions. Changing either requires the
 stopped rebuild procedure in SPEC 7.2.
 
-the [workspace candidate](decisions/0107-google-workspace.md) removes
-`JARVIS_VERIFIED_OWNER_ONLY_CALENDAR_IDS`. all of its calendar writes require
-ordinary conversational approval. a candidate with no workspace project has
-workspace disabled. use a separate test project and mailbox for google-hosted
-qualification. copied production credentials confer no workspace access.
+the [unattended workspace contract](google-workspace-catchup.md) uses the enrolled agent on google’s self endpoint. ordinary solo event creation is available. the native route cannot change an existing event atomically against its participant set. calendar changes involving another person belong to the owner in calendar. agent enrollment and the separate owner mail credential keep their existing boundaries. a candidate without a workspace project starts with workspace disabled.
 
 for a workspace restore, prove exclusive custody of the pending label. if the
 old host may still be running, revoke the app at google before re-enrolling.
@@ -1022,11 +1021,7 @@ selected-only release retention remains governed by adr 0053.
 
 ## workspace actions and recovery
 
-adr 0132 gives every ordinary main wake the same tools. supported operations
-use their existing effect receipts and preflight checks. google's required
-choices appear in the usual private chat. every deliberate retry claims the
-original blocked operation. a historical local approval remains an inert
-decision receipt.
+every ordinary main event gets the same tools. `workspace.tools` returns the current enrolled inventory and the callback for each operation. ordinary google operations use `/mcp/v1self`. a provider refusal returns to main with the available evidence. retired approval cards are dated history. startup retires obsolete retry wakes and settles entered local receipts. it issues no google write for an old approval. [workspace contract](google-workspace-catchup.md)
 
 scoped stop cancels all proven unentered work of its named request, including
 pending approvals. entered effects still reconcile. a late event preserves its
@@ -1399,12 +1394,10 @@ a committed action receipt survives a lost callback reply or process death.
 startup checks the original action contract before recovery. only executor
 entry increments `attempts`. uncertain effects stay attached to the
 original action. retired local decisions remain historical evidence.
-google consent resumes the exact operation through its live form.
+google tool errors return to the invoking turn. a fresh action uses its own invocation identity.
 
 newly resolved action facts are published once with their original outcome time,
-source identity and causal parent. publication and rearming exact action waiters
-share one transaction. main may answer or remain silent; both require explicit
-request dispositions. malformed sealed output parks every affected live request
+source identity and causal parent. publication and transfer from exact waiters to the new result event share one transaction. main may answer or remain silent. delivered events close unless main specifies another disposition. malformed sealed output parks every affected live request
 for named repair and emits one deterministic failure notice. it never marks the
 host facts handled or replaces the original seal with fallback prose.
 
@@ -1417,11 +1410,11 @@ traffic exceeds that bound, the oldest overflow is intentionally skipped; this
 prevents a full page of bot or non-owner traffic from permanently hiding a later
 owner message without adding non-canonical cursor state.
 
-`pause` and `resume` are exact, case-insensitive administrative controls.
-repeated pause retains prior targets and adds newly pending requests; a completed
-resume ends that accumulation. ordinary `stop` reaches main unchanged and only
-its named delivered requests stop. process termination cannot undo an external
-effect; original actions reconcile before any repeat.
+the presence header sends `{"control":"pause"}` or `{"control":"resume"}` to
+`PUT /api/messages/{submission_id}`. retry the same intent with its original id.
+pause fences the active attempt. resume releases the paused requests. either
+word in a chat submission reaches main as speech. previously entered effects
+keep their original receipts.
 
 the historical deployment report records that release's always-on service.
 native host installation/activation and the seven-day owner acceptance require

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,14 +34,7 @@ if TYPE_CHECKING:
     from jarvis.workspace_host import WorkspaceHost
 
 MessageRole = Literal["owner", "assistant", "host"]
-
-pending_input_order = (
-    case((message.c.request_state == "pending", 0), else_=1),
-    case((message.c.role == "owner", 0), else_=1),
-    message.c.created_at,
-    message.c.id,
-)
-
+OwnerControl = Literal["pause", "resume"]
 
 # A capacity refusal retains its origin but only explicit pins steer admission.
 native_retry_pin = case(
@@ -388,23 +381,6 @@ async def cancel_unentered_actions(
         )
 
 
-async def rearm_action_waiters(connection: AsyncConnection, action_id: UUID) -> None:
-    await connection.execute(
-        update(message)
-        .where(
-            message.c.request_state == "waiting",
-            message.c.wait_reason == "external_reconciliation",
-            message.c.processing_parked_at.is_(None),
-            message.c.trace["waiting_action_ids"].contains([str(action_id)]),
-        )
-        .values(
-            request_state="pending",
-            wait_reason=None,
-            trace=message.c.trace.op("-")("waiting_action_ids"),
-        )
-    )
-
-
 class MessageStore:
     def __init__(
         self, engine: Database, *, workspace: WorkspaceHost | None = None
@@ -446,18 +422,27 @@ class MessageStore:
         ref: object,
         uploads: tuple[WebUpload, ...],
         *,
+        control: OwnerControl | None = None,
         scope: str,
         spool: Path,
         pages: Path = DEFAULT_EXPORT,
     ) -> InboundInsert:
         from jarvis.attachments import ingress_manifest, register_ingress
 
+        if control is not None and (
+            control not in ("pause", "resume")
+            or text != control
+            or ref is not None
+            or uploads
+        ):
+            raise ValueError("invalid owner control")
         try:
             digest = hashlib.sha256(
                 canonical_json_bytes(
                     {
                         "text": text,
                         "ref": ref,
+                        **({"control": control} if control is not None else {}),
                         "files": [
                             [item.filename, item.size, item.sha256] for item in uploads
                         ],
@@ -530,8 +515,7 @@ class MessageStore:
                     uploads,
                     spool=spool,
                 )
-            control = text.strip().lower()
-            if ref is None and not uploads and control in {"pause", "resume"}:
+            if control is not None:
                 await self._apply_control(connection, result.message, control)
                 updated = (
                     (
@@ -546,7 +530,7 @@ class MessageStore:
             return result
 
     async def _apply_control(
-        self, connection: AsyncConnection, command: StoredMessage, kind: str
+        self, connection: AsyncConnection, command: StoredMessage, kind: OwnerControl
     ) -> None:
         scope = command.source_conversation_id
         previous = (
@@ -684,49 +668,34 @@ class MessageStore:
 
         await enqueue_notice(connection, conclusion_id)
 
-    async def pending_inputs(
+    async def next_pending_input(
         self,
         *,
         source_conversation_id: str,
-        limit: int,
-        steer: bool = False,
-        exclude_ids: tuple[UUID, ...] = (),
         exclude_retry_routes: tuple[str | None, ...] = (),
-    ) -> tuple[StoredMessage, ...]:
-        """Only opening batches may include due retries."""
-        _positive(limit, "input limit")
-        query = select(message).where(
-            message.c.source_conversation_id == source_conversation_id,
-            message.c.role.in_(("owner", "host")),
-            message.c.request_state.in_(("pending", "waiting")),
-            message.c.control_kind.is_(None),
-            message.c.native_retry_after.is_(None)
-            if steer
-            else (
+    ) -> StoredMessage | None:
+        query = (
+            select(message)
+            .where(
+                message.c.source_conversation_id == source_conversation_id,
+                message.c.role.in_(("owner", "host")),
+                message.c.request_state == "pending",
+                message.c.control_kind.is_(None),
                 message.c.native_retry_after.is_(None)
-                | (message.c.native_retry_after <= func.now())
-            ),
-            message.c.native_retry_after.is_(None) | current_native_retry(),
-            message.c.processing_parked_at.is_(None),
-            message.c.id.not_in(exclude_ids),
-            *(
-                native_retry_pin.is_distinct_from(route)
-                for route in exclude_retry_routes
-            ),
+                | (message.c.native_retry_after <= func.now()),
+                message.c.native_retry_after.is_(None) | current_native_retry(),
+                message.c.processing_parked_at.is_(None),
+                *(
+                    native_retry_pin.is_distinct_from(route)
+                    for route in exclude_retry_routes
+                ),
+            )
+            .order_by(message.c.created_at, message.c.id)
+            .limit(1)
         )
         async with self._engine.connect() as connection:
-            rows = (
-                (
-                    await connection.execute(
-                        query.order_by(*pending_input_order).limit(limit)
-                    )
-                )
-                .mappings()
-                .all()
-            )
-        if not rows or rows[0]["request_state"] != "pending":
-            return ()
-        return tuple(map(_stored_message, rows))
+            row = (await connection.execute(query)).mappings().one_or_none()
+        return _stored_message(row) if row is not None else None
 
     async def next_native_retry_at(
         self, source_conversation_id: str
@@ -745,30 +714,20 @@ class MessageStore:
             )
 
     async def waiting_input_count(
-        self,
-        source_conversation_id: str,
-        *,
-        exclude_ids: tuple[UUID, ...] = (),
-        connection: AsyncConnection | None = None,
+        self, source_conversation_id: str, *, connection: AsyncConnection
     ) -> int:
-        async with (
-            self._engine.connect()
-            if connection is None
-            else nullcontext(connection) as snapshot
-        ):
-            return int(
-                await snapshot.scalar(
-                    select(func.count())
-                    .select_from(message)
-                    .where(
-                        message.c.source_conversation_id == source_conversation_id,
-                        message.c.request_state == "waiting",
-                        message.c.processing_parked_at.is_(None),
-                        message.c.id.not_in(exclude_ids),
-                    )
+        return int(
+            await connection.scalar(
+                select(func.count())
+                .select_from(message)
+                .where(
+                    message.c.source_conversation_id == source_conversation_id,
+                    message.c.request_state == "waiting",
+                    message.c.processing_parked_at.is_(None),
                 )
-                or 0
             )
+            or 0
+        )
 
     async def current_control(self, source_conversation_id: str) -> str | None:
         async with self._engine.connect() as connection:
@@ -978,12 +937,5 @@ def _aware(value: datetime, name: str) -> None:
 def _nonempty(value: str, name: str) -> str:
     if not value:
         msg = f"{name} must not be empty"
-        raise ValueError(msg)
-    return value
-
-
-def _positive(value: int, name: str) -> int:
-    if type(value) is not int or value <= 0:
-        msg = f"{name} must be a positive integer"
         raise ValueError(msg)
     return value

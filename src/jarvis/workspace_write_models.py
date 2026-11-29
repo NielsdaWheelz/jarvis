@@ -10,6 +10,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from llm_tools.content import utf8_slice
 from pydantic import (
     AfterValidator,
     AwareDatetime,
@@ -34,6 +35,7 @@ from jarvis.mail_files import (
     Sha256,
 )
 from jarvis.read_tools import GoogleId
+from jarvis.workspace_catalog import CHUNK_BYTES, NativeCall
 
 
 class _StrictModel(BaseModel):
@@ -251,11 +253,6 @@ class CreateEvent(_StrictModel):
     fields: CalendarWritableEvent
 
 
-class EventEdits(_StrictModel):
-    event_ref: EventRef
-    changes: CalendarChanges
-
-
 class DeleteEvent(_StrictModel):
     event_ref: EventRef
 
@@ -296,16 +293,6 @@ class UpdateEvent(_StrictModel):
         if len({change.field for change in self.changes}) != len(self.changes):
             raise ValueError("duplicate event change")
         return self
-
-
-def workspace_write_arguments(payload: BaseModel) -> dict[str, object]:
-    """Project a validated native request into semantic effect arguments."""
-    args = payload.model_dump(mode="json")
-    if isinstance(payload, UpdateEvent):
-        args["changes"] = {
-            change["field"]: change["value"] for change in args["changes"]
-        }
-    return args
 
 
 class DraftObservation(DraftRef):
@@ -760,30 +747,26 @@ type FrozenDriveEffect = (
 )
 
 
+class FrozenCatalogWrite(NativeCall):
+    tool: Literal["workspace.write"] = "workspace.write"
+
+
 class FrozenWorkspaceWrite(_StrictModel):
     action_id: UUID
     grant_id: UUID
     account: str
     effect: Annotated[
-        FrozenCompose | FrozenDiscard | FrozenCalendar | FrozenDriveEffect,
+        FrozenCompose
+        | FrozenDiscard
+        | FrozenCalendar
+        | FrozenDriveEffect
+        | FrozenCatalogWrite,
         Field(discriminator="tool"),
     ]
 
     @property
     def tool(self) -> str:
         return self.effect.tool
-
-
-type UncertainVerification = Literal[
-    "target_observed", "target_differs", "verification_unavailable"
-]
-
-
-def can_observe_workspace_target(frozen: FrozenWorkspaceWrite) -> bool:
-    effect = frozen.effect
-    return (isinstance(effect, FrozenCalendar) and effect.event_id is not None) or (
-        isinstance(effect, FrozenDriveRevise) and effect.expected.sha256 is not None
-    )
 
 
 class _Receipt(_StrictModel):
@@ -811,6 +794,24 @@ class _Receipt(_StrictModel):
         if (self.verification == "verified") != (self.reason is None):
             raise ValueError("unverified outcome needs a reason")
         return self
+
+
+class CatalogWriteReceipt(_Receipt):
+    outcome: Literal["acknowledged"] = "acknowledged"
+    product: str
+    operation: str
+    response_text: str
+    response_complete: bool = True
+    response_bytes: int
+    response_digest: Sha256
+
+    def for_callback(self) -> Self:
+        if not self.response_complete or self.response_bytes <= CHUNK_BYTES:
+            return self
+        text = utf8_slice(self.response_text.encode(), 0, CHUNK_BYTES).decode()
+        return self.model_copy(
+            update={"response_text": text, "response_complete": False}
+        )
 
 
 class DraftWriteReceipt(_Receipt):

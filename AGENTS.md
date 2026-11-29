@@ -9,11 +9,7 @@ These instructions govern all work in this repository.
 - Read `SPEC.md` before proposing or making implementation changes, then read
   the relevant supporting document.
 - Accepted ADRs remain binding until superseded by a new ADR.
-- [adr 0132](docs/decisions/0132-one-main.md) owns the one-main successor
-  design, connector-only mail and calendar prohibitions, workspace blocker
-  recovery and hard cut. its per-feature designer, temporary end-to-end red,
-  green and refactor, independent opus review and probe deletion apply to
-  this cut. current source and installation are its predecessor.
+- the [repo law](README.md#repo-law) governs every product decision. [adr 0134](docs/google-workspace-catchup.md) governs main admission, authority and unattended workspace. it supersedes older batching, interactive approval, retry and main route instructions throughout this file. the model chooses all task behavior.
 - [adr 0102](docs/decisions/0102-historical-capture-cleanup.md) governs the stopped
   historical cleanup after the conversation filter. generation 2 numbers the new
   archive. keep surviving original ids, and report retirement for removed ids.
@@ -512,8 +508,8 @@ These instructions govern all work in this repository.
   clears `processing_parked_at`; never hide scheduling control solely in `trace`.
   configuration failures preserve evidence and require repair.
 - Keep input/control responsive during native reasoning and callback waits.
-  compatible input steers; incompatible input queues durably. new topics retain
-  unfinished requests. stop/pause fences dispatch before entered effects settle.
+  each arrival queues durably as its own turn. a typed pause fences dispatch.
+  entered effects still settle.
 - Commit owner completion/stopped state or handled host facts with their canonical
   disposition/response/control and bounded settlement trace. an approval proposal
   alone does not complete a request. fresh reasoning cannot replay an unknown

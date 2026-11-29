@@ -3,6 +3,8 @@
 Accepted ADRs are permanent records of why Jarvis is shaped this way. They are
 not implementation suggestions.
 
+[adr 0134](../google-workspace-catchup.md) adopts uniform single-event turns, unattended workspace and the two connector permissions. it owns the main route and google operation qualification.
+
 [adr 0133](0133-viewer-approved-send.md) adopts one viewer approval for each
 exact email send and records the remaining autonomous draft-delete proof.
 

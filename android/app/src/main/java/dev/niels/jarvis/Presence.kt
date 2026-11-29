@@ -81,6 +81,7 @@ private const val tickMillis = 3000L
 private const val readMillis = 2500L
 
 private enum class Phase { IDLE, QUEUED, WORKING, STANDBY, RETRYING, PAUSED }
+internal enum class OwnerControl(val wire: String) { PAUSE("pause"), RESUME("resume") }
 internal enum class PresenceMark { NONE, RECEIVED, OWNER, QUIET, OWED, REST }
 
 private data class WorkSample(
@@ -115,7 +116,7 @@ private data class OwnerWork(val phase: Phase, val ahead: Int)
 private data class Sample(
     val at: Instant, val phase: Phase, val until: Instant?, val reason: String?,
     val draining: Boolean, val work: WorkSample?, val owner: OwnerWork?,
-    val workers: Int, val owed: List<Route.Message?>, val chat: String,
+    val workers: Int, val owed: List<Route.Message>, val chat: String,
 ) {
     val statusWords get() = when (phase) {
         Phase.PAUSED -> if (draining) "pausing" else "paused"
@@ -164,10 +165,6 @@ private data class Sample(
             require(queued.getInt("you") >= 0 && queued.getInt("other") >= 0 && workers >= 0)
             val owed = getJSONArray("owed").objects().map {
                 when (it.getString("kind")) {
-                    "google" -> {
-                        require(it.isNull("href"))
-                        null
-                    }
                     "approval", "owner_input" -> {
                         val href = it.getString("href")
                         val id = href.removePrefix("/m/")
@@ -218,6 +215,7 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     private val unpaired = mutableSetOf<String>()
 
     val hasReading get() = sample != null && !stale
+    val control get() = if (sample?.phase == Phase.PAUSED) OwnerControl.RESUME else OwnerControl.PAUSE
     val mark get() = when {
         stale -> PresenceMark.NONE
         sample?.phase == Phase.PAUSED -> PresenceMark.REST

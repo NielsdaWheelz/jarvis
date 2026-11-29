@@ -38,9 +38,10 @@ from jarvis.mail_files import (
     Sha256,
 )
 from jarvis.read_tools import ATTACHMENT_OPERATION_SECONDS
-from jarvis.workspace_mcp import HUMAN_WAIT_SECONDS
+from jarvis.workspace_catalog import CATALOG_WRITE_ID, WIRE_BYTES, NativeCall
 from jarvis.workspace_write_models import (
     CalendarWriteReceipt,
+    CatalogWriteReceipt,
     CreateDraft,
     CreateEvent,
     DeleteEvent,
@@ -52,7 +53,11 @@ from jarvis.workspace_write_models import (
     DriveWriteReceipt,
     UpdateEvent,
 )
-from jarvis.write_connectors import WorkspaceWriteFailure, execute_workspace_write
+from jarvis.write_connectors import (
+    GoogleWriteFailure,
+    WorkspaceWriteFailure,
+    execute_workspace_write,
+)
 
 if TYPE_CHECKING:
     from jarvis.workspace_writes import WorkspaceWrites
@@ -440,6 +445,7 @@ HISTORICAL_CALENDAR_UPDATE_EVENT_SPEC = ToolSpec[
     limits=ToolLimits(524_288, 131_072, 3, 20.0),
 )
 type WorkspaceFailure = WorkspaceWriteFailure | FileUnavailable | MailLimit
+type GoogleFailure = GoogleWriteFailure | FileUnavailable | MailLimit
 
 
 def _workspace_spec(
@@ -456,15 +462,19 @@ def _workspace_spec(
         documentation=PromptDocument(documentation),
         input_type=input_type,
         success_type=success_type,
-        error_type=cast(type[WorkspaceFailure], WorkspaceFailure),
+        error_type=(
+            cast(type[GoogleFailure], GoogleFailure)
+            if name in {"gmail.create_draft", CATALOG_WRITE_ID}
+            else cast(type[WorkspaceFailure], WorkspaceFailure)
+        ),
         effect=ToolEffect.Write,
         limits=limits,
     )
 
 
 # One executor entry includes the separately bounded provider exchanges and consent.
-_GMAIL_LIMITS = ToolLimits(262_144, 65_536, 1, 180.0 + HUMAN_WAIT_SECONDS)
-_CALENDAR_LIMITS = ToolLimits(262_144, 65_536, 1, 20.0 + HUMAN_WAIT_SECONDS)
+_GMAIL_LIMITS = ToolLimits(262_144, 65_536, 1, 180.0)
+_CALENDAR_LIMITS = ToolLimits(262_144, 65_536, 1, 140.0)
 
 GMAIL_CREATE_DRAFT_SPEC = _workspace_spec(
     "gmail.create_draft",
@@ -503,10 +513,8 @@ CALENDAR_DELETE_EVENT_SPEC = _workspace_spec(
     CalendarWriteReceipt,
     _CALENDAR_LIMITS,
 )
-_DRIVE_LIMITS = ToolLimits(
-    32_768, 65_536, 1, ATTACHMENT_OPERATION_SECONDS + HUMAN_WAIT_SECONDS
-)
-_DOCS_LIMITS = ToolLimits(32_768, 65_536, 1, 20.0 + HUMAN_WAIT_SECONDS)
+_DRIVE_LIMITS = ToolLimits(32_768, 65_536, 1, ATTACHMENT_OPERATION_SECONDS + 120.0)
+_DOCS_LIMITS = ToolLimits(32_768, 65_536, 1, 140.0)
 DRIVE_CREATE_SPEC = _workspace_spec(
     "drive.create",
     "Create one Drive item at its intended destination.",
@@ -545,18 +553,22 @@ DOCS_UPDATE_SPEC = _workspace_spec(
     DriveWriteReceipt,
     _DOCS_LIMITS,
 )
-_CALENDAR_SPECS = (
-    CALENDAR_CREATE_EVENT_SPEC,
-    CALENDAR_UPDATE_EVENT_SPEC,
-    CALENDAR_DELETE_EVENT_SPEC,
+CATALOG_WRITE_SPEC = _workspace_spec(
+    CATALOG_WRITE_ID,
+    "Call a discovered Google write operation.",
+    "Supply Google's operation name and its native JSON arguments object. "
+    "The acknowledgement includes Google's returned data. When response_complete "
+    "is false, open the original receipt's google_response part by byte range.",
+    NativeCall,
+    CatalogWriteReceipt,
+    ToolLimits(WIRE_BYTES, 256 * 1024, 1, 60.0),
 )
-_DRIVE_SPECS = (DRIVE_CREATE_SPEC, DRIVE_COPY_SPEC, DRIVE_REVISE_SPEC)
-_DOCS_SPECS = (DOCS_UPDATE_SPEC,)
-DRIVE_WRITE_IDS = frozenset(spec.id for spec in _DRIVE_SPECS)
-DOCS_WRITE_IDS = frozenset(spec.id for spec in _DOCS_SPECS)
 WRITE_TOOL_IDS = frozenset(
     spec.id
-    for spec in (GMAIL_CREATE_DRAFT_SPEC, *_CALENDAR_SPECS, *_DRIVE_SPECS, *_DOCS_SPECS)
+    for spec in (
+        GMAIL_CREATE_DRAFT_SPEC,
+        CATALOG_WRITE_SPEC,
+    )
 )
 RETIRED_DRAFT_WRITE_IDS = ("gmail.prepare_replacement", "gmail.discard_draft")
 WORKSPACE_IMPLEMENTATION = "jarvis-workspace-write-v1"
@@ -569,6 +581,8 @@ WORKSPACE_MAIL_SNAPSHOT_REVISIONS = frozenset(
 
 
 def workspace_implementation(tool: ToolId) -> str:
+    if tool == CATALOG_WRITE_ID:
+        return "jarvis-google-catalog-write-v1"
     if tool == GMAIL_CREATE_DRAFT_SPEC.id:
         return WORKSPACE_MAIL_IMPLEMENTATION
     return WORKSPACE_WRITE_IMPLEMENTATION
@@ -601,25 +615,9 @@ def gmail_write_family(writes: WorkspaceWrites) -> ToolFamily:
     )
 
 
-def calendar_write_family(writes: WorkspaceWrites) -> ToolFamily:
+def catalog_write_family(writes: WorkspaceWrites) -> ToolFamily:
     return ToolFamily(
-        "calendar",
-        _CALENDAR_SPECS,
-        tuple(_workspace_binding(s, writes) for s in _CALENDAR_SPECS),
-    )
-
-
-def drive_write_family(writes: WorkspaceWrites) -> ToolFamily:
-    return ToolFamily(
-        "drive",
-        _DRIVE_SPECS,
-        tuple(_workspace_binding(s, writes) for s in _DRIVE_SPECS),
-    )
-
-
-def docs_write_family(writes: WorkspaceWrites) -> ToolFamily:
-    return ToolFamily(
-        "docs",
-        _DOCS_SPECS,
-        tuple(_workspace_binding(s, writes) for s in _DOCS_SPECS),
+        "workspace",
+        (CATALOG_WRITE_SPEC,),
+        (_workspace_binding(CATALOG_WRITE_SPEC, writes),),
     )

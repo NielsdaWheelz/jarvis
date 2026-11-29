@@ -53,6 +53,7 @@ from jarvis.mail_editor_http import build_mail_editor_router
 from jarvis.messages import (
     IngressUnavailable,
     InvalidReference,
+    OwnerControl,
     SubmissionConflict,
 )
 from jarvis.ownership import Database, DeploymentOwnershipDefect
@@ -66,13 +67,10 @@ from jarvis.phone import (
 )
 from jarvis.presence import Presence
 from jarvis.work import WorkStore
-from jarvis.workspace_blocks import WorkspaceBlocks
 from jarvis.workspace_enrollment import WorkspaceEnrollment
-from jarvis.workspace_mcp import WorkspaceApprovals
 
 _STATIC = Path(__file__).parent / "static" / "home"
 _PHONE_ROUTE = "/api/push/phone"
-_WORKSPACE_APPROVALS = "/api/workspace/approvals"
 _SHELL_CSP = (
     "default-src 'self'; object-src 'none'; base-uri 'none'; "
     "frame-ancestors 'none'; form-action 'self'; img-src 'self' blob:"
@@ -86,20 +84,9 @@ class Submit(Protocol):
         text: str,
         ref: object,
         uploads: tuple[WebUpload, ...],
+        *,
+        control: OwnerControl | None = None,
     ) -> tuple[UUID, bool]: ...
-
-
-class WorkspaceChoice(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
-
-    choice: str | None = Field(max_length=256)
-
-
-class WorkspaceResume(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
-
-    revision: int = Field(ge=1)
-    submission_id: CanonicalUUID
 
 
 class _ShownReport(BaseModel):
@@ -125,8 +112,6 @@ def create_home_app(
     pages: Path,
     phone: PhoneSlot,
     presence: Presence,
-    workspace_approvals: WorkspaceApprovals | None = None,
-    workspace_blocks: WorkspaceBlocks | None = None,
     drive_reader: DriveReader | None = None,
     mail_editor: MailEditor | None = None,
     source_enrollment: Callable[[], WorkspaceEnrollment | None] | None = None,
@@ -205,9 +190,10 @@ def create_home_app(
                 body,
                 raw_ref,
                 uploads,
+                control,
             ):
                 identifier, created = await submit(
-                    submission_id, body, raw_ref, uploads
+                    submission_id, body, raw_ref, uploads, control=control
                 )
         except IngressUnavailable as exc:
             raise HTTPException(503, "jarvis is offline") from exc
@@ -236,13 +222,10 @@ def create_home_app(
                 raise HTTPException(404)
             return await receipt(conn, identifier)
 
-    async def approvals() -> list[dict[str, object]]:
-        return [] if workspace_approvals is None else workspace_approvals.pending()
-
     async def read_presence(request: Request) -> Response:
         if request.query_params:
             raise HTTPException(422, "presence takes no query")
-        as_of, state = await presence.read(workspace_approvals)
+        as_of, state = await presence.read()
         tag = '"' + sha256(canonical_json_bytes(state)).hexdigest() + '"'
         headers = {"ETag": tag}
         if any(
@@ -252,24 +235,6 @@ def create_home_app(
         ):
             return Response(status_code=304, headers=headers)
         return JSONResponse({"as_of": as_of, **state}, headers=headers)
-
-    async def choose(identifier: UUID, body: WorkspaceChoice) -> Response:
-        if workspace_approvals is None:
-            return Response(status_code=409)
-        return Response(
-            status_code=await workspace_approvals.respond(
-                identifier, body.choice, scope
-            )
-        )
-
-    async def resume_block(identifier: UUID, body: WorkspaceResume) -> Response:
-        if workspace_blocks is None:
-            raise HTTPException(410, "workspace recovery unavailable")
-        return Response(
-            status_code=await workspace_blocks.resume(
-                identifier, body.revision, body.submission_id
-            )
-        )
 
     async def occurrence(
         occurrence_id: UUID, identifier: UUID | None = None
@@ -545,11 +510,6 @@ def create_home_app(
     app.add_api_route(_PHONE_ROUTE, phone_registration, methods=["GET", "PUT"])
     app.add_api_route(
         "/api/workspace/occurrences/{occurrence_id}", occurrence, methods=["GET"]
-    )
-    app.add_api_route(_WORKSPACE_APPROVALS, approvals, methods=["GET"])
-    app.add_api_route(_WORKSPACE_APPROVALS + "/{identifier}", choose, methods=["POST"])
-    app.add_api_route(
-        "/api/workspace/blocks/{identifier}/resume", resume_block, methods=["POST"]
     )
     app.add_api_route("/api/artifacts", artifacts, methods=["GET"])
     app.add_api_route("/api/artifacts/{slug}", artifact, methods=["GET"])

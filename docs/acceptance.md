@@ -431,7 +431,7 @@ the retired recaller/rememberer suite and scoring corpus are not restored.
 
 prove the package boundary through actual jarvis composition, including canonical
 receipt survival under projection failure, admitted post-cutover eligibility,
-fresh top-level views and active steering, exact main-save replay under revocation,
+fresh top-level views and singleton event admission under [adr 0134](google-workspace-catchup.md), exact main-save replay under revocation,
 quiet atomic dreaming, shared search accounting and unchanged paid-read/effect
 barriers. dev-server's loaded collectors/native clients and nexus's actual
 owner-librarian send/failed-or-cancelled retry routes require concrete live receipts

@@ -3,11 +3,10 @@
 this is a public-evidence comparison of openai dots, anthropic claude duet, meta
 muse, xai grok bot and instinct, collected on 2026-11-14. its purpose is to inform
 a later jarvis product decision. it changes no accepted requirement, authority,
-dependency, deployment or delivery order. [the implementation plan](../../implementation-plan.md)
-remains the only roadmap; [the spec](../../../SPEC.md) remains authoritative.
+dependency, deployment or delivery order.
 
 the later owner decision is recorded separately in
-[adr 0071](../../decisions/0071-simple-event-driven-v2.md). adopting jarvis's own
+adr 0071. adopting jarvis's own
 target does not strengthen any claim about a competitor's internals or behavior.
 
 ## what the evidence establishes

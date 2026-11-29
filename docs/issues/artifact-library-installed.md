@@ -7,7 +7,7 @@ code with controlled systemd observations. neither proves the installed
 systemd cut, the production owner sign-in, or physical navigation and talkback.
 
 close this issue when the matching release and apk pass the separately
-authorized [named cut](../operations.md#artifact-library-cut) and the owner
+authorized named cut and the owner
 can open both disposable pins on desktop and s22+, return from sign-in to the
 exact pin, reach its recorded reply, and use back without relaunching the
 browser. check recreation, focus, talkback and the existing drafts. withdraw

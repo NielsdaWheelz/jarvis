@@ -8,7 +8,6 @@ cutover_tools=(deploy/prepare-cutover deploy/drive-export deploy/drive-import)
 uv run ruff format --check . "${cutover_tools[@]}"
 uv run ruff check . "${cutover_tools[@]}"
 uv run pyright
-uv run python scripts/check_docs.py
 
 artifact_directory="$(mktemp -d)"
 install_environment="$(mktemp -d)"

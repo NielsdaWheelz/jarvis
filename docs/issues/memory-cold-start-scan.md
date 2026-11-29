@@ -41,7 +41,7 @@ completion by 67.49 seconds on macbook and 64.63 on dev-server; committed visibi
 is observed within 23.91/30.05 seconds of inventory observation. these are
 observation bounds, not exact commit clocks or a sub-minute end-to-end guarantee.
 all old cuts/originals are preserved. see the
-[installed evidence](../universal-memory.md#installed-collector-repair-qualification).
+installed evidence.
 
 remaining: measure a fresh initial inventory when another approved lane is
 activated, and inspect any concretely observed long single operation. no new

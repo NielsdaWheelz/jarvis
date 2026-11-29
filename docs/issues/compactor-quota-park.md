@@ -21,7 +21,7 @@ the mac retains `window/park-28456-1.journal.jsonl`, sha-256
 `window/park-28456-1.snapshot.json`, sha-256
 `b36cc7ff80e280648bc90d5b25718bc6049f15f2725de20813250daab9ba32ce`.
 
-during [capacity observation](../operations.md#chronological-capacity-observation),
+during capacity observation,
 classify the cause from the stop journal before calling a park a malformed
 result. measure any actual quota exits and the cost of their stopped interval.
 resolve once that evidence warrants a recovery change and an installed check

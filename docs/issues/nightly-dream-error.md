@@ -7,7 +7,7 @@ stood, with no committed notes or seed progress. the journal retained neither
 the library error code nor a usable token total. `DreamerWorker.run_one`
 logs the exception class for this path. the historical cause is unknown.
 
-the [model candidate](../decisions/0093-subscription-model-refresh.md) must
+the model candidate must
 complete its own grounded dream. record a bounded library reason on a
 reproduced failure and fix its owning layer. close this incident on identified
 cause, a representative corrective check and installed completion with

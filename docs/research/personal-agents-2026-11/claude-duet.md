@@ -135,7 +135,7 @@ these are research questions, not jarvis commitments. absence from documentation
 | connectors | exact slack restrictions and operation-specific parity need a duet support matrix. earlier indexed help excluded microsoft 365; the current directly opened page omits that restriction. current support is unresolved; a logo does not establish it. |
 | privacy | cloud region, browser-session retention, classifier retention, support-report payloads, and precise duet training/export coverage need an explicit product matrix. |
 
-for jarvis, [the specification](../../../SPEC.md) already distinguishes owner-requested wakes from autonomous polling and exact action receipts from model assertions. duet raises useful questions about the value of periodic triage and prepared decisions, but offers no public evidence that resolves those tradeoffs for this owner. attention savings should be evaluated against false urgency, background consumption, and the cost of reconstructing a lost plan. richer visible task organization should earn its complexity through actual work, rather than be inferred as a prerequisite for persistence.
+for jarvis, the specification already distinguishes owner-requested wakes from autonomous polling and exact action receipts from model assertions. duet raises useful questions about the value of periodic triage and prepared decisions, but offers no public evidence that resolves those tradeoffs for this owner. attention savings should be evaluated against false urgency, background consumption, and the cost of reconstructing a lost plan. richer visible task organization should earn its complexity through actual work, rather than be inferred as a prerequisite for persistence.
 
 ## source ledger and coverage
 

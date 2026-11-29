@@ -1,6 +1,6 @@
 # exact mail inspection from chat
 
-the [revision cut](../decisions/0121-exact-chat-draft-revisions.md) replaces
+the revision cut replaces
 inline inspection with exact message/action links. the release still needs
 the matching chat projection, signed app and installed verification.
 

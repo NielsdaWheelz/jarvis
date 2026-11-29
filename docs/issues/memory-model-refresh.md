@@ -1,6 +1,6 @@
 # subscription usage and the 6.2 model candidate
 
-[adr 0093](../decisions/0093-subscription-model-refresh.md) owns the role
+adr 0093 owns the role
 selection and isolated release qualification. the blinded comparison selected
 `gpt-6.1-terra/medium` for compaction. the installed quota effect remains open.
 
@@ -60,4 +60,4 @@ sha-256 `58b09b51ea35b871fe3cc3209e0e3aa4064b85cb67de15a3c6ee3282fdc4e2ab`.
 the scheduler can spend saved capacity on older history. a separately
 authorized installed observation measures the fixed-cutoff deficit, later
 arrivals and source-backed recall. keep the earlier production window under
-its original pins. [capacity and recall](../compactor-burst-recovery.md#installed-recovery-and-user-outcome)
+its original pins. capacity and recall

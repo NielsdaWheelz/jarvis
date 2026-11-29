@@ -1,8 +1,8 @@
 # qualify five-minute gmail reception
 
-open, november 24, 2026. [design 0107](../decisions/0107-google-workspace.md) selects an owner-configured gmail filter and one pending label. every five minutes jarvis checks the label count through google mcp. it searches on a positive count and clears only the tag on each message after recording the event. the installed predecessor reserves the last 1,000 of 5,000 daily units for direct requests. [adr 0132](../decisions/0132-one-main.md) shares the full allowance. the target still needs live proof.
+open, november 24, 2026. design 0107 selects an owner-configured gmail filter and one pending label. every five minutes jarvis checks the label count through google mcp. it searches on a positive count and clears only the tag on each message after recording the event. the installed predecessor reserves the last 1,000 of 5,000 daily units for direct requests. adr 0132 shares the full allowance. the target still needs live proof.
 
-**why qualify it.** the predecessor’s one-minute rest history feed named new message ids. the public mcp server advertises no such feed. gmail’s documented push uses rest watch and history. the selected design observes surviving, visible labels. an item removed or hidden before observation may leave no evidence. reported counts can lag. an owner or google policy can interrupt an unattended call. [predecessor contract](../decisions/0096-calendar-on-demand.md) · [gmail push](https://developers.google.com/workspace/gmail/api/guides/push) · [gmail filters](https://developers.google.com/workspace/gmail/api/guides/filter_settings) · [label counts](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/list_labels)
+**why qualify it.** the predecessor’s one-minute rest history feed named new message ids. the public mcp server advertises no such feed. gmail’s documented push uses rest watch and history. the selected design observes surviving, visible labels. an item removed or hidden before observation may leave no evidence. reported counts can lag. an owner or google policy can interrupt an unattended call. predecessor contract · [gmail push](https://developers.google.com/workspace/gmail/api/guides/push) · [gmail filters](https://developers.google.com/workspace/gmail/api/guides/filter_settings) · [label counts](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/list_labels)
 
 **installed outage, november 27.** at 18:15 utc, release `6e6c8a4` had gmail
 enabled, no next poll and no completed scan on the enrolled cursor. the last
@@ -39,7 +39,7 @@ five-minute poll completed at 20:32:41, consumed one gmail unit, retained
 the same count and scheduled 20:37:41. no further owner action intervened.
 
 the transition to an owner-required repair remains silent.
-[adr 0132](../decisions/0132-one-main.md) owns the interaction. exercise a timed
+adr 0132 owns the interaction. exercise a timed
 retry followed by a consent block and check that the owner hears once when
 intervention becomes necessary and can tell which operation needs attention.
 account separately for surviving backlog and any messages whose arrival can

@@ -1,6 +1,6 @@
 # phone alerts stay after the message was shown elsewhere
 
-under [adr 0125](../decisions/0125-new-shown-and-owed.md) the phone removes a stale
+under adr 0125 the phone removes a stale
 reply notification only when the app is next opened. a message read on the
 laptop therefore keeps its entry in the phone's shade until then. grouping
 reduces this to one summary line and one swipe.
@@ -8,7 +8,7 @@ reduces this to one summary line and one swipe.
 two cheaper-looking remedies were reviewed on november 26, 2026 and held:
 
 - **skip the push when the message is already shown.** this contradicts
-  [0122](../decisions/0122-chat-sidebar-and-phone-alerts.md), where ordinary
+  0122, where ordinary
   replies and questions stay pending until provider acceptance, and the spec's
   rule against a host notification policy. a skipped notice also needs a new
   terminal state in the `home_notice` constraint.

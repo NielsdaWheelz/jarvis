@@ -1,6 +1,6 @@
 # historical compaction parked on a native event burst
 
-the installed range recovered on november 23. [adr 0093](../decisions/0093-subscription-model-refresh.md)
+the installed range recovered on november 23. adr 0093
 records the separate transport qualification.
 
 on 2026-11-20 at 14:16:34 utc, production release `e7f5916` parked compaction
@@ -23,12 +23,12 @@ resolve when both predecessor limits have independent reproductions, the
 candidate drains the qualifying burst in order, and installed readback proves
 the parked parent completed and later historical construction advanced. the
 historical trigger remains unknown unless further incident evidence identifies
-it. [implementation and acceptance](../compactor-burst-recovery.md)
+it. implementation and acceptance
 
 the predecessor's count and byte failures and the candidate's ordered
 drain passed independent socket and ordinary compactor checks. the isolated
 `7e9d887` guest closed synthetic `0+8` after one clear, with xid 1179
-followed by independent xid 1180. [candidate evidence](../decisions/0093-subscription-model-refresh.md#candidate-evidence)
+followed by independent xid 1180. candidate evidence
 
 on november 23 at 17:56 utcthe selected production release was still
 `e7f5916` at schema `0018`. the database held the same park, 16,308 tree
@@ -37,7 +37,7 @@ first uncovered original arrived november 19 at 00:00:20 utc. every 12-hour
 backup from november 21 00:00 through november 23 12:00 recorded the same
 prefix and node count. the protected archive grew from 67,128 to 76,044
 positions between those two backups. the subsequent live read adds 645
-more positions. [scheduled backups](../decisions/0088-storage-and-memory-recovery.md#scheduled-production-backups)
+more positions. scheduled backups
 
 at 19:38 utc on november 23, a repeatable-read production snapshot found
 the original `invalid_completion` at `8112+8`, its parent `(3,1014)`

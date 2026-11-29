@@ -16,4 +16,4 @@ close when cleanup loads neither dependency, the verified start path
 retains its catalog and tier checks, and the ordinary unit completes stop
 and start under representative contention with measured time to spare.
 the private 0093 release evidence retains both failed journals,
-`paired-stock-imports/imports.json` and the quiet cycle. [operations](../operations.md#install-and-configure)
+`paired-stock-imports/imports.json` and the quiet cycle. operations

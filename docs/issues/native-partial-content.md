@@ -16,12 +16,12 @@ the completed native message verbatim. a read-only comparison verified that the
 fields byte-for-byte. discord acknowledged that reply. the body reached its
 generation budget. the seal provides no evidence of how stock arrived at that
 ending. the earlier rendering overflow and its repair are recorded in
-[adr 0086](../decisions/0086-native-recovery-and-memory-availability.md).
+adr 0086.
 
 close after the installed reply can deliver a single useful answer past 2,000
 characters, with material findings, complete prose, working citations and the
 consequences of any real gap. compare the saved and displayed reply to the seal.
-[adr 0091 isolated evidence](../decisions/0091-source-backed-reports.md#implementation-evidence)
+adr 0091 isolated evidence
 
 ## paired stock qualification
 

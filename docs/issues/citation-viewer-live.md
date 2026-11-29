@@ -1,6 +1,6 @@
 # live qualification for the citation viewer
 
-[adr 0124](../decisions/0124-citations-and-viewer-delivery.md) requires a
+adr 0124 requires a
 separately approved journey on the owner's account. get approval for the
 named synthetic mail, calendar occurrence, change and cleanup, plus the
 signed phone candidate and its target. verify in that

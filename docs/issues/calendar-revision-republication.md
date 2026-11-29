@@ -7,7 +7,7 @@ etag. the complete fact matched apart from its observation time. the fresh
 host messages have new canonical ids, so archive part-id comparisons alone
 leave this repetition undetected. the messages are eligible to wake main.
 
-the [source contract](../event-sources-and-recurring-work.md) and installed
+the source contract and installed
 poller discard item rows while establishing the initial sync token. the
 poller publishes `calendar_event` only while processing a request with that
 token. one google public virtual calendar returned 71 confirmed and 71
@@ -20,7 +20,7 @@ and `34d1620-final-google-stream-shape-20261118T071426Z.json` have sha256
 `4aac4cd952949bf2046dc4970fc72307649ee2256cd20466651e8aa2c3eb3149`
 and `aaa38afbb32b7a9acf64c1005952ce5ae428e053e63bbee32a48d364fa1dd660`.
 
-the owner authorized [one stopped correction](../decisions/0085-preserve-google-cursors-during-correction.md)
+the owner authorized one stopped correction
 retaining the established cursors. under genuine pause 13 the [installed
 read-only check](../runtime-reliability-and-integration.md#stopped-google-cursor-correction)
 found 80 distinct reoffers in one complete five-page poll. each belonged to

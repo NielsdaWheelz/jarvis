@@ -8,8 +8,8 @@ is intentionally absent. no historical importer is implemented or qualified.
 impact: shared memory cannot answer from excluded history unless evidence was
 admitted through another source. retaining native files is not proof of import.
 
-evidence: [adr 0070](../decisions/0070-nexus-capture-and-memory-delivery.md) and
-[adr 0073](../decisions/0073-per-conversation-memory-baselines.md) retain future-only
+evidence: adr 0070 and
+adr 0073 retain future-only
 capture and explicitly exclude recovery gaps. native, old jarvis and nexus
 history would need a separately selected scope.
 

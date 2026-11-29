@@ -10,6 +10,8 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.AtomicFile
 import android.webkit.MimeTypeMap
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +85,8 @@ internal class Drafts private constructor(private val context: Context) {
     private val receipts = Mutex()
     private var transferJob: Job? = null
 
+    var input by mutableStateOf(TextFieldState())
+        private set
     var draft by mutableStateOf<Draft?>(null)
         private set
     var sendingSince by mutableStateOf<Long?>(null)
@@ -98,21 +102,23 @@ internal class Drafts private constructor(private val context: Context) {
 
     private val ready = process.launch {
         try {
-            draft = withContext(Dispatchers.IO) {
+            val restored = withContext(Dispatchers.IO) {
                 val existing = load() ?: Draft()
                 store.listFiles()?.filter { it.name.startsWith(".incoming-") }?.forEach { it.deleteRecursively() }
                 reclaim(existing)
                 existing
             }
+            publish(restored)
         } catch (_: IOException) {
             problem = "could not read the draft on this phone"
         }
     }
 
-    fun edit(id: String, text: String) {
+    fun saveWords(id: String) {
         process.launch {
             writes.withLock {
                 val current = draft ?: return@withLock
+                val text = input.text.toString()
                 if (current.id != id || locked || current.text == text) return@withLock
                 try {
                     save(current.copy(text = text))
@@ -175,7 +181,24 @@ internal class Drafts private constructor(private val context: Context) {
         if (streams.isEmpty() && text == null) throw DraftProblem("this share is empty")
         copying++
         try {
-            addOriginals(streams, text, fromShare = true)
+            val uri = streams.singleOrNull()?.toString()
+            val link = (text ?: uri)?.trim()?.takeIf {
+                (streams.isEmpty() || uri == it) && it.isWebLink()
+            }
+            if (link == null) {
+                addOriginals(streams, text, fromShare = true)
+            } else writes.withLock {
+                val current = draft ?: throw DraftProblem("could not open the draft on this phone")
+                if (locked) throw DraftProblem(SettleEarlier)
+                val result = current.copy(text = input.text.toString().withLink(link))
+                if (result.text.toByteArray(Charsets.UTF_8).size > TextLimit || encode(result).contentLength() > BodyLimit) {
+                    throw DraftProblem("message or files are too large.")
+                }
+                save(result)
+                // An editor in another window can still receive input during the disk write.
+                input.setTextAndPlaceCursorAtEnd(input.text.toString().withLink(link))
+                problem = null
+            }
         } finally {
             copying--
         }
@@ -411,7 +434,7 @@ internal class Drafts private constructor(private val context: Context) {
                     reclaim(reset)
                 }
                 Snapshot.withMutableSnapshot {
-                    draft = reset
+                    publish(reset)
                     problem = null
                     sendingSince = null
                     history.accept(receipt.message)
@@ -425,6 +448,11 @@ internal class Drafts private constructor(private val context: Context) {
             write(value)
             if (removeOld) reclaim(value)
         }
+        publish(value)
+    }
+
+    private fun publish(value: Draft) {
+        if (draft?.id != value.id) input = TextFieldState(value.text)
         draft = value
     }
 
@@ -519,6 +547,15 @@ internal class Drafts private constructor(private val context: Context) {
             instance ?: Drafts(context.applicationContext).also { instance = it }
         }
     }
+}
+
+private fun String.withLink(link: String): String =
+    if (isEmpty() || endsWith('\n')) this + link else "$this\n$link"
+
+private fun String.isWebLink(): Boolean {
+    if (any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return false
+    val uri = Uri.parse(this).normalizeScheme()
+    return uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank() && uri.userInfo == null
 }
 
 internal fun displayFileName(name: String?, fallback: String): String =

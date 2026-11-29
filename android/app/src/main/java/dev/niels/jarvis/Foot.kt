@@ -25,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -93,7 +92,7 @@ internal fun Foot(
     val updateRequired = history.latest.failure is ViewerUpdateRequired
     val draft = drafts.draft
     val field = remember { FocusRequester() }
-    val input = remember(draft?.id) { TextFieldState(draft?.text.orEmpty()) }
+    val input = drafts.input
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         if (history.latest.failure !is ViewerUpdateRequired) drafts.append(it)
     }
@@ -129,7 +128,7 @@ internal fun Foot(
 
     LaunchedEffect(input, draft?.id) {
         val id = draft?.id ?: return@LaunchedEffect
-        snapshotFlow { input.text.toString() }.collect { drafts.edit(id, it) }
+        snapshotFlow { input.text.toString() }.collect { drafts.saveWords(id) }
     }
     LaunchedEffect(pendingRef, draft != null, updateRequired) {
         if (updateRequired) return@LaunchedEffect

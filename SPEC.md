@@ -72,8 +72,9 @@ delivery and presentation rules below. the web cut introduced schema `0017`.
 
 [the daybook](docs/decisions/0127-the-daybook.md) sets the web and android
 conversation as a dated page. both show the service's stored row at a send
-receipt. android has one draft beside the record. shared text stays an
-attachment.
+receipt. android has one draft beside the record. sharing a web link appends
+the address on a new line in the message field. other shared text and files
+remain removable attachments.
 
 in the web chat composer, enter sends when the primary pointer is fine.
 shift-enter inserts a newline. ctrl-enter and cmd-enter send with any pointer.

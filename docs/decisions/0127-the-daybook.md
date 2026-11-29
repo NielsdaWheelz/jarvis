@@ -16,8 +16,8 @@ this amends:
 - [0105](0105-native-android.md): the colour scheme, the conversation and the
   composer. in its share contract, "a second share gets a new draft", "save
   and return" and "return to the source app on receipt" end: a share appends
-  to the one draft and opens the conversation. shared text stays a removable
-  original, so a shared `pause` stays inert. the send states are in flight
+  to the one draft and opens the conversation. a shared web link goes in the
+  message field. other shared text stays a removable original. the send states are in flight
   and held. a 409 leaves the draft editable under a fresh send id;
 - [0116](0116-chat-composer-attachments.md): the composer's look and drop
   target. `discard` ends "clear only the draft that owns a confirmed receipt".
@@ -343,8 +343,10 @@ the same page, built natively. differences are deliberate.
   different reference over existing text asks 0116's question, as web does.
 - **share.** the share and process-text intents append to the draft and start
   `MainActivity` with one boolean extra, `chat`, which opens the conversation
-  with the dock focused. files become slips. shared text or a url stays one
-  removable text original, as 0105 has it. while a send is in flight or held
+  with the dock focused. sharing a single http or https link adds its address
+  on a new line after any existing words. the owner can edit it before sending.
+  files become slips. other shared text stays one removable text original.
+  while a send is in flight or held
   the share copies nothing and says `settle the earlier message first.` the
   existing limits apply to the sum.
 - **crossing.** `ChatHistory` gains one sorted insert for a receipt's row,
@@ -578,9 +580,8 @@ through crossing and handoff on web and the s22+. the
 - **one draft on the phone.** an unconfirmed send blocks new writing until
   `retry` or `discard`, and a share during it must be repeated. a share no
   longer returns to its source app: it lands in the conversation.
-- **shared text is not typed text.** the owner chose "text on a new line" for
-  shares. this text keeps 0105's removable original instead, because typed
-  text can be a control word and a shared `pause` must not pause jarvis.
+- **shared links.** a webpage address is visible and editable in the draft.
+  shared prose retains its original contents as an attachment.
 - **`discard` can throw away words that did arrive.** they stay in the record;
   the question says so.
 - **heads are siblings, not part of a message.** that keeps a message's own

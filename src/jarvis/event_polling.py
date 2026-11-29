@@ -455,7 +455,9 @@ def _failure(error: WorkspaceError) -> Failure:
         return Failure("ConsentRequired", blocked=True, issue=error)
     if error.kind == "approval_busy":
         return Failure("ConsentRequired", retry_at=error.retry_at, issue=error)
-    if error.kind in {"denied", "policy_block", "withheld", "screened"}:
+    if error.kind == "withheld":
+        return Failure("Partial", blocked=True, issue=error)
+    if error.kind in {"denied", "policy_block", "screened"}:
         return Failure("Forbidden", blocked=True, issue=error)
     if error.kind in {"invalid_response", "unsupported"}:
         return Failure("InvalidResponse", blocked=True, issue=error)

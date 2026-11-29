@@ -34,8 +34,8 @@ import org.junit.Test
 
 /**
  * hours with the conversation and the foot, docs/issues/page-and-foot.md §10: 3 and 9. nodes are found by
- * content/hours/copy.md and content/conversation/copy.md, the bracket by the latter's rows added by the tests.
- * deleted with the rig.
+ * content/hours/copy.md and content/conversation/copy.md; a check line and the bracket by their rows added by the
+ * tests. deleted with the rig.
  */
 class AcrossTest {
     @get:Rule val rig = Rig()
@@ -43,7 +43,6 @@ class AcrossTest {
     // the owed 09:12 reply: its row on hours, by its spoken label, and its entry in the stream, by its words.
     private val owedRow = hasContentDescription("needs a reply, 09:12: two morning flights", substring = true)
     private val owedEntry = hasText("two morning flights reach friday", substring = true)
-    private val bound = hasContentDescription("stop writing about renew passport")
 
     // 3: an owed row on hours follows to its bracketed message; back restores hours at its scroll. after a
     // manual leaf change, back goes to conversation.
@@ -84,6 +83,7 @@ class AcrossTest {
 
     @Test fun afterAManualLeafChangeBackGoesToConversation() {
         rig.start("hours/owed-follows", link = "/todos")
+        // follow, back, leaf, back: a leaf that appended to the trail would land on hours.
         node(owedRow).performClick()
         shown("conversation")
         assertTrue("the follow did not reach the 09:12 reply", eventually(10_000) { exists(owedEntry) })
@@ -93,6 +93,16 @@ class AcrossTest {
         shown("shelf")
         Espresso.pressBack()
         shown("conversation")
+        // follow, leaf, back: a leaf that replaced only the trail's top would land on hours.
+        node(tab("hours")).performClick()
+        shown("hours")
+        node(owedRow).performClick()
+        shown("conversation")
+        assertTrue("the second follow did not reach the 09:12 reply", eventually(10_000) { exists(owedEntry) })
+        node(tab("hours")).performClick()
+        shown("hours")
+        Espresso.pressBack()
+        shown("conversation")
     }
 
     // 9: about on an unfolded todo binds it; leafing, unfolding another and the docket leave it; a second about
@@ -100,14 +110,16 @@ class AcrossTest {
 
     @Test fun aboutOnAnUnfoldedTodoBindsIt() {
         rig.start("hours/about-binds", link = "/todos")
-        about("renew passport")
-        node(bound)
+        unfold("renew passport")
+        // the unfold binds nothing; the about does.
+        assertTrue("unfolding bound ${references()}", never(2_000) { references().isNotEmpty() })
+        reveal(hasContentDescription("write to jarvis about renew passport")).performClick()
+        node(hasContentDescription("stop writing about renew passport"))
     }
 
     @Test fun leafingLeavesTheReference() {
         rig.start("hours/about-binds", link = "/todos")
         about("renew passport")
-        node(bound)
         for (leaf in listOf("conversation", "shelf", "hours")) {
             node(tab(leaf)).performClick()
             shown(leaf)
@@ -119,7 +131,6 @@ class AcrossTest {
     @Test fun unfoldingAnotherTodoLeavesTheReference() {
         rig.start("hours/about-binds", link = "/todos")
         about("renew passport")
-        node(bound)
         unfold("reply to the referee")
         reveal(hasText("next check 29 nov 18:00"))
         assertTrue("unfolding left ${references()}", never(2_000) { references() != listOf("stop writing about renew passport") })
@@ -128,7 +139,6 @@ class AcrossTest {
     @Test fun theDocketLeavesTheReference() {
         rig.start("hours/about-binds", link = "/todos")
         about("renew passport")
-        node(bound)
         node(tab("conversation")).performClick()
         shown("conversation")
         node(docket).performClick()
@@ -138,17 +148,21 @@ class AcrossTest {
     @Test fun aSecondAboutWithWordsPresentAsks() {
         rig.start("hours/about-binds", link = "/todos")
         about("renew passport")
-        node(bound)
         unfold("reply to the referee")
         val words = "can the booth do it before 16:00?"
         node(hasSetTextAction() and (hasContentDescription("to jarvis") or hasText("to jarvis"))).performTextInput(words)
         Espresso.closeSoftKeyboard()
         reveal(hasContentDescription("write to jarvis about reply to the referee")).performClick()
-        node(hasText("move these words from renew passport to reply to the referee?"))
+        val question = hasText("move these words from renew passport to reply to the referee?")
+        node(question)
         node(hasContentDescription("move"))
-        node(hasContentDescription("keep"))
-        // asking binds nothing yet: the reference and the words stand until an answer.
-        assertEquals(listOf("stop writing about renew passport"), references())
+        // asking binds nothing. whether the reference row stands beside the question is open (today's composer swaps
+        // it for the question, and the spec says "as now"), so only a second binding is ruled out here.
+        assertEquals(emptyList<String>(), references() - "stop writing about renew passport")
+        // keep answers the question; the reference and the words stand as they were.
+        node(hasContentDescription("keep")).performClick()
+        assertTrue("keep left the question", eventually(5_000) { !exists(question) })
+        assertTrue("keep left ${references()}", eventually(5_000) { references() == listOf("stop writing about renew passport") })
         node(hasSetTextAction() and hasText(words))
     }
 
@@ -164,9 +178,13 @@ class AcrossTest {
     private fun references() = rig.compose.onAllNodes(hasContentDescription("stop writing about ", substring = true))
         .fetchSemanticsNodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
 
+    // unfolds [title], presses its about and waits until the foot binds it. whether about focuses the field is open
+    // (spec §3 says nothing), and the index hides under the keyboard, so the keyboard is put down either way.
     private fun about(title: String) {
         unfold(title)
         reveal(hasContentDescription("write to jarvis about $title")).performClick()
+        node(hasContentDescription("stop writing about $title"))
+        Espresso.closeSoftKeyboard()
     }
 
     private fun tab(name: String) = SemanticsMatcher("the $name tab") { node ->

@@ -417,4 +417,4 @@ them.
 
 | where | words | spoken |
 |---|---|---|
-| entry, bracketed: the message a follow lands on (spec §5.2, route `Message`: "scrolled to and bracketed"), from an owed row on hours, a notice or a link | — the bracket beside it | as in the stream; state `selected`, set on the one node that holds the entry's words. no other entry is selected while it is (AcrossTest, test 3) |
+| entry, bracketed: the message an appended follow lands on (spec §5.2, route `Message`: "scrolled to and bracketed"), from an owed row or a result on hours, a notice or a deep link. a link on the conversation to a loaded row only scrolls (§5.2) and brackets nothing | — the bracket beside it | as in the stream; state `selected`, set on the one node that holds the entry's words, while the bracket shows and only then. this row does not say how long it shows; the test looks only right after the follow. no other entry is selected while it is. the message plate's bracketed entry takes the same state (AcrossTest, test 3) |

@@ -32,8 +32,9 @@ import org.junit.Test
 
 /**
  * hours, docs/issues/page-and-foot.md §10: 12 (hours' half), 16 (the home line), 21, 18 (the unfolded todo).
- * nodes are found by content/hours/copy.md: a pressable thing by its spoken label, content by its words, a row's
- * fold by its state description. requests are the rig's journal. deleted with the rig.
+ * nodes are found by content/hours/copy.md: a pressable thing by its spoken label, content by its words (a check line
+ * whole, by the row added by the tests), a row's fold by its state description. requests are the rig's journal.
+ * deleted with the rig.
  */
 class HoursTest {
     @get:Rule val rig = Rig()
@@ -50,15 +51,15 @@ class HoursTest {
 
     @Test fun hoursRereadsEvery3sWhileItIsTheSettledLeaf() {
         rig.start("hours/hours-polls", link = "/todos")
-        // the gaps are counted from each route's second read: a first read and one on settle may come together.
-        val leafRead = eventually(15_000) { leaf.all { reads(it, 0).size >= 4 } }
-        assertTrue("reads in the 15 s after launch: ${leaf.map { "$it × ${reads(it, 0).size}" }}", leafRead)
-        for (route in leaf) assertEvery3s(route, reads(route, 0).drop(1))
+        val leafPolled = eventually(15_000) { leaf.all { polls(it, 0).size >= 3 } }
+        assertTrue("polls in the 15 s after launch: ${leaf.map { "$it × ${polls(it, 0).size}" }}", leafPolled)
+        for (route in leaf) assertEvery3s(route, polls(route, 0))
+        // timed from before the tap, so the unfold's own first read is the one polls() sets aside.
+        val unfolding = SystemClock.elapsedRealtime()
         unfold("renew passport")
-        val opened = SystemClock.elapsedRealtime()
-        val todoRead = eventually(15_000) { unfolded.all { reads(it, opened).size >= 4 } }
-        assertTrue("reads in the 15 s after the unfold: ${unfolded.map { "$it × ${reads(it, opened).size}" }}", todoRead)
-        for (route in unfolded) assertEvery3s(route, reads(route, opened).drop(1))
+        val todoPolled = eventually(15_000) { unfolded.all { polls(it, unfolding).size >= 3 } }
+        assertTrue("polls in the 15 s after the unfold: ${unfolded.map { "$it × ${polls(it, unfolding).size}" }}", todoPolled)
+        for (route in unfolded) assertEvery3s(route, polls(route, unfolding))
         // the second reads made renew passport blocked and moved its check; the page shows what was re-read.
         node(hasContentDescription("renew passport, due today, blocked") and hasStateDescription("expanded"))
         node(hasText("next check 15:30"))
@@ -70,16 +71,23 @@ class HoursTest {
         val polled = eventually(8_000) { reads(index, 0).let { it.size >= 2 && it.last().atMillis - it.first().atMillis >= 2_500 } }
         assertTrue("hours did not re-read its index while settled: ${reads(index, 0).map { it.atMillis }}", polled)
         unfold("renew passport")
+        // both windows are timed from before the tap, so no read the leaf change causes can land ahead of them.
+        val left = SystemClock.elapsedRealtime()
         node(tab("conversation")).performClick()
-        val left = shown("conversation")
+        shown("conversation")
         // a second for a read already on its way, then seven more: two polls and part of a third.
         val quiet = never(8_000) { hoursReads(left + 1_000).isNotEmpty() }
         assertTrue("hours read while the conversation was settled: ${hoursReads(left + 1_000)}", quiet)
+        val back = SystemClock.elapsedRealtime()
         node(tab("hours")).performClick()
-        val back = shown("hours")
-        // §5.4: on settle, so well inside the 3 s a poll would wait; then the poll again.
-        assertTrue("no read of the index within 2 s of hours settling", eventually(2_000) { reads(index, back).isNotEmpty() })
-        assertTrue("no second read of the index after hours settled", eventually(5_000) { reads(index, back).size >= 2 })
+        shown("hours")
+        // §5.4: on settle. the pager settles within half a second of the tap, and a poll would wait 3 s more.
+        eventually(4_000) { reads(index, back).isNotEmpty() }
+        val settleRead = reads(index, back).firstOrNull()?.let { it.atMillis - back }
+        assertTrue("hours' first index read came $settleRead ms after the tap, not on settle", settleRead != null && settleRead <= 2_000)
+        // then the poll again, a poll's length after the read on settle.
+        val polledAgain = eventually(6_000) { reads(index, back).let { it.size >= 2 && it.last().atMillis - it.first().atMillis >= 2_500 } }
+        assertTrue("hours did not poll after it settled again: ${reads(index, back).map { it.atMillis - back }}", polledAgain)
     }
 
     // 16, the home line: a published home is one line on hours and opens nothing by itself.
@@ -143,12 +151,12 @@ class HoursTest {
         node(elsewhere).performClick()
         node(elsewhere and hasStateDescription("expanded"))
         node(hasText("moving alerts here stops them on the other phone."))
+        assertTrue("unfolding took the move: ${moved()}", never(3_000) { moved().isNotEmpty() })
         node(hasContentDescription("keep alerts on the other phone")).performClick()
         node(elsewhere and hasStateDescription("collapsed"))
-        assertTrue("put before move: ${puts()}", never(3_000) { puts().isNotEmpty() })
+        assertTrue("keep took the move: ${moved()}", never(3_000) { moved().isNotEmpty() })
         node(elsewhere).performClick()
         node(hasContentDescription("move alerts to this phone")).performClick()
-        // the debug build has no firebase, so move fails before its PUT; its failure shows it was taken.
         node(hasText("could not move alerts"))
     }
 
@@ -189,6 +197,14 @@ class HoursTest {
 
     private fun reads(route: String, after: Long) = rig.journal.filter { it.toString() == route && it.atMillis > after }
 
+    // a route's reads after [after] that a poll made. a first read may come with others, on settle and on resume
+    // (§5.4), so the first and every read within a second of it are the opening, not polls.
+    private fun polls(route: String, after: Long): List<Request> {
+        val reads = reads(route, after)
+        val first = reads.firstOrNull()?.atMillis ?: return emptyList()
+        return reads.filter { it.atMillis - first > 1_000 }
+    }
+
     // 3 s, less half a second or more by one, for the read's own time and the frame clock.
     private fun assertEvery3s(route: String, polls: List<Request>) {
         val gaps = polls.zipWithNext { a, b -> b.atMillis - a.atMillis }
@@ -201,7 +217,11 @@ class HoursTest {
 
     private fun slotRead() = rig.journal.any { it.toString() == "GET /api/push/phone" && it.served?.scenario == "hours/alerts-unclaimed" }
 
-    private fun puts() = rig.journal.filter { it.toString() == "PUT /api/push/phone" }
+    // what would show a move was taken. the debug build has no firebase, so a move fails before its PUT and the
+    // journal can never hold one here; the move's own words are what can show it.
+    private fun moved(): List<String> =
+        rig.journal.filter { it.toString() == "PUT /api/push/phone" }.map { it.toString() } +
+            listOf("moving alerts to this phone", "could not move alerts").filter { exists(hasText(it)) }
 
     // intents that leave the app: the rig stubs and records every one.
     private fun opened(): List<Intent> = Intents.getIntents().filter { intent ->
@@ -235,13 +255,12 @@ class HoursTest {
         node(todo(title) and hasStateDescription("expanded"))
     }
 
-    // waits until the index shows [name]; returns the moment it saw that.
-    private fun shown(name: String): Long {
+    // waits until the index shows [name].
+    private fun shown(name: String) {
         val selected = eventually(10_000) { exists(tab(name) and isSelected()) }
         val tabs = rig.compose.onAllNodes(isSelected()).fetchSemanticsNodes()
             .map { it.config.getOrNull(SemanticsProperties.ContentDescription) }
         assertTrue("the index does not show $name; selected: $tabs", selected)
-        return SystemClock.elapsedRealtime()
     }
 
     private fun exists(matcher: SemanticsMatcher) = rig.compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()

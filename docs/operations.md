@@ -259,7 +259,7 @@ were healthy.
 
 ### main route qualification
 
-fresh main turns use the personal or paid google stock host with built-in apps disabled and an empty independently configured mcp inventory. the route selector examines the running app-server before opening a turn. a fresh request can move to the other qualified stock host. earlier route-pinned work keeps its identity. antigravity remains unavailable to main pending native tool parity. the installed personal stock host advertised 607 independent app tools when inspected on november 29. activate the matched launchers and application together. confirm the live stock process reports apps disabled and an empty independent mcp inventory before resuming. the historical sdk settlement procedures below retain their own scope. [qualified route contract](decisions/0134-google-workspace-catchup.md)
+fresh main turns use the personal or paid google stock host with built-in apps disabled and an empty independently configured mcp inventory. the route selector examines the running app-server before opening a turn. a fresh request can move to the other qualified stock host. earlier route-pinned work keeps its identity. antigravity remains unavailable to main pending native tool parity. the installed personal stock host advertised 607 independent app tools when inspected on november 29. activate the matched launchers and application together. the stock service masks the login home. it exposes the enrolled profile to the launcher and the existing git configuration and identity for the notes checkout. new raw stock sessions use `/var/lib/jarvis-contained-profile` and `/var/lib/jarvis-contained-neon-profile`. older raw logs stay in their original profiles. the personal service links its login to the existing enrollment so stock can refresh it in place. a managed sandbox policy protects the launcher’s credential and controller from commands and children. stock startup checks the boundary before publication. confirm each live process reports apps disabled and an empty independent mcp inventory before resuming. the historical sdk settlement procedures below retain their own scope. [qualified route contract](decisions/0134-google-workspace-catchup.md)
 
 ### private workspace handoff
 
@@ -478,15 +478,7 @@ and placeholder; the notes checkout is untouched. the worker receives no native 
 native hosts use default `ProcSubset=all` so installed bwrap can read the
 kernel's overflow uid/gid metadata before sandbox startup. the application
 uses `ProcSubset=pid`. both native hosts use `ProtectProc=ptraceable`,
-no-new-privileges and empty capabilities. the personal host uses
-`ProtectKernelTunables=true` and `ProtectKernelLogs=true`. on ubuntu these
-settings add proc submounts that prevent unprivileged bwrap from mounting
-fresh procfs. the paid host uses a read-only bind of `/sys`, private devices and a
-`syslog` syscall denial. its non-root uid and empty capabilities enforce the
-host proc tunable and kernel log permissions. paid startup requires private
-pid isolation, fresh procfs and credential denial in the stock sandbox.
-the paid stock unit allows `AF_NETLINK` for bwrap to bring up loopback in the
-helper's private network namespace. bwrap drops capabilities before running
+no-new-privileges and empty capabilities. the two stock services use a read-only bind of `/sys`, private devices and a `syslog` syscall denial. their non-root uids and empty capabilities enforce host proc tunable and kernel log permissions. on ubuntu, systemd’s `ProtectKernelTunables` and `ProtectKernelLogs` add proc submounts that interfere with fresh procfs. each stock launcher requires a private pid namespace, fresh procfs and credential isolation. both units allow `AF_NETLINK` for bwrap to bring up loopback in its private network namespace. bwrap drops capabilities before running
 native code.
 
 on an established deployment, `deploy/install-private-state` publishes a

@@ -357,8 +357,10 @@ for unit in "$stock_paid_unit" "$AGY_HOST_UNIT"; do
     optional_states[$unit]=
   fi
 done
-sudo -n install -m 0644 -o root -g root "$remote/codex-neon-requirements.toml" \
-  /etc/jarvis/codex-neon-requirements.toml
+for profile in personal neon; do
+  sudo -n install -m 0644 -o root -g root "$remote/codex-$profile-requirements.toml" \
+    "/etc/jarvis/codex-$profile-requirements.toml"
+done
 agy_gitconfig=/etc/jarvis-antigravity-gitconfig
 sudo -n install -m 0640 -o root -g jarvis-agy-control "$remote/antigravity-gitconfig" \
   "$agy_gitconfig"

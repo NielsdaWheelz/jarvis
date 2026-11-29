@@ -106,10 +106,12 @@ batching.
   "conversation/notice-opens-newest-shown")`, drag, and the second report
   carries the other three.
 - 4 `notice-opens-tall-newest`: launch with the notice's link
-  `/m/77e8817c-de2c-5414-b870-da5d6da45b29`. the boundary's placement shows the
-  13:40 reply, the bottom only the 14:06 reply's end, so its first line on screen
-  is the scroll. no turn: a reply taller than the stream is not reported until
-  its end has been on screen.
+  `/m/77e8817c-de2c-5414-b870-da5d6da45b29`, or launch on hours and send the
+  posted notice's `contentIntent`, the warm tap. the boundary's placement shows
+  the 13:40 reply, the bottom only the 14:06 reply's end, so its first line on
+  screen is the scroll, and it holds across the next head read. no turn: a
+  reply taller than the stream is not reported until its end has been on
+  screen.
 - 5 `sampling-waits-for-the-page`: one launch per condition, since a cold
   start on the conversation records the reply within about 2 s. each
   registers `after("POST /api/shown",

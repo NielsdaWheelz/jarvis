@@ -417,4 +417,4 @@ against the stream itself.
 
 | where | words | spoken |
 |---|---|---|
-| stream | — the entries' nearest vertically scrolling ancestor. its visible bounds are the stream's viewport; its scroll range is at its end (at its start, laid out in reverse) exactly when the stream is at its bottom; its whole width lies in the window only while the pager rests on the conversation | a list's position, as android speaks it |
+| stream | — the entries' nearest vertically scrolling ancestor, one node while the conversation is the page. its visible bounds are the stream's viewport; its scroll range is at its end (at its start, laid out in reverse) exactly when the stream is at its bottom; its whole width lies in the window only while the pager rests on the conversation | a list's position, as android speaks it |

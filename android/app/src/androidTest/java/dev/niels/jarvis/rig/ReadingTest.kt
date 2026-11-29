@@ -56,8 +56,19 @@ class ReadingTest {
 
     @Test fun aNoticeTapOpensTheConversationAtItsReply() {
         rig.start("conversation/notice-opens-tall-newest", link = "/m/$tallNewest")
+        opensAtTheTallNewest()
+    }
+
+    @Test fun aNoticeTappedFromHoursOpensAtItsReply() {
+        rig.start("conversation/notice-opens-tall-newest", link = "/todos")
+        tapItsNoticeFromHours(tallNewest)
+        opensAtTheTallNewest()
+    }
+
+    private fun opensAtTheTallNewest() {
         waitFor("the conversation is the page") { isShown("conversation") }
         waitFor("the tapped reply's first line is on screen") { startOnScreen(tallNewestStart) }
+        holdsAcrossARead("the tapped reply's first line stays on screen") { startOnScreen(tallNewestStart) }
         assertTrue("a plate rose over the conversation", visible(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).isEmpty())
     }
 
@@ -75,17 +86,21 @@ class ReadingTest {
         postsOnlyTheNewestBeforeADrag()
     }
 
-    // the same tap with the app running on hours: the notice is posted, and its tap reaches
-    // the running activity as a new intent (Push.kt `post`), not as a launch.
     @Test fun aNoticeTappedFromHoursPostsOnlyItsReply() {
         rig.after("POST /api/shown", "conversation/notice-opens-newest-followed")
         rig.start("conversation/notice-opens-newest", link = "/todos")
+        tapItsNoticeFromHours(newest)
+        postsOnlyTheNewestBeforeADrag()
+    }
+
+    // the warm tap: on hours the reply's notice is posted, and its tap reaches the running
+    // activity as a new intent (Push.kt `post`), not as a launch.
+    private fun tapItsNoticeFromHours(id: String) {
         waitFor("hours is the page") { isShown("hours") }
         waitFor("the head page is read") { headPageRead() }
-        PhoneNotices.get(app).receive(newest, "reply")
-        waitFor("the newest's notice is posted") { posted(newest) }
-        notifications.activeNotifications.first { it.tag == noticeTag(newest) }.notification.contentIntent.send()
-        postsOnlyTheNewestBeforeADrag()
+        PhoneNotices.get(app).receive(id, "reply")
+        waitFor("the reply's notice is posted") { posted(id) }
+        notifications.activeNotifications.first { it.tag == noticeTag(id) }.notification.contentIntent.send()
     }
 
     @Test fun theOtherNewRepliesPostASecondAfterADrag() {
@@ -293,7 +308,8 @@ class ReadingTest {
         waitFor("undo is offered", 2_000) { visible(undoSort).isNotEmpty() }
         throughout("undo stays for five seconds", cleared + 4_500 - SystemClock.elapsedRealtime()) { visible(undoSort).isNotEmpty() }
         waitFor("the clear is posted", 3_000) { clears().isNotEmpty() }
-        val clear = clears().single()
+        assertEquals("clears posted", 1, clears().size)
+        val clear = clears().first()
         assertEquals("the clear's through", "77e8817c-de2c-5414-b870-da5d6da45b29", JSONObject(clear.body.utf8()).getString("through"))
         val after = clear.atMillis - cleared
         assertTrue("posted $after ms after the press; the clear commits at five seconds", after in 5_000 - frame..6_500)
@@ -326,6 +342,7 @@ class ReadingTest {
         rig.after("POST /api/shown", "conversation/placement-arrival-send-shown")
         rig.start("conversation/placement-arrival-send")
         waitFor("the boundary is at the inset") { linesBelowTheTop(caption) in inset }
+        holdsAcrossARead("the boundary stays at the inset") { linesBelowTheTop(caption) in inset }
         assertTrue("the row before the boundary is off screen", onScreen("can you move thursday"))
         assertTrue("the tall reply's start is off screen", startOnScreen(tallStart))
         assertTrue("the tall reply's end is on screen: the view did not stop at the boundary", endOffScreen(tallEnd))
@@ -347,9 +364,12 @@ class ReadingTest {
         // the keyboard's rise must not move the view (§11), or the send below proves nothing.
         val lines = linesBelowTheTop(arrivalStart)
         assertTrue("with the keyboard up the arrival's top is $lines lines down, or the stream is at its bottom", lines in inset && !atBottom(arrivalEnd))
+        // in flight the typed words are the foot's (§4), which may scroll too: only the
+        // stream's own row counts.
+        val stream = checkNotNull(entry(arrivalStart)).second.id
         rig.after("POST /api/shown", "conversation/placement-arrival-send-settled")
         rig.compose.onNode(hasContentDescription("send") and placed).performClick()
-        waitFor("the sent row is on the page and the stream at its bottom") { onScreen(typed) && atBottom(typed) }
+        waitFor("the sent row is in the stream and the stream at its bottom") { entry(typed)?.second?.id == stream && atBottom(typed) }
     }
 
     // opens at the boundary, reads the tall reply to its end (pinning the view), lets its
@@ -369,7 +389,7 @@ class ReadingTest {
             }
         }
         waitFor("the stream is at its bottom", 3_000) { atBottom(tallEnd) }
-        waitFor("the tall reply is posted as shown", 6_000) { reports().any { tall in it.ids() } }
+        waitFor("the tall reply is posted as shown, each end having had a second on screen", 6_000) { reports().any { tall in it.ids() } }
         rig.serve("conversation/placement-arrival-send-arrived")
         waitFor("the arrival is on screen") { onScreen(arrivalStart) }
         waitFor("the view follows to the arrival's top less the inset", 3_000) { linesBelowTheTop(arrivalStart) in inset }
@@ -422,10 +442,12 @@ class ReadingTest {
         it.boundsInRoot.isEmpty || it.boundsInRoot.bottom < it.positionInRoot.y + it.size.height - 1
     }
 
-    // a page the pager is moving is cut by the window's edge; at rest the stream lies wholly in it.
+    // at rest the stream lies wholly in the window; a page the pager is moving crosses its
+    // edge. measured unclipped, so a pager that does not clip its pages is measured too.
     private fun atRest(words: String): Boolean {
         val stream = entry(words)?.second ?: return false
-        return stream.boundsInRoot.width >= stream.size.width - 1
+        val left = stream.positionInRoot.x
+        return left >= -1 && left + stream.size.width <= rig.compose.onRoot().fetchSemanticsNode().size.width + 1
     }
 
     // the shared vocabulary: copy.md's labels and the journal.
@@ -510,4 +532,16 @@ class ReadingTest {
 
     // only for a duration the spec names.
     private fun elapse(millis: Long) = throughout("", millis) { true }
+
+    // a placement made on opening holds across the next head read and a second after it.
+    // the jumps §11 fixes come there: the two-step bottom just after opening, a
+    // height-triggered jump after a read.
+    private fun holdsAcrossARead(what: String, fact: () -> Boolean) {
+        val from = SystemClock.elapsedRealtime()
+        waitFor("a head read while $what") {
+            if (!fact()) throw AssertionError("broken before the next head read: $what")
+            rig.journal.any { it.toString() == "GET /api/messages" && it.atMillis > from }
+        }
+        throughout("$what after the head read", 1_000, fact)
+    }
 }

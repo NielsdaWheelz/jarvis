@@ -412,8 +412,9 @@ moves on when the round ends.
 
 ## added by the tests
 
-ReadingTest (§10 test 19) measures placement against the stream itself.
+ReadingTest (§10 tests 4, 5 and 19) measures placement and the pager's rest
+against the stream itself.
 
 | where | words | spoken |
 |---|---|---|
-| stream | — one vertically scrolling node holds the entries, the only one on the conversation leaf while no plate is open; its top is the stream's visible top, and its scroll range ends exactly when the stream is at its bottom | a list's position, as android speaks it |
+| stream | — the entries' nearest vertically scrolling ancestor. its visible bounds are the stream's viewport; its scroll range is at its end (at its start, laid out in reverse) exactly when the stream is at its bottom; its whole width lies in the window only while the pager rests on the conversation | a list's position, as android speaks it |

@@ -72,7 +72,8 @@ route across a test.
 | `board-writing` | | the 11:19/11:20 passport exchange; three todos to bind `§ renew passport`; the shared photo; the owner's words with the keyboard up | Writing board |
 | `board-night` | `-shown` | the owner's 14:29 request, jarvis's progress note, the round's block (`calendar · create event`), new and owed; google's round (one weekly event, three choices, `expires 14:31`); the tail `updating the calendar`; head `¶`; captured dark once the block is reported | Night board |
 | `board-play` | | the owner's 14:28 request, the 14:29 reply new with a draft row, a progress note, the round's block new and owed, google's round waiting (`update event`), the tail; head `¶`; the conversation sort `2` | Play board, first state |
-| `notice-opens-newest` | `-followed`, `-shown` | four new replies (12:05, 12:47, 13:31, 14:12), short enough to share the screen | 4 |
+| `notice-opens-newest` | `-followed`, `-shown` | four new replies (12:05, 12:47, 13:31, 14:12), short enough to share the screen | 4, what posts |
+| `notice-opens-tall-newest` | | `clear-and-undo`'s three new replies, each taller than the stream; the notice names the newest, 14:06 | 4, the scroll |
 | `sampling-waits-for-the-page` | `-shown` | one new reply with a bound citation, its source for the plate | 5 |
 | `notice-held-while-reading` | `-shown`, `-landed` | a reply that landed just before launch; a second that lands while the owner is on hours | 6 |
 | `send-crosses-at-receipt` | `-sent` | a send whose PUT is held 2 s; then the owner's row and `received` | 7 |
@@ -98,10 +99,17 @@ batching.
 
 - 4 `notice-opens-newest`: before launch, `after("POST /api/shown",
   "conversation/notice-opens-newest-followed")`; launch with the notice's
-  link `/m/945ed8f4-de0e-5af8-984a-f4d1a78265bb`. the first report carries
-  that id alone. then `after("POST /api/shown",
+  link `/m/945ed8f4-de0e-5af8-984a-f4d1a78265bb`, or launch on hours
+  (`/todos`), deliver the newest's notice (posted: hours is not the
+  conversation) and send its `contentIntent`, the warm tap. the first report
+  carries that id alone. then `after("POST /api/shown",
   "conversation/notice-opens-newest-shown")`, drag, and the second report
   carries the other three.
+- 4 `notice-opens-tall-newest`: launch with the notice's link
+  `/m/77e8817c-de2c-5414-b870-da5d6da45b29`. the boundary's placement shows the
+  13:40 reply, the bottom only the 14:06 reply's end, so its first line on screen
+  is the scroll. no turn: a reply taller than the stream is not reported until
+  its end has been on screen.
 - 5 `sampling-waits-for-the-page`: one launch per condition, since a cold
   start on the conversation records the reply within about 2 s. each
   registers `after("POST /api/shown",
@@ -109,7 +117,8 @@ batching.
   - hours: `start(link = "/todos")`; once the journal shows `GET
     /api/messages` answered, 3 s with no report; leaf with the conversation
     sort; one report, `5698d8cf-…` alone, about a second after the pager
-    settles.
+    settles. the animator runs at 5, so the settle lies well past the tap
+    and a report timed from the tap shows.
   - plate: `start(link =
     "/m/5698d8cf-f850-509b-b0e3-48303cfa7d74/source/1")`, which opens
     `[Home, Message(reply), Source]` (0124:65); 3 s under the plate with no
@@ -226,6 +235,7 @@ launch.
 |---|---|
 | 14:12 reply, the newest in `notice-opens-newest` | `945ed8f4-de0e-5af8-984a-f4d1a78265bb` |
 | 12:05, 12:47 and 13:31 replies there | `146ee37c-31f2-5a42-9d6e-5d352abae75b`, `c4bdb3aa-ca28-5d85-a8de-502ab697fccb`, `4f6e7eeb-8af2-53b3-8434-96145c774320` |
+| 14:06 reply, the newest in `notice-opens-tall-newest` | `77e8817c-de2c-5414-b870-da5d6da45b29` |
 | r1 and r2 in `notice-held-while-reading` | `36e25a22-bf67-5b6d-b426-a90a44e990f3`, `d9ba5b31-ab2c-5447-a5e5-a580c4ef9027` |
 | 11:20 reply with source 1 | `5698d8cf-f850-509b-b0e3-48303cfa7d74` |
 | 14:05 reply: the seminar, a draft row, source 1 | `c16d4021-5fb6-5536-ad05-784c6c442e46` |

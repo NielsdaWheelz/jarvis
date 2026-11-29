@@ -49,30 +49,43 @@ class ReadingTest {
     // one line of body text, 17sp at 1.5 (spec §4), at these tests' font scale of 1.0.
     private val line = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 25.5f, app.resources.displayMetrics)
 
-    // 4: notice-opens-newest. the newest reply, then the other three, oldest first.
+    // 4, the scroll: notice-opens-tall-newest. three new replies, each taller than the stream:
+    // the boundary's placement shows the oldest of them, the bottom only the newest's end.
+    private val tallNewest = "77e8817c-de2c-5414-b870-da5d6da45b29"
+    private val tallNewestStart = "the passport renewal, step by step"
+
+    @Test fun aNoticeTapOpensTheConversationAtItsReply() {
+        rig.start("conversation/notice-opens-tall-newest", link = "/m/$tallNewest")
+        waitFor("the conversation is the page") { isShown("conversation") }
+        waitFor("the tapped reply's first line is on screen") { startOnScreen(tallNewestStart) }
+        assertTrue("a plate rose over the conversation", visible(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).isEmpty())
+    }
+
+    // 4, what posts: notice-opens-newest. the newest reply, then the other three, oldest first.
     private val newest = "945ed8f4-de0e-5af8-984a-f4d1a78265bb"
     private val others = listOf(
         "146ee37c-31f2-5a42-9d6e-5d352abae75b",
         "c4bdb3aa-ca28-5d85-a8de-502ab697fccb",
         "4f6e7eeb-8af2-53b3-8434-96145c774320",
     )
-    private val newestWords = "dentist appointment to 15:30"
     private val otherWords = listOf("thursday after two works for her too", "the passport office opens monday at 08:30", "cite the replication")
-
-    @Test fun aNoticeTapOpensTheConversationAtItsReply() {
-        openTheNewestFromItsNotice()
-        waitFor("the conversation is the page") { isShown("conversation") }
-        waitFor("the tapped reply is wholly on screen") { whollyOnScreen(newestWords) }
-        assertTrue("a plate rose over the conversation", visible(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).isEmpty())
-    }
 
     @Test fun aNoticeTapPostsOnlyItsReplyAsShown() {
         openTheNewestFromItsNotice()
-        waitFor("a reply is posted as shown") { reports().isNotEmpty() }
-        assertEquals("the first report", listOf(newest), reports().first().ids())
-        // the others share the screen with it: without the follow they would post as well.
-        waitFor("the other new replies are on screen") { otherWords.all(::onScreen) }
-        throughout("no other reply is posted before a drag", 3_000) { reports().none { report -> report.ids().any(others::contains) } }
+        postsOnlyTheNewestBeforeADrag()
+    }
+
+    // the same tap with the app running on hours: the notice is posted, and its tap reaches
+    // the running activity as a new intent (Push.kt `post`), not as a launch.
+    @Test fun aNoticeTappedFromHoursPostsOnlyItsReply() {
+        rig.after("POST /api/shown", "conversation/notice-opens-newest-followed")
+        rig.start("conversation/notice-opens-newest", link = "/todos")
+        waitFor("hours is the page") { isShown("hours") }
+        waitFor("the head page is read") { headPageRead() }
+        PhoneNotices.get(app).receive(newest, "reply")
+        waitFor("the newest's notice is posted") { posted(newest) }
+        notifications.activeNotifications.first { it.tag == noticeTag(newest) }.notification.contentIntent.send()
+        postsOnlyTheNewestBeforeADrag()
     }
 
     @Test fun theOtherNewRepliesPostASecondAfterADrag() {
@@ -105,6 +118,14 @@ class ReadingTest {
         rig.start("conversation/notice-opens-newest", link = "/m/$newest")
     }
 
+    private fun postsOnlyTheNewestBeforeADrag() {
+        waitFor("a reply is posted as shown") { reports().isNotEmpty() }
+        assertEquals("the first report", listOf(newest), reports().first().ids())
+        // the others share the screen with it: without the follow they would post as well.
+        waitFor("the other new replies are on screen") { otherWords.all(::onScreen) }
+        throughout("no other reply is posted before a drag", 3_000) { reports().none { report -> report.ids().any(others::contains) } }
+    }
+
     // 5: sampling-waits-for-the-page. one new reply. each test ends with its report after a
     // sampled second, which keeps the negative honest: the reply was there to post.
     private val photo = "5698d8cf-f850-509b-b0e3-48303cfa7d74"
@@ -112,13 +133,16 @@ class ReadingTest {
 
     @Test fun nothingPostsWhileHoursIsSettled() {
         rig.after("POST /api/shown", "conversation/sampling-waits-for-the-page-shown")
-        rig.start("conversation/sampling-waits-for-the-page", link = "/todos")
+        // the pager's settle at five times its length. at one it ends within the slack of the
+        // one-second batch, and a reply sampled from the tap would pass for one sampled from
+        // the settle.
+        rig.start("conversation/sampling-waits-for-the-page", link = "/todos", display = Display(animatorScale = 5f))
         waitFor("hours is the page") { isShown("hours") }
         waitFor("the head page is read") { headPageRead() }
         throughout("nothing is posted while hours is settled", 3_000) { reports().isEmpty() }
-        val leafed = SystemClock.elapsedRealtime()
         rig.compose.onNode(sort("conversation") and placed).performClick()
-        postsTheReplyASecondAfter(leafed)
+        waitFor("the pager settled on the conversation") { isShown("conversation") && atRest(photoWords) }
+        postsTheReplyASecondAfter(SystemClock.elapsedRealtime())
     }
 
     @Test fun nothingPostsUnderAPlate() {
@@ -227,7 +251,7 @@ class ReadingTest {
         waitFor("a presence read answers 304") { rig.journal.any { it.toString() == "GET /api/presence" && it.served?.status == 304 } }
         rig.serve(superseded)
         waitFor("the block's new words are on screen") { onScreenExactly(replaced) }
-        assertTrue("the block's old words remain", visible(hasText(expired)).isEmpty())
+        assertTrue("the block's old words remain", visible(says(expired)).isEmpty())
     }
 
     private fun changedPresence() =
@@ -243,7 +267,9 @@ class ReadingTest {
         waitFor("the caption counts the cleared replies and undo is offered") { onScreenExactly("3 cleared") && visible(undoSort).isNotEmpty() }
         val seen = SemanticsMatcher("says seen") { node ->
             val text = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-            (text + node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()).any { Regex("\\bseen\\b").containsMatchIn(it) }
+            val spoken = node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+                listOfNotNull(node.config.getOrNull(SemanticsProperties.StateDescription))
+            (text + spoken).any { Regex("\\bseen\\b").containsMatchIn(it) }
         }
         assertTrue("a node says seen", visible(seen).isEmpty())
     }
@@ -255,7 +281,7 @@ class ReadingTest {
         waitFor("undo is offered") { visible(undoSort).isNotEmpty() }
         rig.compose.onNode(undoSort and placed).performClick()
         waitFor("the three replies are new again") {
-            visible(clearSort).isNotEmpty() && visible(hasText("3 cleared")).isEmpty() && visible(hasContentDescription("conversation, 3 new")).isNotEmpty()
+            visible(clearSort).isNotEmpty() && visible(says("3 cleared")).isEmpty() && visible(hasContentDescription("conversation, 3 new")).isNotEmpty()
         }
         throughout("no clear is posted after undo", cleared + 6_500 - SystemClock.elapsedRealtime()) { clears().isEmpty() }
     }
@@ -293,6 +319,7 @@ class ReadingTest {
     private val tallStart = "the seminar on thursday 3 december is now"
     private val tallEnd = "change the invite again before anyone plans around it"
     private val arrivalStart = "14 papers; 3 of them test the effect directly"
+    private val arrivalEnd = "is on the shelf as the december reading list"
     private val caption = "new since 13:58"
 
     @Test fun firstPlacementIsAtTheBoundaryInset() {
@@ -300,7 +327,7 @@ class ReadingTest {
         rig.start("conversation/placement-arrival-send")
         waitFor("the boundary is at the inset") { linesBelowTheTop(caption) in inset }
         assertTrue("the row before the boundary is off screen", onScreen("can you move thursday"))
-        assertTrue("the tall reply's start is off screen", onScreen(tallStart))
+        assertTrue("the tall reply's start is off screen", startOnScreen(tallStart))
         assertTrue("the tall reply's end is on screen: the view did not stop at the boundary", endOffScreen(tallEnd))
     }
 
@@ -319,10 +346,10 @@ class ReadingTest {
         field.performTextInput(typed)
         // the keyboard's rise must not move the view (§11), or the send below proves nothing.
         val lines = linesBelowTheTop(arrivalStart)
-        assertTrue("with the keyboard up the arrival's top is $lines lines down, or the stream is at its bottom", lines in inset && !atBottom())
+        assertTrue("with the keyboard up the arrival's top is $lines lines down, or the stream is at its bottom", lines in inset && !atBottom(arrivalEnd))
         rig.after("POST /api/shown", "conversation/placement-arrival-send-settled")
         rig.compose.onNode(hasContentDescription("send") and placed).performClick()
-        waitFor("the sent row is on the page and the stream at its bottom") { onScreen(typed) && atBottom() }
+        waitFor("the sent row is on the page and the stream at its bottom") { onScreen(typed) && atBottom(typed) }
     }
 
     // opens at the boundary, reads the tall reply to its end (pinning the view), lets its
@@ -330,51 +357,75 @@ class ReadingTest {
     private fun arriveWhilePinned(): ActivityScenario<MainActivity> {
         rig.after("POST /api/shown", "conversation/placement-arrival-send-shown")
         val scenario = rig.start("conversation/placement-arrival-send")
-        waitFor("the tall reply's start is on screen") { onScreen(tallStart) }
-        // a tall row is shown once each end has had a second on screen (0125, both ends).
-        elapse(1_000 + 500)
-        val stream = rig.compose.onNode(scrolling and placed)
+        waitFor("the tall reply's start is on screen") { startOnScreen(tallStart) }
+        // a tall row is shown once each end has had a second on screen (0125, both ends). the
+        // dwell drops long frames, so the start gets three.
+        elapse(3_000)
+        val stream = checkNotNull(entry(tallStart)).second.id
         repeat(8) {
-            if (!atBottom()) stream.performTouchInput { swipe(Offset(centerX, height * .8f), Offset(centerX, height * .2f), 150) }
+            if (!atBottom(tallEnd)) {
+                rig.compose.onNode(SemanticsMatcher("the stream") { it.id == stream })
+                    .performTouchInput { swipe(Offset(centerX, height * .8f), Offset(centerX, height * .2f), 150) }
+            }
         }
-        waitFor("the stream is at its bottom", 3_000) { atBottom() }
+        waitFor("the stream is at its bottom", 3_000) { atBottom(tallEnd) }
         waitFor("the tall reply is posted as shown", 6_000) { reports().any { tall in it.ids() } }
         rig.serve("conversation/placement-arrival-send-arrived")
         waitFor("the arrival is on screen") { onScreen(arrivalStart) }
         waitFor("the view follows to the arrival's top less the inset", 3_000) { linesBelowTheTop(arrivalStart) in inset }
         // a poll later it has neither moved on to the bottom nor back.
         throughout("the view stays at the arrival's top, short of the bottom", 3_500) {
-            linesBelowTheTop(arrivalStart) in inset && !atBottom()
+            linesBelowTheTop(arrivalStart) in inset && !atBottom(arrivalEnd)
         }
         return scenario
     }
 
-    // 0125: "about 4.5 line-heights". three to six lines allows for a row's own padding.
-    private val inset = 3f..6f
+    // 0125: "about 4.5 line-heights" above the row's top. the row's words sit below its top by
+    // its own padding and half-leading, more than a line in some builds.
+    private val inset = 3f..7f
 
-    // the stream is the one vertically scrolling node (content/conversation/copy.md, added by the tests).
-    private val scrolling = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+    private fun keyboardUp(scenario: ActivityScenario<MainActivity>): Boolean {
+        var up = false
+        scenario.onActivity { up = ViewCompat.getRootWindowInsets(it.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
+        return up
+    }
 
-    private fun atBottom(): Boolean {
-        val range = visible(scrolling).singleOrNull()?.config?.get(SemanticsProperties.VerticalScrollAxisRange) ?: return false
+    // the stream: the entries' nearest vertically scrolling ancestor (content/conversation/copy.md,
+    // added by the tests).
+
+    // the visible node showing [words] in the stream, and the stream.
+    private fun entry(words: String): Pair<SemanticsNode, SemanticsNode>? = visible(pageWords(words)).firstNotNullOfOrNull { node ->
+        generateSequence(node.parent) { it.parent }.firstOrNull { SemanticsProperties.VerticalScrollAxisRange in it.config }?.let { node to it }
+    }
+
+    // [last] is the stream's last row: at the bottom it is on screen and the range is at its end.
+    private fun atBottom(last: String): Boolean {
+        val range = entry(last)?.second?.config?.get(SemanticsProperties.VerticalScrollAxisRange) ?: return false
         return if (range.reverseScrolling) range.value() <= 0f else range.value() >= range.maxValue()
     }
 
     // lines of body text between the stream's top and the top of the row showing [words].
     private fun linesBelowTheTop(words: String): Float {
-        val stream = visible(scrolling).singleOrNull() ?: return Float.NaN
-        val node = visible(pageWords(words)).firstOrNull() ?: return Float.NaN
+        val (node, stream) = entry(words) ?: return Float.NaN
         return (node.positionInRoot.y - stream.boundsInRoot.top) / line
+    }
+
+    // the first line of the row showing [words] lies inside the stream's viewport, however the
+    // row splits into nodes: a node's top is its first line.
+    private fun startOnScreen(words: String): Boolean {
+        val (node, stream) = entry(words) ?: return false
+        val top = node.positionInRoot.y
+        return top >= stream.boundsInRoot.top - 1 && top + line <= stream.boundsInRoot.bottom + 1
     }
 
     private fun endOffScreen(words: String) = nodes(pageWords(words)).all {
         it.boundsInRoot.isEmpty || it.boundsInRoot.bottom < it.positionInRoot.y + it.size.height - 1
     }
 
-    private fun keyboardUp(scenario: ActivityScenario<MainActivity>): Boolean {
-        var up = false
-        scenario.onActivity { up = ViewCompat.getRootWindowInsets(it.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
-        return up
+    // a page the pager is moving is cut by the window's edge; at rest the stream lies wholly in it.
+    private fun atRest(words: String): Boolean {
+        val stream = entry(words)?.second ?: return false
+        return stream.boundsInRoot.width >= stream.size.width - 1
     }
 
     // the shared vocabulary: copy.md's labels and the journal.
@@ -387,18 +438,23 @@ class ReadingTest {
     // placed and not clipped away.
     private fun visible(matcher: SemanticsMatcher) = nodes(matcher).filter { !it.boundsInRoot.isEmpty }
 
-    // content is found by its words; a field holding words is not content.
-    private fun pageWords(words: String) =
-        (hasText(words, substring = true) or hasContentDescription(words, substring = true)) and
-            !SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
+    // a field holding words is not content.
+    private val notEditable = !SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
+
+    // content is found by its words, in its text or its spoken label.
+    private fun pageWords(words: String) = (hasText(words, substring = true) or hasContentDescription(words, substring = true)) and notEditable
+
+    // exactly [words]: a line of text that is them, or a spoken label that is them or ends with
+    // them (copy.md: a spoken prefix, then the text). a reply quoting them inside a sentence,
+    // as 7b790314 quotes the expired block, does not match.
+    private fun says(words: String) = SemanticsMatcher("says \"$words\"") { node ->
+        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { words in it.text.lines() } ||
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == words || it.endsWith(", $words") }
+    } and notEditable
 
     private fun onScreen(words: String) = visible(pageWords(words)).isNotEmpty()
 
-    private fun onScreenExactly(words: String) = visible(hasText(words)).isNotEmpty()
-
-    private fun whollyOnScreen(words: String) = visible(pageWords(words)).any {
-        it.boundsInRoot.height >= it.size.height - 1 && it.boundsInRoot.width >= it.size.width - 1
-    }
+    private fun onScreenExactly(words: String) = visible(says(words)).isNotEmpty()
 
     // an index sort: `hours`, `shelf`, `conversation` or `conversation, {N} new` (shell copy, index).
     private fun sort(leaf: String) = SemanticsMatcher("the $leaf sort") { node ->

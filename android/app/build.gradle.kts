@@ -123,6 +123,9 @@ dependencies {
 val rigPort = providers.gradleProperty("jarvis.rigPort").orNull?.toInt()?.also {
     require(it in 1024..65535) { "jarvis.rigPort must be an unprivileged port" }
 }
+// the rig's builds have a directory of their own, and android/rig gives them a task history
+// of their own: no other build of this checkout replaces or deletes what it installs.
+if (rigPort != null) layout.buildDirectory.set(layout.projectDirectory.dir("build/rig/gradle"))
 
 android {
     defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -150,5 +153,5 @@ dependencies {
 // android/rig installs these two apks beside the app and its tests.
 tasks.register<Sync>("rigUtilities") {
     from(configurations.getByName("androidTestUtil"))
-    into(layout.buildDirectory.dir("rig/utilities"))
+    into(layout.buildDirectory.dir("utilities"))
 }

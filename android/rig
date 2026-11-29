@@ -21,8 +21,7 @@ android="$(cd "$(dirname "$0")" && pwd)"
 state="$android/app/build/rig"
 avd=jarvis-rig
 image='system-images;android-36;google_apis;arm64-v8a'
-now=2026-11-28T14:30:00Z  # every scenario's "now"; the harness fails beyond 30 minutes of it
-port=47100                # the fixture server, on the device's loopback
+port=47100  # the fixture server, on the device's loopback
 
 instance() {
   [[ "${1:-}" =~ ^[0-5]$ ]] || usage
@@ -77,18 +76,9 @@ boot() {
   done
 }
 
-# the clock, zone, display and navigation every test assumes. idempotent.
+# the zone, display and navigation every test assumes; each test sets the clock. idempotent.
 prepare() {
-  # adbd restarts to become root and can refuse while it does, most often just after boot.
-  local deadline=$((SECONDS + 60))
-  until [[ "$(on id -u 2>/dev/null | tr -d '\r')" == 0 ]]; do
-    ((SECONDS < deadline)) || { echo "instance $n would not give adb root" >&2; exit 1; }
-    "$adb" -s "$serial" root >/dev/null 2>&1 || true
-    sleep 1
-  done
-  on settings put global auto_time 0
   on settings put global auto_time_zone 0
-  on date -u "$(date -j -u -f %Y-%m-%dT%H:%M:%SZ "$now" +%m%d%H%M%Y.%S)" >/dev/null
   on cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
   on settings put global window_animation_scale 1
   on settings put global transition_animation_scale 1
@@ -102,13 +92,11 @@ prepare() {
 }
 
 up() {
-  if listed; then
-    ours || { echo "$serial is not a $avd instance; leaving it alone" >&2; exit 1; }
-  else
-    boot
-  fi
+  listed || boot
+  # after a boot too: another emulator can take the port while this one starts.
+  ours || { echo "$serial is not a $avd instance; leaving it alone" >&2; exit 1; }
   prepare
-  echo "instance $n is up as $serial, clock $(on date -u +%Y-%m-%dT%H:%M:%SZ | tr -d '\r')"
+  echo "instance $n is up as $serial"
 }
 
 down() {
@@ -131,15 +119,17 @@ run() {
   listed && ours || { echo "instance $n is not up: android/rig up $n" >&2; exit 1; }
   prepare
   mkdir -p "$apks"
-  # one build at a time in this checkout; each instance installs its own copy.
+  # one build at a time. the rig's builds have their own outputs (app/build.gradle.kts) and
+  # their own task history: a build without the property neither replaces nor deletes them.
   export ANDROID_SERIAL="$serial"
   lockf -k "$state/build.lock" bash -c '
     set -euo pipefail
     cd "$1"
-    ./gradlew --console=plain -q -Pjarvis.rigPort="$2" :app:assembleDebug :app:assembleDebugAndroidTest :app:rigUtilities
-    cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
-      app/build/rig/utilities/*.apk "$3"
-  ' rig "$android" "$port" "$apks"
+    ./gradlew --console=plain -q --project-cache-dir "$3/gradle-cache" -Pjarvis.rigPort="$2" \
+      :app:assembleDebug :app:assembleDebugAndroidTest :app:rigUtilities
+    cp "$3"/gradle/outputs/apk/debug/app-debug.apk "$3"/gradle/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+      "$3"/gradle/utilities/*.apk "$4"
+  ' rig "$android" "$port" "$state" "$apks"
   # the app's process binds the orchestrator and the test services; android 11 hides
   # packages from one another unless installed queryable.
   for apk in "$apks"/*.apk; do "$adb" -s "$serial" install -r -t --force-queryable "$apk" >/dev/null; done

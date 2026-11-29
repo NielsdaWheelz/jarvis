@@ -1,0 +1,19 @@
+[
+  {
+    "id": "1b51b2a9-2114-5bbf-a05d-f37dee305666",
+    "product": "calendar",
+    "operation": "update_event",
+    "prompt": "Jarvis is asking to change an event in your calendar:\n• Seminar, Thu 3 Dec: 10:00 → 14:30, room 112 → room 204\n\nAllow Jarvis to update this event?",
+    "choices": [
+      {
+        "value": "ALLOW_ONCE",
+        "label": "Allow once"
+      },
+      {
+        "value": "DENY_ONCE",
+        "label": "Don’t allow"
+      }
+    ],
+    "expires_at": "2026-11-28T14:31:56.902377+00:00"
+  }
+]

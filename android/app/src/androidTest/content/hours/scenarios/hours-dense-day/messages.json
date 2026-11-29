@@ -1,0 +1,1039 @@
+{
+  "items": [
+    {
+      "id": "b1218a36-a054-405b-a21e-f174fd230d9d",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-10-29T07:00:42.410642Z",
+      "text": "three meetings today, the first at 10:00\n\nfour emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "8563d0f4-c1e0-404f-9b72-0873726a6a7c",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-10-30T07:00:43.418561Z",
+      "text": "four meetings today, the first at 11:15\n\ntwo emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "71fdcf49-63a4-466d-adf7-9821e8c9f207",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-10-31T07:00:04.426480Z",
+      "text": "nothing in the calendar today\n\nno mail needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "8785ba64-7dcb-489d-bd67-0b2c19990f5d",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-01T07:00:05.434399Z",
+      "text": "nothing in the calendar today\n\nthree emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "23390980-aaad-4433-b8be-1c18f331b5aa",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-02T07:00:06.442318Z",
+      "text": "three meetings today, the first at 09:30\n\none email needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "5a31533f-4dbd-4cfa-b792-398d719924de",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-03T07:00:07.450237Z",
+      "text": "four meetings today, the first at 10:00\n\nfour emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "a8f67284-a6ac-4d3f-8eff-b4e553bb1eaf",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-04T07:00:08.458156Z",
+      "text": "one meeting today, at 11:15\n\ntwo emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "6313a177-830a-4392-87d3-a2ebf6261fde",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-05T07:00:09.466075Z",
+      "text": "two meetings today, the first at 08:30\n\nno mail needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "75b535f2-9dbc-47de-8923-001ed5c21fdb",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-06T07:00:10.473994Z",
+      "text": "three meetings today, the first at 09:00\n\nthree emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "f41e8f60-075f-4104-a405-b47d1cf7bf87",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-07T07:00:11.481913Z",
+      "text": "nothing in the calendar today\n\none email needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "34e570f2-0fc7-44d1-8559-69372dac45f9",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-08T07:00:12.489832Z",
+      "text": "nothing in the calendar today\n\nfour emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "d4927490-b12c-4fb4-a30b-10b38958f900",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-09T07:00:13.497751Z",
+      "text": "two meetings today, the first at 11:15\n\ntwo emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "53fa717a-1829-4f9d-a223-01a0f384e00a",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-10T07:00:14.505670Z",
+      "text": "three meetings today, the first at 08:30\n\nno mail needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "8b6335e6-c3e2-430e-af08-8ac587257f33",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-11T07:00:15.513589Z",
+      "text": "four meetings today, the first at 09:00\n\nthree emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "6e3fb3a0-e8a5-4efe-8aa0-0d1845b8636e",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-12T07:00:16.521508Z",
+      "text": "one meeting today, at 09:30\n\none email needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "26defa62-ddeb-4f0a-b536-4d2520cdafdd",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-13T07:00:17.529427Z",
+      "text": "two meetings today, the first at 10:00\n\nfour emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "b166b4d9-7119-40c9-8690-6e3bec3c7e18",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-14T07:00:18.537346Z",
+      "text": "nothing in the calendar today\n\ntwo emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "9065ae70-1a3e-4b12-9d31-76679ed97743",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-15T07:00:19.545265Z",
+      "text": "nothing in the calendar today\n\nno mail needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "66fc3958-0702-4b1d-9e21-e88fa324c707",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-16T07:00:20.553184Z",
+      "text": "one meeting today, at 09:00\n\nthree emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "b471fb2c-47da-494b-ae85-5a88b926aa6f",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-17T07:00:21.561103Z",
+      "text": "two meetings today, the first at 09:30\n\none email needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "ece62aab-f2e9-41bd-a223-12bda5a09d3f",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-18T07:00:22.569022Z",
+      "text": "three meetings today, the first at 10:00\n\nfour emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "5ce8c9d6-5a2d-41e7-9d75-aff226b64569",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-19T07:00:23.576941Z",
+      "text": "four meetings today, the first at 11:15\n\ntwo emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "baeb23ca-8d6c-4239-a529-5bfa7538b291",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-20T07:00:24.584860Z",
+      "text": "one meeting today, at 08:30\n\nno mail needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "545748f4-c1c0-4707-9c92-e9ff28aee7fd",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-20T15:31:10.205776Z",
+      "text": "when do the taxi firm's receipts usually arrive?",
+      "workspace_block": null,
+      "ref": {
+        "id": "e59e59eb-64cb-4f49-be41-cb4e269454bb",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "54efc3e7-5501-41f9-924e-b4b5a25f48be",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-20T15:40:51.660413Z",
+      "text": "the firm's taxi receipts come by email within five working days\n\nthe last three took two, four and five days ([the taxi firm’s email · 13 nov](#source-1)). i'll look again on monday.",
+      "workspace_block": null,
+      "ref": {
+        "id": "e59e59eb-64cb-4f49-be41-cb4e269454bb",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "11412c5f-1eab-4634-ac6e-1c917fd6c486",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-21T07:00:25.592779Z",
+      "text": "nothing in the calendar today\n\nthree emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "637cbb13-5f90-40fe-b674-f667f4a0fd78",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-22T07:00:26.600698Z",
+      "text": "nothing in the calendar today\n\none email needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "0be904c1-a686-40df-8cfa-4bd76d22367a",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-23T07:00:27.608617Z",
+      "text": "four meetings today, the first at 10:00\n\nfour emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "2d38ab76-a14f-4349-8df9-2b8581affdcc",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-24T07:00:28.616536Z",
+      "text": "one meeting today, at 11:15\n\ntwo emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "b3fb97ac-f5c5-4224-b97d-8fc636a46100",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-25T07:00:29.624455Z",
+      "text": "two meetings today, the first at 08:30\n\nno mail needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "3e7f21fc-a9e8-4d5b-a7f0-88db927efffa",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-26T07:00:30.632374Z",
+      "text": "three meetings today, the first at 09:00\n\nthree emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "ffc5ab46-3107-4147-a459-535724ffe8df",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-26T10:08:27.502913Z",
+      "text": "the hotel and train receipts came by mail. file them for the october claim.",
+      "workspace_block": null,
+      "ref": {
+        "id": "e59e59eb-64cb-4f49-be41-cb4e269454bb",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "331e0f33-eb93-4e6a-8078-3bf03fceff39",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-26T10:12:03.884120Z",
+      "text": "filed the hotel and train receipts; the taxi receipt is still missing\n\nboth are in the claims folder as one pdf. the claim form needs the taxi line and the cost code.",
+      "workspace_block": null,
+      "ref": {
+        "id": "e59e59eb-64cb-4f49-be41-cb4e269454bb",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "91950702-4533-4f41-a842-da3b5261b3d1",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-27T07:00:31.640293Z",
+      "text": "four meetings today, the first at 09:30\n\none email needs an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "67ca7b0a-21f1-4f99-b1c8-25b0662a514d",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-27T16:40:12.331907Z",
+      "text": "what does the passport photo need to look like?",
+      "workspace_block": null,
+      "ref": {
+        "id": "80648414-d738-4607-9db1-4359d758294e",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "c0c18101-d1af-47f5-9d36-3178c62271ed",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-27T16:44:51.902114Z",
+      "text": "found the photo rules\n\n- 50 by 70 mm, in colour, taken within six months\n- a plain white ground, no shadows\n- neutral expression, eyes open, nothing covering the face\n\nthey are in the passport office's confirmation ([the passport office’s email · 24 nov](#source-1)). the form is saved and needs only the photo code from the booth.",
+      "workspace_block": null,
+      "ref": {
+        "id": "80648414-d738-4607-9db1-4359d758294e",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "1ce432bb-2fe0-450c-b666-e5d79cfe9f18",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-27T18:52:30.114027Z",
+      "text": "what did we pay for gas in october? the bill should be in my mail.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "1bdf0b1b-bf11-4b24-9816-1d0798aa97a4",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-27T19:05:12.336709Z",
+      "text": "partial result — the october gas bill is not in your mail yet\n\nseptember's bill was £61.40 ([the supplier’s email · 5 oct](#source-1)) and august's £48.15 ([the supplier’s email · 4 sep](#source-2)). the supplier sends each bill around the 5th of the following month, so october's is three weeks late.\n\nis the october bill on paper, or shall i draft a request to the supplier?",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "mail",
+          "state": "available"
+        },
+        {
+          "slot": 2,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "ea110aee-bdab-4600-829a-e739530aa913",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T07:00:32.648212Z",
+      "text": "nothing in the calendar today\n\nfour emails need an answer.",
+      "workspace_block": null,
+      "ref": {
+        "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "afaf5f86-cdc1-4c55-b72e-21bc6bca6855",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T08:58:03.120554Z",
+      "text": "i need to be at friday's review by 13:00. find me a morning flight.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "0e2735d2-3e61-4263-984d-9162f8bd2340",
+      "role": "assistant",
+      "source": "native_progress",
+      "at": "2026-11-28T09:01:17.640021Z",
+      "text": "checking friday's morning fares",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "e8a1ec0b-1d94-490f-86f5-4f6b3bf0813c",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T09:12:40.517388Z",
+      "text": "two morning flights reach friday's review in time and cost the same.\n\n| flight | departs | lands | fare |\n| --- | --- | --- | --- |\n| early | 07:10 | 08:20 | £96 |\n| late | 09:40 | 10:50 | £96 |\n\nboth fares are in the airline's confirmation ([the airline’s email · 28 nov](#source-1)). the 09:40 leaves two hours for the train in. the 07:10 means leaving home at 05:30.\n\ni need one detail: which flight, 07:10 or 09:40?",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "3c509359-175a-4f51-ac2b-82193f896dca",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T10:31:44.008812Z",
+      "text": "the lab backup failed again last night. what does the log say?",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "91d16aa4-0ed7-4c3b-88ef-3a88a3d58548",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T10:36:09.774530Z",
+      "text": "the archive disk filled at 02:14 and the job stopped ([the backup report · 28 nov](#source-1)).\n\n```\n2026-11-28T02:14:07Z backup[4121]: rsync: write failed on \"/archive/lab/2026-11-28/raw/session-0412/imaging-stack-0412-channel-2-registered.tif\": No space left on device (28)\n2026-11-28T02:14:07Z backup[4121]: rsync error: error in file IO (code 11) at receiver.c(381) [receiver=3.2.7]\n```\n\nthe disk is 98% full. the 2024 raw sessions take 1.9 TB; moving them to cold storage frees enough for about a month.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "c7b1cd4d-6e1f-4fee-bcb0-4342699b13cb",
+      "role": "assistant",
+      "source": "workspace_block",
+      "at": "2026-11-28T11:42:07.318420Z",
+      "text": "gmail hit a problem checking for new mail.",
+      "workspace_block": {
+        "id": "c7b1cd4d-6e1f-4fee-bcb0-4342699b13cb",
+        "state": "needs_owner",
+        "reason": "label_still_present",
+        "remedy": "verify",
+        "product": "gmail",
+        "retry_at": null,
+        "revision": 1,
+        "operation": "unlabel_message"
+      },
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "c1b9ce9e-5bf3-4be5-a9d6-32854e400795",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T13:02:11.517032Z",
+      "text": "find a plumber who can look at the boiler before the 10th, and what it would cost.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "4995fa43-60e4-4526-b529-4432bd4287a5",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T13:20:47.093901Z",
+      "text": "two plumbers can come before the 10th: **orchard lane plumbing** on wednesday 2 december in the morning, £85 call-out, and **kilnworth heating** on monday 7 december in the afternoon, £70 call-out but £20 more per hour after the first.\n\nboth are on the gas safe register and both quotes include the first hour ([orchard lane’s email · 27 nov](#source-1); [kilnworth’s email · 28 nov](#source-2)).\n\ni need one detail: which one, orchard lane on wednesday or kilnworth on monday?",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "mail",
+          "state": "available"
+        },
+        {
+          "slot": 2,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "3193fb65-989c-4684-88aa-ee30f4f02373",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T13:58:21.450960Z",
+      "text": "can you move thursday's seminar and tell marta?",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "0a685639-b4ad-4fa7-842c-4d526571a4e3",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T14:05:33.208117Z",
+      "text": "i need one detail: which seminar, the reading group or the methods seminar?",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "b617dbef-0b8c-4e87-ad23-05ac502c4c55",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T14:11:02.093355Z",
+      "text": "the referee report is due monday. i pulled the three papers it cites and started the summary.\n\n1. *drift-diffusion under time pressure*, 2024\n2. *a hierarchical account of choice confidence*, 2025\n3. *the metabolic cost of a spike*, 2023\n\nthe summary will be in drive by this evening.",
+      "workspace_block": null,
+      "ref": {
+        "id": "371e7250-ebc8-4a2e-a127-5c48149f3b59",
+        "kind": "todo"
+      },
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    }
+  ],
+  "next_before": "2026-10-29T07:00:42.410642+00:00~message~b1218a36-a054-405b-a21e-f174fd230d9d",
+  "new": [
+    "4995fa43-60e4-4526-b529-4432bd4287a5",
+    "0a685639-b4ad-4fa7-842c-4d526571a4e3",
+    "b617dbef-0b8c-4e87-ad23-05ac502c4c55"
+  ],
+  "new_total": 3,
+  "owed": [
+    "0a685639-b4ad-4fa7-842c-4d526571a4e3",
+    "4995fa43-60e4-4526-b529-4432bd4287a5",
+    "c7b1cd4d-6e1f-4fee-bcb0-4342699b13cb",
+    "e8a1ec0b-1d94-490f-86f5-4f6b3bf0813c",
+    "1bdf0b1b-bf11-4b24-9816-1d0798aa97a4",
+    "ddf10941-7936-407d-8ed2-8cf399ce4e3e"
+  ],
+  "owed_total": 6
+}

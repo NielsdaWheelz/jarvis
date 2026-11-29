@@ -1,0 +1,60 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "idle-answered-day",
+          "body": "presence.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 426,
+          "body": "update.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/home",
+      "then": [
+        {
+          "status": 426,
+          "body": "update.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts",
+      "then": [
+        {
+          "status": 426,
+          "body": "update.json"
+        }
+      ]
+    },
+    {
+      "on": "POST /api/shown",
+      "then": [
+        {
+          "status": 426,
+          "body": "update.json"
+        }
+      ]
+    },
+    {
+      "on": "POST /api/shown/clear",
+      "then": [
+        {
+          "status": 426,
+          "body": "update.json"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,486 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "9671e22296ab8b0ec07ae79e42ddf66732e7b78e1dd29a82940659cbdfd6dfda",
+          "body": "presence.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages?before=2026-11-27T10%3A02%3A41.411870%2B00%3A00~message~6cb0a1cc-f8e9-51bc-9f94-8ec7ce5846c3",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages-older.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/c024c98a-428d-5492-9b68-737c3e6ba381",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-flight-reply.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/d4d7b7ef-e7be-59c1-b2d5-e3b5fdc3df59",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-handout-reply.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/2e2267b6-208a-52c9-a9df-3893196afa22/sources/1",
+      "then": [
+        {
+          "status": 200,
+          "body": "source-room-reply-1.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/f813974a-2736-5867-a1b5-f710fcad9948",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-essay-reply.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/e860e451-8a27-5211-91b4-5989f703d5e8",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-plan-reply.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts",
+      "then": [
+        {
+          "status": 200,
+          "body": "artifacts.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts/seminar-autumn-term",
+      "then": [
+        {
+          "status": 200,
+          "body": "work-seminar-autumn-term.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts/referee-notes",
+      "then": [
+        {
+          "status": 200,
+          "body": "work-referee-notes.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts/reading-list-december",
+      "then": [
+        {
+          "status": 200,
+          "body": "work-reading-list-december.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts/seminar-autumn-term/a41f09939304f0d8ea972b4c7f164313b5b67171/discussion",
+      "then": [
+        {
+          "status": 200,
+          "body": "discussion-seminar-autumn-term-a41f09939304.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts/seminar-autumn-term/c7a2e139fe46eb8dc9c17943643c3ad6fd1f639c/discussion",
+      "then": [
+        {
+          "status": 200,
+          "body": "discussion-seminar-autumn-term-c7a2e139fe46.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts/seminar-autumn-term/5d0e3b51af0622a14c145d592fd1e025e3da0ffc/discussion",
+      "then": [
+        {
+          "status": 200,
+          "body": "discussion-seminar-autumn-term-5d0e3b51af06.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts/*/*/discussion",
+      "then": [
+        {
+          "status": 200,
+          "body": "discussion-none.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/pending",
+      "then": [
+        {
+          "status": 200,
+          "body": "pending.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/origin/0a805641-e2d5-5d7f-8fea-30cde4bce017",
+      "then": [
+        {
+          "status": 200,
+          "body": "origin-scan-0412.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/origin/0a805641-e2d5-5d7f-8fea-30cde4bce017/content",
+      "then": [
+        {
+          "status": 200,
+          "body": "scan-0412.pdf",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?recent=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-recent.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=0AH3kQ7mZpR2xUk9PVA",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=root",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=10pDi37IIb00j6mL0nT9Osb-dywvFfnli",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-teaching.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-seminar.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=16Uv8d7JqID6g-0oSjKBdkQfYBUiONLPy",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-photocopies.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=12wcVDodo2yfgtuXHjmeatgVR2kr2Liqm",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-referee.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/0AH3kQ7mZpR2xUk9PVA",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/10pDi37IIb00j6mL0nT9Osb-dywvFfnli",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-teaching.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/12wcVDodo2yfgtuXHjmeatgVR2kr2Liqm",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-referee.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-seminar.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/16Uv8d7JqID6g-0oSjKBdkQfYBUiONLPy",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-photocopies.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1bTXUEuzUWbfLfrynUuRgftlVtrTbmRU8",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-syllabus.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1cEbZhcH9e3nsWMXNLqK3KJDf8K-MsTmL",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-plan.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1bNmtq7jeb59QHYbmdpDd2NDpqiCVFxri",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-reading.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1IYma0HCN_0ZIsCuFBdKAtoNV5UfoCASv",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-notes.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/11EQ7vrNmuvzcAt5Cr95HYGVzXOJ6k4Dr",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-attendance.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1Qv9XzItAHL9G0gDMWF5Rh8u_fypNEwFS",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-passport.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1Qt6vWwcQngePIo-sI4K7w1iXY9FMPUSr",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-report.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1gHALaGxpQyLpO058xliod6kDOWHeo0YS",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-scan-0398.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/18nq7FZ5trNFrQRdej8MMDl5t6tZXbpPZ",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-scan-0399.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1KkBZ66x3e8Z8PSOr6t9go8arqRuIqhy9",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-scan-0405.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/root",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1bTXUEuzUWbfLfrynUuRgftlVtrTbmRU8/content?version=37",
+      "then": [
+        {
+          "status": 200,
+          "body": "syllabus.pdf",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1cEbZhcH9e3nsWMXNLqK3KJDf8K-MsTmL/content?version=4",
+      "then": [
+        {
+          "status": 200,
+          "body": "seminar-room-plan.png",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1Qv9XzItAHL9G0gDMWF5Rh8u_fypNEwFS/content?version=9",
+      "then": [
+        {
+          "status": 200,
+          "body": "passport-form.pdf",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1gHALaGxpQyLpO058xliod6kDOWHeo0YS/content?version=2",
+      "then": [
+        {
+          "status": 200,
+          "body": "scan-0398.pdf",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/18nq7FZ5trNFrQRdej8MMDl5t6tZXbpPZ/content?version=2",
+      "then": [
+        {
+          "status": 200,
+          "body": "scan-0399.pdf",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1KkBZ66x3e8Z8PSOr6t9go8arqRuIqhy9/content?version=2",
+      "then": [
+        {
+          "status": 200,
+          "body": "scan-0405.pdf",
+          "holdMillis": 0
+        }
+      ]
+    }
+  ]
+}

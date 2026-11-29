@@ -1,0 +1,26 @@
+{
+  "id": "7054ebd9-a573-5a1a-98cf-dc9465cf9866",
+  "role": "assistant",
+  "source": "workspace_block",
+  "at": "2026-11-28T14:29:56.908254Z",
+  "text": "calendar operation blocked.",
+  "workspace_block": {
+    "id": "7054ebd9-a573-5a1a-98cf-dc9465cf9866",
+    "revision": 1,
+    "product": "calendar",
+    "operation": "update_event",
+    "reason": "consent_required",
+    "state": "needs_owner",
+    "remedy": "answer_google",
+    "retry_at": null
+  },
+  "ref": null,
+  "present": null,
+  "sources": null,
+  "artifact_links": [],
+  "drafts": [],
+  "draft_revision_id": null,
+  "draft_revision_error": null,
+  "files": [],
+  "proposals": []
+}

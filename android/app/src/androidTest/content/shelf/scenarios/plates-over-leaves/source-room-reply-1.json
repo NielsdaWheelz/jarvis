@@ -1,0 +1,47 @@
+{
+  "state": "available",
+  "kind": "mail",
+  "observed_at": "2026-11-28T14:04:12.218774Z",
+  "coverage": {
+    "kind": "excerpt",
+    "omissions": [
+      "observations at 2026-11-28T14:04:10.553012Z, 2026-11-28T14:04:12.218774Z"
+    ],
+    "passage": "matched"
+  },
+  "fields": [
+    {
+      "label": "from",
+      "value": "Marta Ruiz <marta.ruiz@example.org>"
+    },
+    {
+      "label": "to",
+      "value": "me@example.org"
+    },
+    {
+      "label": "date",
+      "value": "Thu, 26 Nov 2026 16:02:11 +0000"
+    },
+    {
+      "label": "subject",
+      "value": "re: seminar room"
+    }
+  ],
+  "segments": [
+    {
+      "part": "mime1.0.c12fbc40933ca1226235d17e1f423abf56213e2386b6cbc8e6d1e36a566879c1",
+      "digest": "a6026021f7525cb566fc221c91eb9edba02178bd64af0f056af6e58ddc587d70",
+      "observed_at": "2026-11-28T14:04:12.218774Z",
+      "start": 0,
+      "end": 628,
+      "text": "hi,\r\n\r\nthanks for sending the reading list.\r\ni have added the two chapters you suggested.\r\nthe essay on duration moves to week nine, after the lectures on memory.\r\nphotocopies for weeks one to four are in the pigeonholes.\r\nthe rest will be ready by monday.\r\n\r\ntwo small things first:\r\nthe department wants attendance sheets back each week.\r\nthe office closes at three on friday.\r\n\r\nthursday afternoon works for everyone i asked. room 204 is free from two until five, and i can hold it until friday if you confirm by then.\r\n\r\nthe projector in 204 is the old one; bring the adapter.\r\n\r\nbest,\r\nmarta\r\n--\r\nseminar office · hall c\r\n"
+    }
+  ],
+  "focus": {
+    "part": "mime1.0.c12fbc40933ca1226235d17e1f423abf56213e2386b6cbc8e6d1e36a566879c1",
+    "digest": "a6026021f7525cb566fc221c91eb9edba02178bd64af0f056af6e58ddc587d70",
+    "start": 429,
+    "end": 465
+  },
+  "original_url": "https://mail.google.com/mail/u/me%40example.org/#all/1a21897cbb8d2f04"
+}

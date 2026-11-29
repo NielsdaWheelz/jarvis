@@ -1,0 +1,40 @@
+{
+  "as_of": "2026-11-28T14:30:00.208113+00:00",
+  "state": "working",
+  "until": null,
+  "reason": null,
+  "draining": false,
+  "work": {
+    "since": "2026-11-28T14:29:40.118023+00:00",
+    "triggers": [
+      "mail"
+    ],
+    "activity": "calendar",
+    "mode": "write"
+  },
+  "you": null,
+  "queued": {
+    "you": 0,
+    "other": 0
+  },
+  "workers": 0,
+  "owed": [
+    {
+      "kind": "owner_input",
+      "href": "/m/d9c04b0f-5d57-5055-b08d-8edc0c1d74b7"
+    },
+    {
+      "kind": "owner_input",
+      "href": "/m/da9b5286-06f1-5874-9d60-5c12cedeafa7"
+    },
+    {
+      "kind": "owner_input",
+      "href": "/m/e49a6460-3165-5f39-aa43-44356dcec979"
+    },
+    {
+      "kind": "google",
+      "href": null
+    }
+  ],
+  "chat": "81c714d1c01037be408d70b2b93980b2b2eace6401c235a939ddeee758a3145d"
+}

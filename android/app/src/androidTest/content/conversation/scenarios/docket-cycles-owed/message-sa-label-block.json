@@ -1,0 +1,26 @@
+{
+  "id": "06399933-67bc-53d0-9b7e-2ff259936226",
+  "role": "assistant",
+  "source": "workspace_block",
+  "at": "2026-11-28T12:20:02.733190Z",
+  "text": "gmail hit a problem checking for new mail.",
+  "workspace_block": {
+    "id": "06399933-67bc-53d0-9b7e-2ff259936226",
+    "revision": 1,
+    "product": "gmail",
+    "operation": "unlabel_message",
+    "reason": "label_still_present",
+    "state": "needs_owner",
+    "remedy": "verify",
+    "retry_at": null
+  },
+  "ref": null,
+  "present": null,
+  "sources": null,
+  "artifact_links": [],
+  "drafts": [],
+  "draft_revision_id": null,
+  "draft_revision_error": null,
+  "files": [],
+  "proposals": []
+}

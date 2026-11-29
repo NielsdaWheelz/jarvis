@@ -1,0 +1,45 @@
+{
+  "state": "available",
+  "kind": "mail",
+  "observed_at": "2026-11-28T12:59:22.506118Z",
+  "coverage": {
+    "kind": "excerpt",
+    "omissions": [],
+    "passage": "matched"
+  },
+  "fields": [
+    {
+      "label": "from",
+      "value": "Tomas Lind <tomas.lind@example.org>"
+    },
+    {
+      "label": "to",
+      "value": "me@example.org"
+    },
+    {
+      "label": "date",
+      "value": "Fri, 27 Nov 2026 16:12:40 +0000"
+    },
+    {
+      "label": "subject",
+      "value": "chapter 3 draft"
+    }
+  ],
+  "segments": [
+    {
+      "part": "mime1.0.adca2cd5ed156f480600ead547a3b2e0c349b7b070fa28643cb7efee2f3f1a40",
+      "digest": "1140326a64d990ef4cc0116eeee7dc9bf7908b2395a62482f6067a0ea42457c6",
+      "observed_at": "2026-11-28T12:59:22.506118Z",
+      "start": 0,
+      "end": 138,
+      "text": "Here is the full draft of chapter 3, 31 pages. Section 4 is still rough; I would rather you skip it for now and look at the method.\n\nTomas"
+    }
+  ],
+  "focus": {
+    "part": "mime1.0.adca2cd5ed156f480600ead547a3b2e0c349b7b070fa28643cb7efee2f3f1a40",
+    "digest": "1140326a64d990ef4cc0116eeee7dc9bf7908b2395a62482f6067a0ea42457c6",
+    "start": 47,
+    "end": 71
+  },
+  "original_url": null
+}

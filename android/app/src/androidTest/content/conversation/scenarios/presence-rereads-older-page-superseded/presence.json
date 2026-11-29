@@ -1,0 +1,21 @@
+{
+  "as_of": "2026-11-28T14:30:09.640512+00:00",
+  "state": "idle",
+  "until": null,
+  "reason": null,
+  "draining": false,
+  "work": null,
+  "you": null,
+  "queued": {
+    "you": 0,
+    "other": 0
+  },
+  "workers": 0,
+  "owed": [
+    {
+      "kind": "owner_input",
+      "href": "/m/da9b5286-06f1-5874-9d60-5c12cedeafa7"
+    }
+  ],
+  "chat": "12f093b4d51fabe124c0c89a90115ebce3d0f91411731cdc26cf46eff27bb2d8"
+}

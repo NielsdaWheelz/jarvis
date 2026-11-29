@@ -1,0 +1,42 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "owed-one",
+          "body": "presence.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/9352532c-c673-5c7c-8849-2e82dda1a41c",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-o7.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/601f6ea4-c1fa-55e6-aa1b-e01af6bd6c23",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-s2.json"
+        }
+      ]
+    }
+  ]
+}

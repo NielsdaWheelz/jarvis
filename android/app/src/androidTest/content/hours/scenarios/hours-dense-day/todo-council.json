@@ -1,0 +1,17 @@
+{
+  "record": {
+    "id": "95477204-9cf1-4c18-93da-4332234083ca",
+    "title": "write to the council about the parking permit for the new flat before the old one lapses at the end of the month",
+    "state": "doing_now",
+    "due_date": "2026-11-27",
+    "wake_id": null,
+    "wake_at": null,
+    "repeat": null,
+    "wake_until": null,
+    "updated_at": "2026-11-27T12:31:09.552810Z",
+    "content": "",
+    "created_at": "2026-11-16T18:03:41.118072Z"
+  },
+  "as_of": "2026-11-28T14:30:00.523000Z",
+  "timezone": "Europe/London"
+}

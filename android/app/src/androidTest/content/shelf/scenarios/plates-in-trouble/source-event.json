@@ -1,0 +1,55 @@
+{
+  "state": "available",
+  "kind": "event",
+  "observed_at": "2026-11-28T10:21:08.330417Z",
+  "coverage": {
+    "kind": "event",
+    "omissions": [],
+    "passage": "unrequested"
+  },
+  "fields": [
+    {
+      "label": "title",
+      "value": "seminar, autumn term · week nine"
+    },
+    {
+      "label": "start",
+      "value": "2026-12-10T15:00:00Z Europe/London"
+    },
+    {
+      "label": "end",
+      "value": "2026-12-10T16:30:00Z Europe/London"
+    },
+    {
+      "label": "status",
+      "value": "confirmed"
+    },
+    {
+      "label": "location",
+      "value": "hall c, room 204"
+    },
+    {
+      "label": "description",
+      "value": "the essay on duration. bring the adapter for the old projector."
+    },
+    {
+      "label": "attendees",
+      "value": "me@example.org, accepted (self) (organizer)\nMarta Ruiz, marta.ruiz@example.org, tentative"
+    },
+    {
+      "label": "recurring event",
+      "value": "5q8n2k7r3t1v9h4m6b0d2f8h1j"
+    },
+    {
+      "label": "original start",
+      "value": "2026-12-10T14:30:00Z Europe/London"
+    },
+    {
+      "label": "updated in calendar",
+      "value": "2026-11-28T10:16:44.000Z"
+    }
+  ],
+  "segments": [],
+  "focus": null,
+  "original_url": "https://calendar.google.com/calendar/event?eid=NXE4bjJrN3IzdDF2OWg0bTZiMGQyZjhoMWpfMjAyNjEyMTBUMTQzMDAwWiBtZUBleGFtcGxlLm9yZw"
+}

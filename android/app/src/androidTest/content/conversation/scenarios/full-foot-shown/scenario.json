@@ -1,0 +1,131 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "7af61503802e935846705aadc75d3320cfdc85a4d1d8fd7082b306ac459d8344",
+          "body": "presence.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/workspace/approvals",
+      "then": [
+        {
+          "status": 200,
+          "body": "approvals.json"
+        }
+      ]
+    },
+    {
+      "on": "POST /api/workspace/approvals/428241f3-c36f-5594-a390-d55d437a12be",
+      "then": [
+        {
+          "status": 204
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/d9c04b0f-5d57-5055-b08d-8edc0c1d74b7",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-dentist-block.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/da9b5286-06f1-5874-9d60-5c12cedeafa7",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-sa-referee.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/e49a6460-3165-5f39-aa43-44356dcec979",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-fr-move-block.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos?all=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "todos.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-renew-passport.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-renew-passport-results.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-reply-referee.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-reply-referee-results.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/8d3be741-3e25-5be4-80a0-46f31a35f770",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-three-papers.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/8d3be741-3e25-5be4-80a0-46f31a35f770/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-three-papers-results.json"
+        }
+      ]
+    }
+  ]
+}

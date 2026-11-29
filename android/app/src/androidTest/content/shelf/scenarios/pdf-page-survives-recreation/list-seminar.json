@@ -1,0 +1,56 @@
+{
+  "subject": "109876543210987654321",
+  "items": [
+    {
+      "id": "16Uv8d7JqID6g-0oSjKBdkQfYBUiONLPy",
+      "name": "photocopies",
+      "mime": "application/vnd.google-apps.folder",
+      "parent": "1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "modified": "2026-11-23T16:10:38.511000Z",
+      "url": "https://drive.google.com/drive/folders/16Uv8d7JqID6g-0oSjKBdkQfYBUiONLPy"
+    },
+    {
+      "id": "11EQ7vrNmuvzcAt5Cr95HYGVzXOJ6k4Dr",
+      "name": "attendance, weeks 1–8",
+      "mime": "application/vnd.google-apps.spreadsheet",
+      "parent": "1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "modified": "2026-11-25T08:15:40.217000Z",
+      "url": "https://docs.google.com/spreadsheets/d/11EQ7vrNmuvzcAt5Cr95HYGVzXOJ6k4Dr/edit?usp=drivesdk"
+    },
+    {
+      "id": "1IYma0HCN_0ZIsCuFBdKAtoNV5UfoCASv",
+      "name": "notes from the 26th.txt",
+      "mime": "text/plain",
+      "parent": "1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "modified": "2026-11-26T17:20:05.330000Z",
+      "url": "https://drive.google.com/file/d/1IYma0HCN_0ZIsCuFBdKAtoNV5UfoCASv/view?usp=drivesdk"
+    },
+    {
+      "id": "1bNmtq7jeb59QHYbmdpDd2NDpqiCVFxri",
+      "name": "reading list, december",
+      "mime": "application/vnd.google-apps.document",
+      "parent": "1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "modified": "2026-11-21T19:01:30.512000Z",
+      "url": "https://docs.google.com/document/d/1bNmtq7jeb59QHYbmdpDd2NDpqiCVFxri/edit?usp=drivesdk"
+    },
+    {
+      "id": "1cEbZhcH9e3nsWMXNLqK3KJDf8K-MsTmL",
+      "name": "seminar room plan.png",
+      "mime": "image/png",
+      "parent": "1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "modified": "2026-11-28T10:02:44.090000Z",
+      "url": "https://drive.google.com/file/d/1cEbZhcH9e3nsWMXNLqK3KJDf8K-MsTmL/view?usp=drivesdk"
+    },
+    {
+      "id": "1bTXUEuzUWbfLfrynUuRgftlVtrTbmRU8",
+      "name": "syllabus, autumn term.pdf",
+      "mime": "application/pdf",
+      "parent": "1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "modified": "2026-11-27T09:40:12.871000Z",
+      "url": "https://drive.google.com/file/d/1bTXUEuzUWbfLfrynUuRgftlVtrTbmRU8/view?usp=drivesdk"
+    }
+  ],
+  "next": null,
+  "coverage": "complete",
+  "observed_at": "2026-11-28T14:30:01.118042Z"
+}

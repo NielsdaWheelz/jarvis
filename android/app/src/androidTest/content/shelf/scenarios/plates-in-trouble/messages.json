@@ -1,0 +1,110 @@
+{
+  "items": [
+    {
+      "id": "f8c02c0e-766d-5be7-9674-a23f48468de3",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T10:05:02.514639Z",
+      "text": "put these two in drive: the room plan i drew for 204, and this year's ledger. if drive is slow with the plan, let it go; i have the paper.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [
+        {
+          "id": "385710ce-c8a2-5879-a2fc-2f8131df9aa4",
+          "name": "room plan, hand drawn.jpg",
+          "state": "unavailable",
+          "media_type": "image/jpeg",
+          "disposition": "abandoned_uncertain",
+          "unavailable": true
+        },
+        {
+          "id": "b54e5f13-2649-567f-83c8-1791e153f169",
+          "name": "household ledger, 2026.xlsx",
+          "state": "filed",
+          "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "disposition": null,
+          "unavailable": false
+        }
+      ],
+      "proposals": []
+    },
+    {
+      "id": "33b7642d-ee0b-57e3-92e7-68f851bf7425",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T10:06:31.767677Z",
+      "text": "the ledger is in your drive. drive did not confirm the room plan, so i let it go; drive may still have a copy.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "fe328450-ed7e-59a9-b2b8-a028d13c2c51",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T10:20:11.435820Z",
+      "text": "when is week nine's seminar now, and did the office answer about room 204?",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "a3b0bf0e-85cd-50e8-9c4f-628adb9f2e33",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T10:21:40.019793Z",
+      "text": "week nine now starts at 15:00 on thursday 10 december ([calendar · 10 dec](#source-1)). marta's note about the projector is in your mail ([marta’s email · 27 nov](#source-2)), and the office confirmed room 204 on friday ([the seminar office’s email · 27 nov](#source-3)).",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "event",
+          "state": "available"
+        },
+        {
+          "slot": 2,
+          "kind": "mail",
+          "state": "available"
+        },
+        {
+          "slot": 3,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    }
+  ],
+  "next_before": null,
+  "new": [],
+  "new_total": 0,
+  "owed": [],
+  "owed_total": 0
+}

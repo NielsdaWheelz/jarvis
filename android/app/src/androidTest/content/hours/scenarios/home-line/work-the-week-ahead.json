@@ -1,0 +1,28 @@
+{
+  "slug": "the-week-ahead",
+  "current": "87206f8804bf390d6b4bd562745fabe3f2199502",
+  "editions": [
+    {
+      "rev": "87206f8804bf390d6b4bd562745fabe3f2199502",
+      "title": "the week ahead",
+      "description": "what is on for the lab and the house, monday to sunday.",
+      "change": "adds the boiler visit and the referee deadline.",
+      "published_at": "2026-11-28T07:00:12.318047Z"
+    },
+    {
+      "rev": "dd6ac056535980c551cd31886fac1e7158161aa0",
+      "title": "the week ahead",
+      "description": "what is on for the lab and the house, monday to sunday.",
+      "change": "adds the seminar room change.",
+      "published_at": "2026-11-21T07:00:11.661902Z"
+    },
+    {
+      "rev": "40f65f71d9559edff1cff96520d99f4a03a09e1c",
+      "title": "the week ahead",
+      "description": "what is on for the lab and the house, monday to sunday.",
+      "change": null,
+      "published_at": "2026-11-14T07:00:09.204118Z"
+    }
+  ],
+  "timezone": "Europe/London"
+}

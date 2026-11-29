@@ -1,0 +1,169 @@
+{
+  "items": [
+    {
+      "id": "d195d2f1-8bd7-57bc-9332-2243e3875e31",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T07:41:12.044508Z",
+      "text": "good morning. three things are open today:\n\n- the referee report is due monday\n- the passport form still needs a photo\n- marta asked whether thursday’s seminar can move",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "1c393c9d-f5cc-5750-9444-51577aa87363",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T11:19:03.551730Z",
+      "text": "what does the passport photo need?",
+      "workspace_block": null,
+      "ref": {
+        "kind": "todo",
+        "id": "ecb53fad-4170-5164-bdac-b2cf8d3cf5fe"
+      },
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "5698d8cf-f850-509b-b0e3-48303cfa7d74",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T11:20:27.876119Z",
+      "text": "the photo must be 50 by 70 mm, taken within six months, on a plain white ground ([the passport office’s email · 24 nov](#source-1)).",
+      "workspace_block": null,
+      "ref": {
+        "kind": "todo",
+        "id": "ecb53fad-4170-5164-bdac-b2cf8d3cf5fe"
+      },
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "872566b2-1352-5a00-bd62-aa1e360f4709",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T14:28:40.551093Z",
+      "text": "can you move thursday’s seminar and tell marta?",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "01aee8fa-487a-53aa-bb28-4a445844d0c8",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T14:29:22.093870Z",
+      "text": "thursday is free after two. room 204 is held until friday, and i drafted a note to marta.",
+      "workspace_block": null,
+      "ref": null,
+      "present": {
+        "request_id": "872566b2-1352-5a00-bd62-aa1e360f4709",
+        "ref": {
+          "kind": "draft",
+          "request_id": "872566b2-1352-5a00-bd62-aa1e360f4709",
+          "create_action_id": "23cbc235-5d2f-54c4-b06e-5bbdb8ad923c"
+        }
+      },
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [
+        {
+          "request_id": "872566b2-1352-5a00-bd62-aa1e360f4709",
+          "create_action_id": "23cbc235-5d2f-54c4-b06e-5bbdb8ad923c",
+          "subject": "seminar moved to 14:30",
+          "editable": true,
+          "send_requested": false
+        }
+      ],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "4b2b2b72-47d6-56cd-b782-15cf9ea02245",
+      "role": "assistant",
+      "source": "native_progress",
+      "at": "2026-11-28T14:29:56.215873Z",
+      "text": "now moving the event itself.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "7054ebd9-a573-5a1a-98cf-dc9465cf9866",
+      "role": "assistant",
+      "source": "workspace_block",
+      "at": "2026-11-28T14:29:56.908254Z",
+      "text": "calendar operation blocked.",
+      "workspace_block": {
+        "id": "7054ebd9-a573-5a1a-98cf-dc9465cf9866",
+        "revision": 1,
+        "product": "calendar",
+        "operation": "update_event",
+        "reason": "consent_required",
+        "state": "needs_owner",
+        "remedy": "answer_google",
+        "retry_at": null
+      },
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    }
+  ],
+  "next_before": null,
+  "new": [
+    "01aee8fa-487a-53aa-bb28-4a445844d0c8",
+    "7054ebd9-a573-5a1a-98cf-dc9465cf9866"
+  ],
+  "new_total": 2,
+  "owed": [
+    "7054ebd9-a573-5a1a-98cf-dc9465cf9866"
+  ],
+  "owed_total": 1
+}

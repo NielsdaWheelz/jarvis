@@ -1,0 +1,17 @@
+{
+  "id": "601f6ea4-c1fa-55e6-aa1b-e01af6bd6c23",
+  "role": "assistant",
+  "source": "native_final",
+  "at": "2026-11-28T09:12:30.874419Z",
+  "text": "two direct morning flights on wednesday 9 december:\n\n| flight | departs | arrives | fare |\n|---|---|---|---|\n| tp 1351 | 07:10 | 09:55 | £148 |\n| ba 500 | 09:40 | 12:25 | £172 |\n\nthe 07:10 lands before the opening session; the 09:40 lands during lunch.\n\ni need one detail: which flight, the 07:10 or the 09:40?",
+  "workspace_block": null,
+  "ref": null,
+  "present": null,
+  "sources": [],
+  "artifact_links": [],
+  "drafts": [],
+  "draft_revision_id": null,
+  "draft_revision_error": null,
+  "files": [],
+  "proposals": []
+}

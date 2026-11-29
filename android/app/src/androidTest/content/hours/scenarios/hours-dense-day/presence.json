@@ -1,0 +1,48 @@
+{
+  "as_of": "2026-11-28T14:30:00.081342+00:00",
+  "state": "working",
+  "until": null,
+  "reason": null,
+  "draining": false,
+  "work": {
+    "since": "2026-11-28T14:29:18.402113+00:00",
+    "triggers": [
+      "todo"
+    ],
+    "activity": "drive",
+    "mode": "write"
+  },
+  "you": null,
+  "queued": {
+    "you": 0,
+    "other": 0
+  },
+  "workers": 0,
+  "owed": [
+    {
+      "kind": "owner_input",
+      "href": "/m/0a685639-b4ad-4fa7-842c-4d526571a4e3"
+    },
+    {
+      "kind": "owner_input",
+      "href": "/m/4995fa43-60e4-4526-b529-4432bd4287a5"
+    },
+    {
+      "kind": "owner_input",
+      "href": "/m/c7b1cd4d-6e1f-4fee-bcb0-4342699b13cb"
+    },
+    {
+      "kind": "owner_input",
+      "href": "/m/e8a1ec0b-1d94-490f-86f5-4f6b3bf0813c"
+    },
+    {
+      "kind": "owner_input",
+      "href": "/m/1bdf0b1b-bf11-4b24-9816-1d0798aa97a4"
+    },
+    {
+      "kind": "owner_input",
+      "href": "/m/ddf10941-7936-407d-8ed2-8cf399ce4e3e"
+    }
+  ],
+  "chat": "ab0e7cef8a678752832f409694f1fd30cfca95d4656fa7764c6743060d86084b"
+}

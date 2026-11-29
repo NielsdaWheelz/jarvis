@@ -1,0 +1,19 @@
+[
+  {
+    "id": "428241f3-c36f-5594-a390-d55d437a12be",
+    "product": "calendar",
+    "operation": "update_event",
+    "prompt": "Jarvis is asking to change an event in your calendar:\n• Dentist, Wed 2 Dec: 15:00 → 15:30\n\nAllow Jarvis to update this event?",
+    "choices": [
+      {
+        "value": "ALLOW_ONCE",
+        "label": "Allow once"
+      },
+      {
+        "value": "DENY_ONCE",
+        "label": "Don’t allow"
+      }
+    ],
+    "expires_at": "2026-11-28T14:31:47.581706+00:00"
+  }
+]

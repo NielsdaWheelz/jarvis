@@ -112,6 +112,8 @@ system leaves the app. predictive back scrubs only a plate.
    the keyboard is down: "¶ title". tap goes to it; taps cycle. title: a
    reply's first line; a workspace block's "product · operation: words";
    "a reply" until it is read. spoken "needs a reply, {stamp}: {title}".
+   while the consent line shows, the round's own block is not an owed row,
+   here or on hours: the line is the round.
 5. consent, on every leaf: "¶ google is waiting". open shows product ·
    operation, "expires HH:mm", the prompt and the server's choices as rows.
    keyboard-up or back collapses it. nothing but a choice posts.
@@ -327,7 +329,7 @@ class Nav(val follow: (Route) -> Unit, val resolve: (Route) -> Unit, val about: 
 | remove | take a local thing away: a slip, the reference, a held draft; stop waiting |
 | clear, undo | clear the new replies; take the clear back |
 | exit | open outside the app |
-| again | re-read after a failed read |
+| again | try again: re-read after a failed read; retry a blocked google step |
 | find | search the listing |
 | save | keep a copy on the phone |
 | before, after | pdf page |
@@ -495,7 +497,11 @@ install.
   had no rest state to snap from; the proposal clause of the owed title is
   gone (the server's presence sends no approval kind); the bound todo's `§`
   shows no pressed state, against the hours board; `checked` is the phone's
-  clock, not the server's `as_of`.
+  clock, not the server's `as_of`; `again` also retries a blocked google
+  step, since a block's remedy needs a control and ruling 3 allows no word;
+  a live round's block is not listed as owed beside the consent line; todo
+  results past the first fifty load as the last comes into view (0117 had a
+  word for it).
 - the login activity shows Access.kt's own failure words and one general
   line for everything else; Access.kt and Drafts.kt keep their words (§6).
 

@@ -1,0 +1,28 @@
+{
+  "id": "1bdf0b1b-bf11-4b24-9816-1d0798aa97a4",
+  "role": "assistant",
+  "source": "native_final",
+  "at": "2026-11-27T19:05:12.336709Z",
+  "text": "partial result — the october gas bill is not in your mail yet\n\nseptember's bill was £61.40 ([the supplier’s email · 5 oct](#source-1)) and august's £48.15 ([the supplier’s email · 4 sep](#source-2)). the supplier sends each bill around the 5th of the following month, so october's is three weeks late.\n\nis the october bill on paper, or shall i draft a request to the supplier?",
+  "workspace_block": null,
+  "ref": null,
+  "present": null,
+  "sources": [
+    {
+      "slot": 1,
+      "kind": "mail",
+      "state": "available"
+    },
+    {
+      "slot": 2,
+      "kind": "mail",
+      "state": "available"
+    }
+  ],
+  "artifact_links": [],
+  "drafts": [],
+  "draft_revision_id": null,
+  "draft_revision_error": null,
+  "files": [],
+  "proposals": []
+}

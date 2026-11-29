@@ -1,0 +1,14 @@
+{
+  "slug": "backup-stopped-28-november",
+  "current": "2c4d8e78c8e598888cfc0372a247b8833b67f218",
+  "editions": [
+    {
+      "rev": "2c4d8e78c8e598888cfc0372a247b8833b67f218",
+      "title": "why the nightly backup stopped, 28 november",
+      "description": "the failed chunk, the bucket's limit and the fix",
+      "change": null,
+      "published_at": "2026-11-28T12:40:55.300112Z"
+    }
+  ],
+  "timezone": "America/New_York"
+}

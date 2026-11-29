@@ -1,0 +1,45 @@
+{
+  "state": "available",
+  "kind": "mail",
+  "observed_at": "2026-11-28T11:19:51.330412Z",
+  "coverage": {
+    "kind": "excerpt",
+    "omissions": [],
+    "passage": "matched"
+  },
+  "fields": [
+    {
+      "label": "from",
+      "value": "Passport Office <appointments@passport-office.example>"
+    },
+    {
+      "label": "to",
+      "value": "me@example.org"
+    },
+    {
+      "label": "date",
+      "value": "Tue, 24 Nov 2026 09:14:02 +0000"
+    },
+    {
+      "label": "subject",
+      "value": "Your renewal: what to bring"
+    }
+  ],
+  "segments": [
+    {
+      "part": "mime1.0.39cf03467a270baf89ad98c9ad48bcd8c53bf4e7d546f968464d7d274c79a3a6",
+      "digest": "51ba214132476148033cea26fbed29f4f94d38a8d85dca9d9de436c78f136aca",
+      "observed_at": "2026-11-28T11:19:51.330412Z",
+      "start": 0,
+      "end": 232,
+      "text": "Thank you for starting your renewal.\n\nPlease bring two identical photos. Each photo must be 50 by 70 mm, taken within the last six months, on a plain white background. Glasses are not accepted.\n\nAppointments open on Monday at 08:30."
+    }
+  ],
+  "focus": {
+    "part": "mime1.0.39cf03467a270baf89ad98c9ad48bcd8c53bf4e7d546f968464d7d274c79a3a6",
+    "digest": "51ba214132476148033cea26fbed29f4f94d38a8d85dca9d9de436c78f136aca",
+    "start": 73,
+    "end": 167
+  },
+  "original_url": null
+}

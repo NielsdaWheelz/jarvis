@@ -1,0 +1,26 @@
+{
+  "as_of": "2026-11-28T14:29:59.861204+00:00",
+  "state": "working",
+  "until": null,
+  "reason": null,
+  "draining": false,
+  "work": {
+    "since": "2026-11-28T14:29:21.338127+00:00",
+    "triggers": [
+      "you"
+    ],
+    "activity": "other",
+    "mode": "read"
+  },
+  "you": {
+    "state": "working",
+    "ahead": 0
+  },
+  "queued": {
+    "you": 0,
+    "other": 0
+  },
+  "workers": 0,
+  "owed": [],
+  "chat": "e93ae574057a001a340bf9c3e212a2e7f7a33f946714e6e7d4cc2a86f5816b70"
+}

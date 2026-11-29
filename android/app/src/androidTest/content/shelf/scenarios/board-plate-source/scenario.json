@@ -1,0 +1,46 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "9671e22296ab8b0ec07ae79e42ddf66732e7b78e1dd29a82940659cbdfd6dfda",
+          "body": "presence.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages?before=2026-11-27T10%3A02%3A41.411870%2B00%3A00~message~6cb0a1cc-f8e9-51bc-9f94-8ec7ce5846c3",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages-older.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/2e2267b6-208a-52c9-a9df-3893196afa22/sources/1",
+      "then": [
+        {
+          "status": 200,
+          "body": "source-room-reply-1.json",
+          "holdMillis": 0
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "fada36a00031731b550f9fd0c8d6b5777889c0c2ce765e47e49f0d8667bdfafc",
+          "body": "presence.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/c16d4021-5fb6-5536-ad05-784c6c442e46/sources/1",
+      "then": [
+        {
+          "status": 200,
+          "body": "source-1.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/da9b5286-06f1-5874-9d60-5c12cedeafa7",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-sa-referee.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/e49a6460-3165-5f39-aa43-44356dcec979",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-fr-move-block.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos?all=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "todos.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-renew-passport.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-renew-passport-results.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-reply-referee.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-reply-referee-results.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/8d3be741-3e25-5be4-80a0-46f31a35f770",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-three-papers.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/8d3be741-3e25-5be4-80a0-46f31a35f770/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-three-papers-results.json"
+        }
+      ]
+    }
+  ]
+}

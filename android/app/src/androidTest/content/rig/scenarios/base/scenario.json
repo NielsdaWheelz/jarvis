@@ -1,0 +1,17 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    { "on": "GET /api/presence", "then": [{ "status": 200, "etag": "idle", "body": "presence.json" }] },
+    { "on": "GET /api/messages", "then": [{ "status": 200, "body": "messages.json" }] },
+    { "on": "POST /api/shown", "then": [{ "status": 204 }] },
+    { "on": "POST /api/shown/clear", "then": [{ "status": 204 }] },
+    { "on": "GET /api/workspace/approvals", "then": [{ "status": 200, "body": "approvals.json" }] },
+    { "on": "GET /api/push/phone", "then": [{ "status": 200, "etag": "9bc7a7fd-7186-4113-80f2-103bfc5bbe8b", "body": "phone.json" }] },
+    { "on": "GET /api/todos?all=true", "then": [{ "status": 200, "body": "todos.json" }] },
+    { "on": "GET /api/home", "then": [{ "status": 200, "body": "home.json" }] },
+    { "on": "GET /api/artifacts", "then": [{ "status": 200, "body": "artifacts.json" }] },
+    { "on": "GET /api/drive/files?folder=root", "then": [{ "status": 200, "body": "drive.json" }] },
+    { "on": "GET /api/drive/files?recent=true", "then": [{ "status": 200, "body": "drive.json" }] },
+    { "on": "GET /api/drive/pending", "then": [{ "status": 200, "body": "pending.json" }] }
+  ]
+}

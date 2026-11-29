@@ -1,0 +1,4 @@
+<!-- the rig's fixture server is plain http on the device's loopback (android/rig). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/rig_loopback" />
+</manifest>

@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# the emulator rig of docs/issues/page-and-foot.md §9. deleted with src/androidTest,
+# src/debug and the rig block of app/build.gradle.kts after the cut.
+set -euo pipefail
+
+usage() {
+  echo 'usage: android/rig up N | down N | test N [TestClass[#method]] | shots N | gates    (N is 0..5)' >&2
+  exit 64
+}
+
+export JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+# avdmanager follows XDG_CONFIG_HOME and the emulator may not; both read this.
+export ANDROID_AVD_HOME="$HOME/.android/avd"
+# the debug build must not take the release's firebase project or sign-in client.
+unset JARVIS_FIREBASE_APPLICATION_ID JARVIS_FIREBASE_API_KEY JARVIS_FIREBASE_PROJECT_ID \
+  JARVIS_FIREBASE_SENDER_ID JARVIS_OAUTH_CLIENT_ID JARVIS_ANDROID_SIGNING_CONFIG
+
+adb="$ANDROID_HOME/platform-tools/adb"
+android="$(cd "$(dirname "$0")" && pwd)"
+state="$android/app/build/rig"
+avd=jarvis-rig
+image='system-images;android-36;google_apis;arm64-v8a'
+now=2026-11-28T14:30:00Z  # every scenario's "now"; the harness fails beyond 30 minutes of it
+port=47100                # the fixture server, on the device's loopback
+
+instance() {
+  [[ "${1:-}" =~ ^[0-5]$ ]] || usage
+  n=$1
+  serial="emulator-$((5570 + 2 * n))"
+}
+
+listed() { "$adb" devices | awk -v serial="$serial" '$1 == serial { found = 1 } END { exit !found }'; }
+
+# an emulator on this machine that is not a jarvis-rig instance belongs to other work.
+ours() { [[ "$("$adb" -s "$serial" emu avd name 2>/dev/null | head -1 | tr -d '\r')" == "$avd" ]]; }
+
+on() { "$adb" -s "$serial" shell "$@"; }
+
+create() {
+  echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n "$avd" -k "$image" -d pixel_6 \
+    >"$state/avdmanager.log" 2>&1 || { cat "$state/avdmanager.log" >&2; exit 1; }
+  local config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
+  # the owner's handset: 1080 x 2340 at 450 dpi is 384 dp wide. a soft keyboard, gesture navigation.
+  local settings='hw.lcd.width=1080
+hw.lcd.height=2340
+hw.lcd.density=450
+hw.keyboard=no
+hw.mainKeys=no
+hw.ramSize=2048
+vm.heapSize=256M
+hw.gpu.enabled=yes
+hw.gpu.mode=swiftshader_indirect
+hw.audioInput=no
+hw.audioOutput=no
+hw.camera.back=none
+hw.camera.front=none
+showDeviceFrame=no'
+  { grep -v -F -f <(sed 's/=.*/=/' <<<"$settings") "$config" || true; printf '%s\n' "$settings"; } >"$config.new"
+  mv "$config.new" "$config"
+}
+
+boot() {
+  mkdir -p "$state"
+  [[ -d "$ANDROID_AVD_HOME/$avd.avd" ]] || create
+  # a session of its own, so the instance outlives this shell.
+  perl -MPOSIX -e 'setsid(); exec @ARGV or die' -- "$ANDROID_HOME/emulator/emulator" -avd "$avd" -read-only \
+    -port "${serial#emulator-}" -no-window -no-audio -no-boot-anim -no-sim -no-metrics -timezone Etc/UTC \
+    -gpu swiftshader_indirect >"$state/emulator-$n.log" 2>&1 </dev/null &
+  local deadline=$((SECONDS + 600))
+  until [[ "$(on getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
+    if ((SECONDS > deadline)) || ! kill -0 $! 2>/dev/null; then
+      echo "instance $n did not boot; see $state/emulator-$n.log" >&2
+      exit 1
+    fi
+    sleep 2
+  done
+}
+
+# the clock, zone, display and navigation every test assumes. idempotent.
+prepare() {
+  # adbd restarts to become root and can refuse while it does, most often just after boot.
+  local deadline=$((SECONDS + 60))
+  until [[ "$(on id -u 2>/dev/null | tr -d '\r')" == 0 ]]; do
+    ((SECONDS < deadline)) || { echo "instance $n would not give adb root" >&2; exit 1; }
+    "$adb" -s "$serial" root >/dev/null 2>&1 || true
+    sleep 1
+  done
+  on settings put global auto_time 0
+  on settings put global auto_time_zone 0
+  on date -u "$(date -j -u -f %Y-%m-%dT%H:%M:%SZ "$now" +%m%d%H%M%Y.%S)" >/dev/null
+  on cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
+  on settings put global window_animation_scale 1
+  on settings put global transition_animation_scale 1
+  on settings put global animator_duration_scale 1
+  on settings put system font_scale 1.0
+  on cmd uimode night no >/dev/null
+  on svc power stayon true
+  on input keyevent KEYCODE_WAKEUP
+  on wm dismiss-keyguard
+  [[ "$(on getprop persist.sys.timezone | tr -d '\r')" == Etc/UTC ]] || { echo "instance $n is not in utc" >&2; exit 1; }
+}
+
+up() {
+  if listed; then
+    ours || { echo "$serial is not a $avd instance; leaving it alone" >&2; exit 1; }
+  else
+    boot
+  fi
+  prepare
+  echo "instance $n is up as $serial, clock $(on date -u +%Y-%m-%dT%H:%M:%SZ | tr -d '\r')"
+}
+
+down() {
+  listed || { echo "instance $n is not running"; return; }
+  ours || { echo "$serial is not a $avd instance; leaving it alone" >&2; exit 1; }
+  "$adb" -s "$serial" emu kill >/dev/null
+  local deadline=$((SECONDS + 60))
+  while listed; do
+    ((SECONDS < deadline)) || { echo "instance $n did not stop" >&2; exit 1; }
+    sleep 1
+  done
+  echo "instance $n is down"
+}
+
+run() {
+  local filter="${1:-}" apks="$state/instance-$n"
+  # the filter goes into a device shell command: a class, a method, nothing else.
+  [[ "$filter" =~ ^[A-Za-z0-9_.]*(#[A-Za-z0-9_]+)?$ ]] || usage
+  [[ -z "$filter" || "$filter" == *.* ]] || filter="dev.niels.jarvis.rig.$filter"
+  listed && ours || { echo "instance $n is not up: android/rig up $n" >&2; exit 1; }
+  prepare
+  mkdir -p "$apks"
+  # one build at a time in this checkout; each instance installs its own copy.
+  export ANDROID_SERIAL="$serial"
+  lockf -k "$state/build.lock" bash -c '
+    set -euo pipefail
+    cd "$1"
+    ./gradlew --console=plain -q -Pjarvis.rigPort="$2" :app:assembleDebug :app:assembleDebugAndroidTest :app:rigUtilities
+    cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+      app/build/rig/utilities/*.apk "$3"
+  ' rig "$android" "$port" "$apks"
+  # the app's process binds the orchestrator and the test services; android 11 hides
+  # packages from one another unless installed queryable.
+  for apk in "$apks"/*.apk; do "$adb" -s "$serial" install -r -t --force-queryable "$apk" >/dev/null; done
+  "$adb" -s "$serial" logcat -c
+  local output
+  output="$(on "CLASSPATH=\$(pm path androidx.test.services) app_process / androidx.test.services.shellexecutor.ShellMain \
+    am instrument -w -e clearPackageData true ${filter:+-e class $filter} \
+    -e targetInstrumentation dev.niels.jarvis.test/androidx.test.runner.AndroidJUnitRunner \
+    androidx.test.orchestrator/androidx.test.orchestrator.AndroidTestOrchestrator" | tr -d '\r')"
+  "$adb" -s "$serial" logcat -d >"$apks/logcat.txt"
+  printf '%s\n' "$output"
+  echo "logcat: $apks/logcat.txt"
+  grep -q -E '^OK \([1-9]' <<<"$output"
+}
+
+case "${1:-}" in
+  up) instance "${2:-}"; up ;;
+  down) instance "${2:-}"; down ;;
+  test) instance "${2:-}"; run "${3:-}" ;;
+  shots) instance "${2:-}"; echo 'rig shots: not written' >&2; exit 1 ;;
+  gates) echo 'rig gates: not written' >&2; exit 1 ;;
+  *) usage ;;
+esac

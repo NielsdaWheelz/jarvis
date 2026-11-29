@@ -409,3 +409,11 @@ moves on when the round ends.
 24. the delivered edition's kind `artifact` (0127:221) is `work`: spec §3
     names the plate a work and the shell announces it `work, {title}`, so the
     row and the plate it raises use one word (the lead's ruling).
+
+## added by the tests
+
+ReadingTest (§10 test 19) measures placement against the stream itself.
+
+| where | words | spoken |
+|---|---|---|
+| stream | — one vertically scrolling node holds the entries, the only one on the conversation leaf while no plate is open; its top is the stream's visible top, and its scroll range ends exactly when the stream is at its bottom | a list's position, as android speaks it |

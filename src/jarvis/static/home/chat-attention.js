@@ -346,7 +346,8 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     range.selectNodeContents(end);
     const trailing = end.lastElementChild;
     if (trailing?.getAttribute("aria-hidden") === "true") range.setEndBefore(trailing);
-    const lastLine = [...range.getClientRects()].findLast((rect) => rect.height && rect.width)
+    const lastLine = [...range.getClientRects()].filter((rect) => rect.height && rect.width)
+      .reduce((low, rect) => !low || rect.bottom > low.bottom ? rect : low, null)
       ?? end.getBoundingClientRect();
     return [firstLine, lastLine].map((line) =>
       line.height > 0 && line.top >= viewport.top && line.bottom <= viewport.bottom);

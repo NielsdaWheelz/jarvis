@@ -35,8 +35,8 @@ and logcat saved however the run ends; a loss during the dump says the logcat is
 incomplete.
 
 **a test** lives in `dev.niels.jarvis.rig` (a test's top-level class in
-`dev.niels.jarvis` replaces the app's class of that name). `SmokeTest` is this, plus
-the tap on today's chat button that the cut removes:
+`dev.niels.jarvis` replaces the app's class of that name). `SmokeTest` reads a reply
+on the conversation at cold start:
 
 ```kotlin
 class ReplyTest {
@@ -71,7 +71,7 @@ they do on a handset: at 0 a two-second tween ends at once, at 1 it takes two se
 **nothing waits for the main looper to idle.** a page that keeps drawing keeps its
 looper busy for as long as it likes, and a wait for idle then never ends: espresso gives
 up after 60 s, `Instrumentation.waitForIdleSync` (under every `ActivityScenario` call and
-`startActivitySync`) has no limit. today's conversation is such a page (below), and a
+`startActivitySync`) has no limit. the conversation at fb58cee was such a page, and a
 real animation is one for as long as it runs. so the rig knows three things only:
 
 - **a look.** `rig.look { … }` runs its block on the app's main thread, between frames,
@@ -114,20 +114,21 @@ activity, as on a handset: it stops it.
 measured (instance 0, alone, 2026-11-29): `start` returns in about 0.55 s and the first
 page is readable 30 ms later; presence polls every 3 s, consent every 1.5 s; a new row
 in view posts `/api/shown` about 1.5 s later; a wait takes about 80 looks a second, on
-a still page and on today's conversation alike, and looking draws nothing (SmokeTest);
+a still page and on the conversation at fb58cee alike, and looking draws nothing (SmokeTest);
 the keyboard is up 0.4 s after a tap on a field begins; android takes about 30 ms over
 each touch it is handed, so a 200 ms swipe is some six moves and returns after 280 ms.
 on a pager of the rig's own, that swipe across 0.6 of the page settled 440 ms after the
 lift; a drag of 0.3 page held 1.5 s stayed where it was held and settled back in
 400 ms; a drag of 0.6 page released at rest settled forward in 420 ms.
 
-**today's conversation draws at every frame**, with or without the rig: 60 draws a
-second on an empty conversation, with rows, with a new reply. `Conversation` reads
+**the conversation at fb58cee drew at every frame**, with or without the rig: 60 draws a
+second on an empty conversation, with rows, with a new reply. its `Conversation` reads
 `list.layoutInfo` in composition and builds its rows from what it read; each measure
 writes `layoutInfo`, so each frame recomposes, hands the list rows it has not seen and
 measures again (docs/issues/conversation-draws-every-frame.md). a compose text field
-alone is still, in the rig and out of it. spec §4 forbids the read; the page after the
-cut should draw nothing in a second in which nothing happens.
+alone is still, in the rig and out of it. spec §4 forbids the read. after an unchanged
+presence poll, `ReadingTest.aQuietConversationRestsForASecond` requires a full
+second without a draw in five seconds on the visible conversation.
 
 **the journal.** `rig.journal`: a snapshot list of `Request(method, path, headers, body,
 atMillis, served)` in arrival order. `path` keeps its query, encoded as sent; `headers`

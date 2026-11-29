@@ -38,6 +38,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.niels.jarvis.AccessLoginActivity
 import dev.niels.jarvis.HomeApi
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -52,7 +53,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
-/** the rig's own proof: against the app as it stands before the cut, and against pages of the rig's own. */
+/** the rig's own proof, on the conversation and on small pages in a real window. */
 class SmokeTest {
     @get:Rule val rig = Rig()
     private val reply = "the boiler service is booked for tuesday at 09:00."
@@ -60,8 +61,6 @@ class SmokeTest {
 
     @Test fun coldStartShowsTheReply() {
         rig.start("rig/smoke")
-        // before the cut the conversation sits behind the chat button.
-        rig.tap(hasContentDescription("open chat", substring = true))
         rig.waitUntil("the reply") { rig.nodes(hasText(reply, substring = true)).isNotEmpty() }
         val read = rig.journal.first { it.toString() == "GET /api/messages" }
         assertEquals("Bearer ${Rig.bearer}", read.headers["Authorization"])
@@ -70,8 +69,10 @@ class SmokeTest {
 
     @Test fun signedOutShowsNoReply() {
         rig.start("rig/smoke", session = false)
-        rig.tap(hasContentDescription("open chat", substring = true))
-        rig.waitUntil("the page says sign in") { rig.nodes(hasText("sign in", substring = true)).isNotEmpty() }
+        rig.waitUntil("the login starts") { rig.intents.any { it.component?.className == AccessLoginActivity::class.java.name } }
+        rig.stop()
+        rig.resume()
+        rig.waitUntil("the page says signed out") { rig.nodes(hasText("signed out")).isNotEmpty() }
         assertEquals(0, rig.look { rig.nodes(hasText(reply, substring = true)).size })
         assertEquals(emptyList<String>(), rig.journal.map { it.toString() })
     }
@@ -164,19 +165,17 @@ class SmokeTest {
         assertEquals(Lifecycle.State.RESUMED, rig.state)
     }
 
-    // today's conversation is such a page: it draws at every frame by itself (content/rig/README.md). a send whose PUT
-    // the server holds 2 s is typed, pressed and read on it.
-    @Test fun aSendIsTypedPressedAndReadOnTodaysConversation() {
+    // the server holds the send for two seconds while the rig observes the conversation.
+    @Test fun aSendIsTypedPressedAndReadOnTheConversation() {
         val words = "thanks. i'll clear the cupboard on monday."
         rig.after("PUT /api/messages/*", "rig/smoke-sent")
         rig.start("rig/smoke")
-        rig.tap(hasContentDescription("open chat", substring = true))
         rig.tap(field)
         rig.waitUntil("the keyboard up", 15_000) { rig.keyboardUp() }
         rig.type(field, words)
         rig.waitUntil("the typed words in the field") { typed() == words }
         rig.keyboardDown()
-        rig.tap(hasText("send") and hasClickAction())
+        rig.tap(hasContentDescription("send") and hasClickAction())
         rig.waitUntil("the PUT in the journal") { rig.journal.any { it.method == "PUT" } }
         var looks = 0
         rig.within(1_500) {
@@ -220,7 +219,7 @@ class SmokeTest {
         val first = rig.look { rig.activity }
         rig.recreate()
         assertTrue("the activity in front after recreation is the one before it", rig.look { rig.activity !== first })
-        rig.waitUntil("the recreated page") { rig.nodes(hasContentDescription("open chat", substring = true)).size == 1 }
+        rig.waitUntil("the recreated conversation") { rig.nodes(hasText(reply, substring = true)).isNotEmpty() }
         rig.pause()
         assertEquals(Lifecycle.State.STARTED, rig.state)
         assertEquals("nodes read from under a cover", 0, rig.look { rig.nodes().size })
@@ -229,7 +228,7 @@ class SmokeTest {
         assertEquals(Lifecycle.State.CREATED, rig.state)
         rig.resume()
         assertEquals(Lifecycle.State.RESUMED, rig.state)
-        rig.waitUntil("the page again") { rig.nodes(hasContentDescription("open chat", substring = true)).size == 1 }
+        rig.waitUntil("the conversation again") { rig.nodes(hasText(reply, substring = true)).isNotEmpty() }
     }
 
     private fun typed() = rig.nodes(field).single().config.getOrNull(SemanticsProperties.EditableText)?.text

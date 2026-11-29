@@ -889,6 +889,21 @@ for name, new in (("notice-opens-newest", ["sa-marta-back", "sa-office", "sa-pul
         *mroutes,
     ], {"messages.json": pages(rs, new=new)[0], "presence.json": pb, **mfiles})
 
+# test 4, the scroll: the same tap on the newest of three new replies, each taller than the stream
+# (clear-and-undo's world), so neither the boundary's placement nor the bottom shows its first line.
+# no turn: a reply taller than the stream is not reported until its end has been on screen.
+rs = rows("fr-file-q", "fr-file", "sa-brief", "sa-photo-q", "sa-photo", "long-papers", "long-overnight",
+          "long-passport")
+pb, pe = idle_presence(rs)
+mroutes, mfiles = message_routes(["long-passport"])
+scenario("notice-opens-tall-newest", rs, [
+    ("GET /api/messages", [ok("messages.json")]),
+    ("GET /api/presence", [presence_entry("presence.json", pe)]),
+    SHOWN,
+    *mroutes,
+], {"messages.json": pages(rs, new=["long-papers", "long-overnight", "long-passport"])[0], "presence.json": pb,
+    **mfiles})
+
 # test 5: nothing posts as shown off the page
 rs = rows("fr-file-q", "fr-file", "sa-brief", "sa-photo-q", "sa-photo")
 pb, pe = idle_presence(rs)

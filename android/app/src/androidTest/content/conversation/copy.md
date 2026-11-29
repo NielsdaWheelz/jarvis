@@ -409,3 +409,12 @@ moves on when the round ends.
 24. the delivered edition's kind `artifact` (0127:221) is `work`: spec §3
     names the plate a work and the shell announces it `work, {title}`, so the
     row and the plate it raises use one word (the lead's ruling).
+
+## added by the tests
+
+ReadingTest (§10 tests 4, 5 and 19) measures placement and the pager's rest
+against the stream itself.
+
+| where | words | spoken |
+|---|---|---|
+| stream | — the entries' nearest vertically scrolling ancestor, one node while the conversation is the page. its visible bounds are the stream's viewport; its scroll range is at its end (at its start, laid out in reverse) exactly when the stream is at its bottom; its whole width lies in the window only while the pager rests on the conversation | a list's position, as android speaks it |

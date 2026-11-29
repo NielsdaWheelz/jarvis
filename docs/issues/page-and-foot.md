@@ -719,12 +719,13 @@ install.
 
 ## 12. open
 
-- handset install blocker, 2026-11-29. the production selection observed
-  over read-only ssh is `810a78d5786f5f09add4b7a6a5324a6966861e42`.
-  its `src/jarvis/home_http.py:167` requires `one-main-v1`. this candidate
-  uses `one-main-v2` and would get a 426 on gated routes. activation of a
-  compatible server belongs to a separate release. the owner's board
-  comparison and the nine s22+ checks in §10 remain pending. obtain owner
-  approval before installing the candidate for the handset checks.
+- installed on 2026-11-29. production runs `22194e0`, schema 0030.
+  home and messages returned 200 to the v2 viewer and 426 to v1.
+  the owner's s22+ received the same-signer upgrade from 0.1.12 to 0.1.13.
+  the installed apk matched the release digest. hours loaded a live todo
+  section. its three tabs, verified app-link domain and existing phone
+  enrollment were checked. owner visual sign-off and the hands-on checks
+  in §10 remain open, including draft retention, gestures, haptics, real
+  push delivery and sharing. retire the rig after that pass.
 - one ui beside the back edge (handset 2, 3). if swipes misfire, swipe
   leafing goes and the index alone moves leaves; nothing else depends on it.

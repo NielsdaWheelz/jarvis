@@ -729,10 +729,10 @@ const revisionPath = (id, action) => "/mail/" + id + "/revision/" + action;
 
 function apparatus(rows) {
   const list = el("div", undefined, "apparatus");
-  let prior;
   for (const [kind, name, path, note] of rows) {
     const row = el("div", undefined, "apparatus-row");
-    const heading = el("span", kind === prior ? "" : kind, "apparatus-kind");
+    row.dataset.kind = kind;
+    const heading = el("span", kind, "apparatus-kind");
     if (path) heading.setAttribute("aria-hidden", "true");
     const value = el("span");
     const entry = path ? link(name, path, path.startsWith("/mail/") ? "draft-revision-link" : undefined) : el("span", name);
@@ -741,7 +741,6 @@ function apparatus(rows) {
     if (note) value.append(el("small", " · " + note));
     row.append(heading, value);
     list.append(row);
-    prior = kind;
   }
   return list;
 }
@@ -766,7 +765,9 @@ function renderMessage(m, existing) {
     const when = el("time");
     when.dateTime = date.toISOString();
     when.title = localDate.format(date);
-    stampDigits(when, stampTime(m.at));
+    const clock = stampTime(m.at);
+    if (m.source === "native_progress") when.textContent = clock;
+    else stampDigits(when, clock);
     stamp.append(el("strong", m.role === "owner" ? "you" : "jarvis", "sr-only"), when);
     node.append(stamp);
     Object.assign(node.dataset, { role: m.role, source: m.source, day: localDay });
@@ -805,7 +806,6 @@ function renderMessage(m, existing) {
 
   const proposals = m.proposals.map(proposal => {
     const group = el("section", undefined, "proposal");
-    group.dataset.status = proposal.status;
     group.append(el("div", proposal.title, "proposal-title"),
       proposal.draft_revision_id ? el("p", proposal.detail, "prose") : linkedText(proposal.detail));
     const details = [];
@@ -833,7 +833,7 @@ function renderMessage(m, existing) {
     const kind = ref.kind === "view" ? "artifact" : ref.kind === "todo" ? "todo" : "file";
     rows.push([kind, file?.name || label({ ...ref, page: null }), path, ref.page ? "page " + ref.page : null]);
   }
-  const controls = el("div");
+  const controls = el("div", undefined, "things");
   if (rows.length) controls.append(apparatus(rows));
   controls.append(...proposals);
   if (m.workspace_block) controls.append(workspaceBlock(m.workspace_block));

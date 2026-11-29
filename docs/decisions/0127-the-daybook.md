@@ -35,6 +35,31 @@ this amends:
   tick, beats, tail and handoff stand. the provisional italic and final roman
   rule describes jarvis's hand.
 
+## antiphon amendment · 29 november 2026
+
+the owner found the two hands hard to distinguish while scrolling. his turns
+and the composer's field share a left edge and blue italic ink. his time sits
+in the margin on the first baseline. quoted and pasted blocks use ordinary
+ink. his recorded decision on a proposal also uses his hand.
+
+a reply closes with its time. a work note keeps its time in the spoken
+prefix. a host notice occupies a band of stock. the same ground carries
+handles, acts, code blocks and tables. every handle prints its kind and its
+whole row opens it. role and source determine the form of each message.
+only the space above a message depends on its neighbour. shown samples the
+first and last lines, including the lowest line of the last thing.
+
+these rulings supersede the stroke, shared opening stamp, repeated-kind
+suppression and outer rules described in the original design below. android's
+measured axis, closing time and owed mark follow [page and foot](../issues/page-and-foot.md).
+adr 0134 keeps workspace blocks as dated history.
+
+the owner approved the web design on 29 november 2026. the 368px fixture
+passed 76 checks. chromium and webkit passed 40 service checks across light
+and dark, and orca read the complete trace clock in firefox. the private web
+home served all three changed assets byte-for-byte from `edc2292`.
+android shipped the same design in 0.1.13.
+
 ## what is wrong today
 
 - **no reading face.** the stylesheet leads with `Inter`, which was never

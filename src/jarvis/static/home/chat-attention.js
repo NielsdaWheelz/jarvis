@@ -332,6 +332,22 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
       nextPaint = Math.min(nextPaint, lastAnnouncement + 10000);
   }
 
+  // Measure rendered lines. A container can span many screens, and flex order
+  // can put an earlier child below a later one.
+  function edgeLine(block, edge) {
+    const parts = document.createNodeIterator(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let line;
+    for (let part = parts.nextNode(); part; part = parts.nextNode()) {
+      if (part.nodeType !== Node.TEXT_NODE && part.nodeName !== "HR") continue;
+      range.selectNode(part);
+      for (const rect of range.getClientRects()) {
+        if (!rect.width || !rect.height) continue;
+        if (!line || (edge === "first" ? rect.top < line.top : rect.bottom > line.bottom)) line = rect;
+      }
+    }
+    return line || block.getBoundingClientRect();
+  }
+
   function endpoints(node, viewport) {
     const reader = node.reader;
     const body = document.createTreeWalker(reader, NodeFilter.SHOW_TEXT);
@@ -341,13 +357,13 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
       range.selectNodeContents(text);
       firstLine = [...range.getClientRects()].find((rect) => rect.height && rect.width);
     }
-    firstLine ??= node.querySelector(".stamp").getBoundingClientRect();
-    const end = node.controls?.lastElementChild || reader;
-    range.selectNodeContents(end);
-    const trailing = end.lastElementChild;
-    if (trailing?.getAttribute("aria-hidden") === "true") range.setEndBefore(trailing);
-    const lastLine = [...range.getClientRects()].findLast((rect) => rect.height && rect.width)
-      ?? end.getBoundingClientRect();
+    if (!firstLine) {
+      const first = reader.querySelector(':scope > :not([aria-hidden="true"])') || node.controls?.firstElementChild;
+      firstLine = first ? edgeLine(first, "first") : node.querySelector(".stamp").getBoundingClientRect();
+    }
+    let end = node.controls?.lastElementChild || reader.lastElementChild;
+    if (end?.getAttribute("aria-hidden") === "true") end = end.previousElementSibling;
+    const lastLine = end ? edgeLine(end, "last") : firstLine;
     return [firstLine, lastLine].map((line) =>
       line.height > 0 && line.top >= viewport.top && line.bottom <= viewport.bottom);
   }

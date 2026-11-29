@@ -87,7 +87,9 @@ class SpecimenTest {
                         activity.window.decorView.invalidate()
                     }
                     compose.waitUntil(10_000) { committed.get() }
-                    shell("screencap -p $kept/specimen-$page-${if (dark) "dark" else "light"}-$fontScale.png")
+                    val path = "$kept/specimen-$page-${if (dark) "dark" else "light"}-$fontScale.png"
+                    shell("screencap -p $path")
+                    check(shell("stat -c %s $path").trim().toLongOrNull()?.let { it > 0 } == true) { "screencap saved nothing at $path" }
                 }
             }
         } finally {

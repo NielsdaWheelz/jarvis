@@ -6,8 +6,14 @@ fixtures on an emulator for docs/issues/page-and-foot.md §10. deleted after the
 [Class[#method]]` resets its display, builds both apks with `-Pjarvis.rigPort=47100`
 (one build at a time, into `app/build/rig/gradle` with a task history of their own, so a
 plain build neither replaces nor deletes them), installs them there only and runs them
-through the orchestrator, clearing app data before each test; `down N` stops it; `shots`,
-`gates` are not written. instance N is the read-only avd `jarvis-rig` at
+through the orchestrator, clearing app data before each test; `down N` stops it. `shots N`
+runs ShotsTest (the seven board states, light and dark), `shots N specimen` SpecimenTest
+(the paper unit), `shots N whole` WholeTest (test 17, a picture of every station in light);
+each pulls its `<set>-*.png` to `app/build/rig/shots/` and exits as its tests did. `gates`
+is test 23, on the source alone: it names each offence and exits 1 on any. a
+parameterized case runs alone as `test N 'WholeTest#layoutHolds[hours-light-2.0]'`; a
+bare `#method` of a parameterized class runs nothing (the runner strips only numeric
+cases), so run the class. instance N is the read-only avd `jarvis-rig` at
 `emulator-<5570+2N>`: 1080 × 2340 at 450 dpi (384 dp), gesture navigation, utc, adb
 without root. a short name means `dev.niels.jarvis.rig.Name`; logcat lands in
 `app/build/rig/instance-N/`. an instance takes one command at a time; a second refuses

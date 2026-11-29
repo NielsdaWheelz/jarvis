@@ -227,3 +227,12 @@ and a page of earlier results, and only after no answer or a 5xx.
 - `open this edition in browser` → `exit`, spoken `open {home} in the
   browser`: hours can hold two `exit`s at once (the home line's and the
   alerts'), so each names what it opens.
+
+## added by the tests
+
+test 17 (WholeTest) unfolds rows by these, as the shelf's work rows and the
+consent line already write them.
+
+| where | words | spoken if different |
+| --- | --- | --- |
+| a todo row, and the alerts line `alerts go to another phone` | | `collapsed` and `expanded` are the row's state, not words of its label: the label begins with `{todo}` (or `alerts go to another phone`) and ends before the state, `{todo}, due today` with state `collapsed`. spoken, it reads as the rows above |

@@ -1,6 +1,7 @@
 package dev.niels.jarvis.rig
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
@@ -29,7 +30,8 @@ import org.junit.runners.Parameterized
 /**
  * the owner's look (spec §10, "owner looks, before install"): the seven board states, each reached on its board
  * scenario as content/{unit}/scenarios.md tells it, saved light and dark as `boards-{state}-{scheme}.png` for
- * `android/rig shots N` to pull beside the boards. a test asserts only that its state was reached.
+ * `android/rig shots N` to pull beside the boards. a test asserts only that its state was reached, inside the time
+ * its scenario allows, and that its picture was saved.
  */
 @RunWith(Parameterized::class)
 class ShotsTest(private val scheme: String) {
@@ -53,7 +55,7 @@ class ShotsTest(private val scheme: String) {
         start("conversation/board-main", link = "/todos")
         afterTheHeadPage()
         leaf("conversation")
-        shot("conversation")
+        shot("conversation", withinASecond = true)
     }
 
     // shelf scenarios.md: the shelf opens on my drive, and the board draws recent.
@@ -73,7 +75,10 @@ class ShotsTest(private val scheme: String) {
         press(about)
         await("the foot to read § renew passport") { exists(hasContentDescription("about renew passport")) }
         share("passport-photo.jpg")
-        await("the share to land on the conversation") { shownLeaf() == "conversation" && exists(labelled("passport-photo.jpg")) }
+        // a slip is read, not pressed: found by its words, or by its spoken `{name}, {size}` where they are cleared.
+        await("the share to land on the conversation") {
+            shownLeaf() == "conversation" && exists(hasText("passport-photo.jpg") or labelled("passport-photo.jpg"))
+        }
         val field = rig.compose.onNode(hasSetTextAction() and hasContentDescription("to jarvis"))
         field.performClick()
         field.performTextInput(asset("conversation/scenarios/board-writing/typed.txt"))
@@ -107,7 +112,7 @@ class ShotsTest(private val scheme: String) {
         start("conversation/board-play", link = "/todos")
         afterTheHeadPage()
         leaf("conversation")
-        shot("play")
+        shot("play", withinASecond = true)
     }
 
     private fun start(scenario: String, link: String? = null) {
@@ -123,8 +128,10 @@ class ShotsTest(private val scheme: String) {
         await("1.5 s to pass since the head page was read") { SystemClock.elapsedRealtime() >= read + 1_600 }
     }
 
-    // once the screen holds still for 300 ms: a settled pager or plate, and inside the second the main board allows.
-    private fun shot(state: String) {
+    // once the screen holds still for 300 ms: a settled pager or plate. [withinASecond]: the main and play boards
+    // draw their marks only in the second after the pager settles (conversation scenarios.md), so the picture is
+    // taken in the process, where its moment is known, and a later one fails.
+    private fun shot(state: String, withinASecond: Boolean = false) {
         var last: List<String>? = null
         var since = 0L
         rig.compose.waitUntil("the screen to hold still for 300 ms", 15_000) {
@@ -138,8 +145,16 @@ class ShotsTest(private val scheme: String) {
             }
             time - since >= 300
         }
+        val picture = instrumentation.uiAutomation.takeScreenshot() ?: error("the screen could not be taken")
+        val late = SystemClock.elapsedRealtime() - since
+        check(!withinASecond || late <= 1_000) { "the $state board was taken $late ms after the screen settled; its scenario allows 1000" }
+        val path = "/data/local/tmp/rig-shots/boards-$state-$scheme.png"
         shell("mkdir -p /data/local/tmp/rig-shots")
-        shell("screencap -p /data/local/tmp/rig-shots/boards-$state-$scheme.png")
+        // the shell user writes it: the app may not write where the rig pulls from.
+        val (output, input) = instrumentation.uiAutomation.executeShellCommandRw("dd of=$path")
+        ParcelFileDescriptor.AutoCloseOutputStream(input).use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+        check(shell("stat -c %s $path").trim().toLongOrNull()?.let { it > 0 } == true) { "nothing was saved at $path" }
     }
 
     // as the shell user; returns once the command has ended, with what it printed.

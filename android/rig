@@ -4,7 +4,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'usage: android/rig up N | down N | test N [TestClass[#method]] | shots N [specimen] | gates    (N is 0..5)' >&2
+  echo 'usage: android/rig up N | down N | test N [TestClass[#method[[case]]]] | shots N [specimen|whole] | gates    (N is 0..5)' >&2
   exit 64
 }
 
@@ -137,10 +137,14 @@ down() {
 }
 
 run() {
-  local filter="${1:-}" apks="$state/instance-$n"
-  # the filter goes into a device shell command: a class, a method, nothing else.
-  [[ "$filter" =~ ^[A-Za-z0-9_.]*(#[A-Za-z0-9_]+)?$ ]] || usage
-  [[ -z "$filter" || "$filter" == *.* ]] || filter="dev.niels.jarvis.rig.$filter"
+  local filter="${1:-}" apks="$state/instance-$n" class=''
+  # the filter goes into a device shell command, quoted: a class, a method, a parameterized case, nothing else. the
+  # runner strips only a numeric case from a method's name, so a named case (WholeTest#layoutHolds[hours-light-2.0])
+  # runs alone and its bare method runs nothing; run the class for every case.
+  local filters='^[A-Za-z0-9_.]*(#[A-Za-z0-9_]+(\[[A-Za-z0-9_.-]+\])?)?$'
+  [[ "$filter" =~ $filters ]] || usage
+  [[ -z "$filter" || "${filter%%#*}" == *.* ]] || filter="dev.niels.jarvis.rig.$filter"
+  [[ -z "$filter" ]] || class="-e class '$filter'"
   listed && ours || { echo "instance $n is not up: android/rig up $n" >&2; exit 1; }
   prepare
   mkdir -p "$apks"
@@ -161,7 +165,7 @@ run() {
   device logcat -c
   local output status=0
   output="$(on "CLASSPATH=\$(pm path androidx.test.services) app_process / androidx.test.services.shellexecutor.ShellMain \
-    am instrument -w -e clearPackageData true ${filter:+-e class $filter} \
+    am instrument -w -e clearPackageData true $class \
     -e targetInstrumentation dev.niels.jarvis.test/androidx.test.runner.AndroidJUnitRunner \
     androidx.test.orchestrator/androidx.test.orchestrator.AndroidTestOrchestrator" | tr -d '\r')" || status=$?
   # what the tests printed and the device logged is evidence however the call ended. the
@@ -176,13 +180,15 @@ run() {
 }
 
 # the owner's look (spec §10): ShotsTest drives the app to the seven board states, light and dark; with
-# `specimen`, SpecimenTest draws the paper unit. each saves its screenshots on the device as `<set>-*.png`; this
-# pulls them to app/build/rig/shots/ and exits as the tests did.
+# `specimen`, SpecimenTest draws the paper unit; with `whole`, WholeTest (test 17) runs and keeps a picture of every
+# station in light, for what its readers cannot see. each saves its screenshots on the device as `<set>-*.png`;
+# this pulls them to app/build/rig/shots/ and exits as the tests did.
 shots() {
   local set="${1:-boards}" class status=0 kept=/data/local/tmp/rig-shots pulled="$state/shots" names name
   case "$set" in
     boards) class=ShotsTest ;;
     specimen) class=SpecimenTest ;;
+    whole) class=WholeTest ;;
     *) usage ;;
   esac
   listed && ours || { echo "instance $n is not up: android/rig up $n" >&2; exit 1; }
@@ -216,8 +222,11 @@ gates() {
     grep -rnoiI -e cormorant -e WorkspaceTapActivity src/main || true
     find src/main \( -iname '*cormorant*' -o -name '*WorkspaceTapActivity*' \) | sed 's/$/: a file/'
     [[ -f "$spec" ]] || { echo "docs/issues/page-and-foot.md: missing, so §8's table cannot be read"; exit; }
-    sorts="$(find src/main -name '*.kt' -exec cat {} + | perl -0ne 'print "$1\n" if /enum class Sort\s*\{([^}]*)\}/' |
-      tr ',' '\n' | tr -d ' \t' | tr 'A-Z' 'a-z' | grep . || true)"
+    # from `enum class Sort` on, comments and arguments aside (a constructor's, an entry's): each entry's leading name.
+    sorts="$(find src/main -name '*.kt' -exec cat {} + | perl -0ne '
+      next unless /enum class Sort\b(.*)/s; $_ = $1;
+      s{//[^\n]*}{}g; s{/\*.*?\*/}{}gs; s{\([^()]*\)}{}g;
+      if (/^\s*\{([^;}]*)/) { for (split /,/, $1) { print lc "$1\n" if /^\s*(\w+)/ } }' || true)"
     [[ -n "$sorts" ]] || echo 'src/main: no enum class Sort'
     rows="$(awk '/^\| sort \| meaning \|/ { on = 1; next } on && /^\|-/ { next } on && /^\|/ { split($0, cell, "|"); print cell[2]; next } on { exit }' \
       "$spec" | tr ',' '\n' | tr -d ' ' | grep . || true)"

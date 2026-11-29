@@ -340,9 +340,10 @@ the lead's rulings (spec §3, §11) settle the earlier list. what remains:
 
 ## added by the tests
 
-test 17 (WholeTest) tells the foot from the page, and a cut a scroll can undo
-from one it cannot, by these.
+test 17 (WholeTest) tells the page from the foot, and a cut a scroll can undo
+from one it cannot, by this. spec §3's frame does the rest: the head stands
+above the page, the foot below.
 
 | where | words | spoken if different |
 | --- | --- | --- |
-| the page, three leaves side by side | | a pager: the scroll actions `page left` and `page right`, where a leaf lies that way. nothing else on screen pages, and the head stands wholly above it |
+| the page, three leaves side by side | | a horizontal scroll range, swipeable or locked (foundation's `HorizontalPager` keeps it in both). of the nodes outside a plate that carry one inside no other such node, the page is the one nearest the top: nothing in the head scrolls sideways |

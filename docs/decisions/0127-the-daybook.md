@@ -51,7 +51,7 @@ first and last lines, including the lowest line of the last thing.
 
 these rulings supersede the stroke, shared opening stamp, repeated-kind
 suppression and outer rules described in the original design below. android's
-measured axis, closing time and owed mark follow [page and foot](../issues/page-and-foot.md).
+measured axis, closing time and owed mark follow [page and foot](../page-and-foot.md).
 adr 0134 keeps workspace blocks as dated history.
 
 the owner approved the web design on 29 november 2026. the 368px fixture

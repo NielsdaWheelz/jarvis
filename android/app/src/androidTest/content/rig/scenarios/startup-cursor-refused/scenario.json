@@ -1,0 +1,25 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json"
+        },
+        {
+          "status": 503
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages?before=2026-11-27T10%3A06%3A30.912045%2B00%3A00~message~7fb8c62a-6c40-5c2e-895c-94d1fd010a0a",
+      "then": [
+        {
+          "status": 426
+        }
+      ]
+    }
+  ]
+}

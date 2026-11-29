@@ -9,8 +9,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,14 +30,11 @@ class ShareActivity : ComponentActivity() {
         capture.receive(Drafts.get(this), intent)
         setContent {
             val state by capture.state.collectAsState()
-            JarvisPaper {
+            Paper {
                 Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(20.dp)) {
                     when (val result = state) {
-                        CaptureState.Copying -> BodyStatus("copying the shared original")
-                        is CaptureState.Unavailable -> {
-                            BodyStatus(result.message)
-                            TextButton(onClick = ::finish) { Text("return") }
-                        }
+                        CaptureState.Copying -> BasicText("copying the shared original", style = type.murmur)
+                        is CaptureState.Unavailable -> BasicText(result.message, style = type.murmur)
                         CaptureState.Saved -> LaunchedEffect(Unit) {
                             startActivity(Intent(this@ShareActivity, MainActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -73,9 +69,9 @@ internal class ShareCapture : ViewModel() {
             } catch (e: DraftProblem) {
                 CaptureState.Unavailable(checkNotNull(e.message))
             } catch (_: IOException) {
-                CaptureState.Unavailable("could not save this share. try sharing it again.")
+                CaptureState.Unavailable("could not save this share")
             } catch (_: SecurityException) {
-                CaptureState.Unavailable("could not read this share. try sharing it again.")
+                CaptureState.Unavailable("could not read this share")
             }
         }
     }

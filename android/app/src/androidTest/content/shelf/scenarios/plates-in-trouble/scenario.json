@@ -1,0 +1,311 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "e8191fe8859b94059db069d74bd058e5959d58f0b07679d750ca2b1ac8398c52",
+          "body": "presence.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/a3b0bf0e-85cd-50e8-9c4f-628adb9f2e33/sources/1",
+      "then": [
+        {
+          "status": 200,
+          "body": "source-event.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/a3b0bf0e-85cd-50e8-9c4f-628adb9f2e33/sources/2",
+      "then": [
+        {
+          "status": 200,
+          "body": "source-unavailable.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/a3b0bf0e-85cd-50e8-9c4f-628adb9f2e33/sources/3",
+      "then": [
+        {
+          "status": 200,
+          "body": "source-preview.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts",
+      "then": [
+        {
+          "status": 503,
+          "body": "unavailable.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/origin/385710ce-c8a2-5879-a2fc-2f8131df9aa4",
+      "then": [
+        {
+          "status": 200,
+          "body": "origin-gone.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/origin/b54e5f13-2649-567f-83c8-1791e153f169",
+      "then": [
+        {
+          "status": 200,
+          "body": "origin-filed.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=0AH3kQ7mZpR2xUk9PVA",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=root",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=1HcI4rZQVGjMEzM4WA8ahG39zEvhpLlff",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-to-sort.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?recent=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-recent.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?q=minutes",
+      "then": [
+        {
+          "status": 200,
+          "body": "find-minutes.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?q=agenda",
+      "then": [
+        {
+          "status": 200,
+          "body": "find-agenda.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?q=minutes%09draft",
+      "then": [
+        {
+          "status": 400,
+          "body": "drive-invalid-input.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1HcI4rZQVGjMEzM4WA8ahG39zEvhpLlff",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-to-sort.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1FnJFP6R7Vwi7nQX34qO0cfJtZxfrwFm5",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-poster.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1HF5eaE8ZUSWhGQRMaI3g7ep1jdqSWSDP",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-staff-photo.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1BCogpE8gIvcdqSRI26ZB6Y6QOA61bXpR",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-lecture.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1RsjMvuZttd_RMXwnEVm9WlpHgwpOcvwx",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-statement.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/15wq1Zgm_S_v_wsuUfRwImFf76ZLbpCMs",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-tenancy.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1N0iThlERJ0JEPsqyPreyx95BVlD-otNG",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-ledger.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1Y1KeLuOPyqhPoSTB-yabbkQcvR951wPQ",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-heic.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1FnJFP6R7Vwi7nQX34qO0cfJtZxfrwFm5/content?version=5",
+      "then": [
+        {
+          "status": 413,
+          "body": "drive-too-large.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1HF5eaE8ZUSWhGQRMaI3g7ep1jdqSWSDP/content?version=5",
+      "then": [
+        {
+          "status": 415,
+          "body": "drive-unsupported.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1ewxwzKBU50hMqxQKfMO9G-xc-4AQr0v4",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-minutes-draft-5.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "body": "drive-minutes-draft-6.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1ewxwzKBU50hMqxQKfMO9G-xc-4AQr0v4/content?version=5",
+      "then": [
+        {
+          "status": 409,
+          "body": "drive-version-changed.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1ewxwzKBU50hMqxQKfMO9G-xc-4AQr0v4/content?version=6",
+      "then": [
+        {
+          "status": 200,
+          "body": "minutes-draft.pdf",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1BCogpE8gIvcdqSRI26ZB6Y6QOA61bXpR/content?version=5",
+      "then": [
+        {
+          "status": 424,
+          "body": "drive-disconnected.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1RsjMvuZttd_RMXwnEVm9WlpHgwpOcvwx/content?version=5",
+      "then": [
+        {
+          "status": 200,
+          "body": "statement.pdf",
+          "holdMillis": 0
+        }
+      ]
+    }
+  ]
+}

@@ -107,7 +107,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.browser:browser:1.9.0")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.core:core:1.17.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
@@ -115,4 +114,41 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging:26.0.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("net.openid:appauth:0.11.1")
+}
+
+// the page-and-foot rig (docs/issues/page-and-foot.md §9), run by android/rig.
+// it is deleted whole after the cut, with src/androidTest and src/debug.
+// only the debug build type and the test apk read it; release is untouched.
+val rigPort = providers.gradleProperty("jarvis.rigPort").orNull?.toInt()?.also {
+    require(it in 1024..65535) { "jarvis.rigPort must be an unprivileged port" }
+}
+// the rig's builds have a directory of their own, and android/rig gives them a task history
+// of their own: no other build of this checkout replaces or deletes what it installs.
+if (rigPort != null) layout.buildDirectory.set(layout.projectDirectory.dir("build/rig/gradle"))
+
+android {
+    defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildTypes.getByName("debug") {
+        if (rigPort != null) {
+            manifestPlaceholders["jarvisHost"] = "127.0.0.1"
+            buildConfigField("String", "JARVIS_ORIGIN", "\"http://127.0.0.1:$rigPort\"")
+        }
+    }
+    sourceSets.getByName("androidTest").assets.srcDir("src/androidTest/content")
+}
+
+dependencies {
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.06.00"))
+    // for its matchers alone. its rule and espresso wait for an idle main looper, which the rig never does.
+    androidTestImplementation("androidx.compose.ui:ui-test")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    androidTestUtil("androidx.test:orchestrator:1.6.1")
+    androidTestUtil("androidx.test.services:test-services:1.6.0")
+}
+
+// android/rig installs these two apks beside the app and its tests.
+tasks.register<Sync>("rigUtilities") {
+    from(configurations.getByName("androidTestUtil"))
+    into(layout.buildDirectory.dir("utilities"))
 }

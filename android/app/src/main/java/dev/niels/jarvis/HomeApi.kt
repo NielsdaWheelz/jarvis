@@ -23,7 +23,10 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-internal class DriveFailure(val code: String, val retryAfter: String?) : IOException(code)
+internal class DriveFailure(val code: String, val retryAfter: String?, val status: Int) : IOException(code)
+
+/** an answer other than success, 404, 426 or a refusal: a 5xx may pass, a 4xx is definitive. */
+internal class HttpFailure(val status: Int) : IOException("http $status")
 
 internal const val UpdateViewerMessage = "update jarvis to continue"
 internal class ViewerUpdateRequired : IOException(UpdateViewerMessage)
@@ -31,7 +34,6 @@ internal class ViewerUpdateRequired : IOException(UpdateViewerMessage)
 internal class SignInRequired : IOException("sign in to continue")
 
 internal class HomeApi(context: Context) {
-    private val application = context.applicationContext
     private val access = Access.get(context)
 
     suspend fun request(
@@ -39,7 +41,6 @@ internal class HomeApi(context: Context) {
         method: String = "GET",
         body: RequestBody? = null,
         headers: Map<String, String> = emptyMap(),
-        retryAuthentication: Boolean = true,
         timeoutMillis: Long? = null,
         bufferReceipt: Boolean = false,
     ): Response {
@@ -62,7 +63,7 @@ internal class HomeApi(context: Context) {
         var bearer = access.currentBearer() ?: throw SignInRequired()
         var response = execute(request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
         val report = method == "POST" && (path == "/api/shown" || path == "/api/shown/clear")
-        if (retryAuthentication && response.code == 401 && (method == "GET" || method == "HEAD" || report)) {
+        if (response.code == 401 && (method == "GET" || method == "HEAD" || report)) {
             response.close()
             access.rejectedBearer(bearer)
             bearer = access.currentBearer() ?: throw SignInRequired()
@@ -105,7 +106,7 @@ internal class HomeApi(context: Context) {
                 response.code == 426 -> throw ViewerUpdateRequired()
                 response.code == 404 -> null
                 response.isSuccessful -> response.json()
-                else -> throw IOException("could not load this item")
+                else -> throw HttpFailure(response.code)
             }
         }
     }
@@ -113,28 +114,31 @@ internal class HomeApi(context: Context) {
     suspend fun receipt(id: String): SubmissionReceipt? =
         read("/api/submissions/$id", timeoutMillis = 2_500)?.let(SubmissionReceipt::decode)
 
-    suspend fun submit(id: String, body: RequestBody): Pair<Int, SubmissionReceipt?> {
-        ShownReports.get(application).flush()
-        return putSubmission(id, body)
-    }
-
     suspend fun submitControl(id: String, control: OwnerControl): Int {
         val body = JSONObject().put("control", control.wire).toString().toRequestBody("application/json".toMediaType())
-        return putSubmission(id, body).first
+        val code = submit(id, body).first
+        if (code == 426) throw ViewerUpdateRequired()
+        return code
     }
 
-    suspend fun choosePermission(permission: NativePermission, option: String) {
+    suspend fun choosePermission(permission: NativePermission, option: String) = withContext(Dispatchers.IO) {
         val path = "/api/submissions/${Uri.encode(permission.submission)}/permissions/${Uri.encode(permission.id)}"
         val body = JSONObject().put("option_id", option).toString().toRequestBody("application/json".toMediaType())
-        request(path, "POST", body, timeoutMillis = 3_000).use { response ->
-            if (!response.isSuccessful && response.code != 409) throw IOException("could not send your choice")
+        request(path, "POST", body, timeoutMillis = 3_000).use {
+            when (it.code) {
+                200 -> if (it.json().string("option_id") != option) throw IOException("invalid permission receipt") else Unit
+                409 -> Unit
+                426 -> throw ViewerUpdateRequired()
+                else -> throw HttpFailure(it.code)
+            }
         }
     }
 
-    private suspend fun putSubmission(id: String, body: RequestBody): Pair<Int, SubmissionReceipt?> =
+    suspend fun submit(id: String, body: RequestBody): Pair<Int, SubmissionReceipt?> = withContext(Dispatchers.IO) {
         request("/api/messages/$id", "PUT", body, bufferReceipt = true).use {
             it.code to if (it.code == 200 || it.code == 201) SubmissionReceipt.decode(it.json()) else null
         }
+    }
 
     suspend fun writeShown(path: String, data: JSONObject) = withContext(Dispatchers.IO) {
         request(path, "POST", data.toString().toRequestBody("application/json".toMediaType()), timeoutMillis = 3_000)
@@ -148,11 +152,11 @@ internal class HomeApi(context: Context) {
     }
 
     suspend fun selectedHome(): DiscussionRef.Artifact? {
-        val data = read("/api/home") ?: throw IOException("home unavailable")
+        val data = read("/api/home") ?: throw HttpFailure(404)
         val view = data.get("view")
         if (view == JSONObject.NULL) return null
         return DiscussionRef.parse(view as? JSONObject) as? DiscussionRef.Artifact
-            ?: throw IOException("invalid home selection")
+            ?: throw JSONException("invalid home selection")
     }
 
     suspend fun drive(path: String): JSONObject = withContext(Dispatchers.IO) {
@@ -204,9 +208,10 @@ internal data class SubmissionReceipt(val message: ChatMessage) {
 }
 
 internal fun Response.checkDrive() {
+    if (code == 426) throw ViewerUpdateRequired()
     if (!isSuccessful) {
         val code = try { json().string("detail") } catch (_: IOException) { null }
-        throw DriveFailure(code ?: "drive_unavailable", header("Retry-After"))
+        throw DriveFailure(code ?: "drive_unavailable", header("Retry-After"), this.code)
     }
 }
 

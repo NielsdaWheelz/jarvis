@@ -1,0 +1,26 @@
+{
+  "id": "5698d8cf-f850-509b-b0e3-48303cfa7d74",
+  "role": "assistant",
+  "source": "native_final",
+  "at": "2026-11-28T11:20:27.876119Z",
+  "text": "the photo must be 50 by 70 mm, taken within six months, on a plain white ground ([the passport office’s email · 24 nov](#source-1)).",
+  "workspace_block": null,
+  "ref": {
+    "kind": "todo",
+    "id": "ecb53fad-4170-5164-bdac-b2cf8d3cf5fe"
+  },
+  "present": null,
+  "sources": [
+    {
+      "slot": 1,
+      "kind": "mail",
+      "state": "available"
+    }
+  ],
+  "artifact_links": [],
+  "drafts": [],
+  "draft_revision_id": null,
+  "draft_revision_error": null,
+  "files": [],
+  "proposals": []
+}

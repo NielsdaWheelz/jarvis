@@ -1,0 +1,32 @@
+{
+  "as_of": "2026-11-28T14:30:02.415830+00:00",
+  "state": "working",
+  "until": null,
+  "reason": null,
+  "draining": false,
+  "work": {
+    "since": "2026-11-28T14:30:01.204417+00:00",
+    "triggers": [
+      "mail"
+    ],
+    "activity": "work",
+    "mode": "write"
+  },
+  "you": null,
+  "queued": {
+    "you": 0,
+    "other": 0
+  },
+  "workers": 0,
+  "owed": [
+    {
+      "kind": "owner_input",
+      "href": "/m/0a685639-b4ad-4fa7-842c-4d526571a4e3"
+    },
+    {
+      "kind": "owner_input",
+      "href": "/m/e8a1ec0b-1d94-490f-86f5-4f6b3bf0813c"
+    }
+  ],
+  "chat": "b820c6a1230cd4e12ba7f673ff2d7e80b41f375d75bf5dcee1fc10f276b30646"
+}

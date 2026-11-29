@@ -1,0 +1,153 @@
+{
+  "items": [
+    {
+      "id": "d195d2f1-8bd7-57bc-9332-2243e3875e31",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T07:41:12.044508Z",
+      "text": "good morning. three things are open today:\n\n- the referee report is due monday\n- the passport form still needs a photo\n- marta asked whether thursday’s seminar can move",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "1c393c9d-f5cc-5750-9444-51577aa87363",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T11:19:03.551730Z",
+      "text": "what does the passport photo need?",
+      "workspace_block": null,
+      "ref": {
+        "kind": "todo",
+        "id": "ecb53fad-4170-5164-bdac-b2cf8d3cf5fe"
+      },
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "5698d8cf-f850-509b-b0e3-48303cfa7d74",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T11:20:27.876119Z",
+      "text": "the photo must be 50 by 70 mm, taken within six months, on a plain white ground ([the passport office’s email · 24 nov](#source-1)).",
+      "workspace_block": null,
+      "ref": {
+        "kind": "todo",
+        "id": "ecb53fad-4170-5164-bdac-b2cf8d3cf5fe"
+      },
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "146ee37c-31f2-5a42-9d6e-5d352abae75b",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T12:05:00.817342Z",
+      "text": "marta wrote back: thursday after two works for her too. nothing for you to do.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "c4bdb3aa-ca28-5d85-a8de-502ab697fccb",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T12:47:09.812605Z",
+      "text": "the passport office opens monday at 08:30. i set a reminder for 08:25.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "4f6e7eeb-8af2-53b3-8434-96145c774320",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T13:31:40.455818Z",
+      "text": "the worker finished the literature pull: 14 papers, 3 of them cite the replication. the reading list is on the shelf.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [
+        {
+          "kind": "view",
+          "slug": "reading-list-december",
+          "rev": "91bd3ad70afca615203838da3d858e60dda12f90"
+        }
+      ],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "945ed8f4-de0e-5af8-984a-f4d1a78265bb",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T14:12:26.907731Z",
+      "text": "the clinic moved wednesday’s dentist appointment to 15:30. your calendar already shows the new time.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    }
+  ],
+  "next_before": null,
+  "new": [
+    "146ee37c-31f2-5a42-9d6e-5d352abae75b",
+    "c4bdb3aa-ca28-5d85-a8de-502ab697fccb",
+    "4f6e7eeb-8af2-53b3-8434-96145c774320",
+    "945ed8f4-de0e-5af8-984a-f4d1a78265bb"
+  ],
+  "new_total": 4,
+  "owed": [],
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
+}

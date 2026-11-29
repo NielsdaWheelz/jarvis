@@ -1,0 +1,86 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "57c4d14dbf7b8681d0cfb22db25a6a255e72936be53719e3eeb31672db9b1d81",
+          "body": "presence.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages?before=2026-11-27T10%3A02%3A41.411870%2B00%3A00~message~6cb0a1cc-f8e9-51bc-9f94-8ec7ce5846c3",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages-older.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts",
+      "then": [
+        {
+          "status": 200,
+          "body": "artifacts.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/pending",
+      "then": [
+        {
+          "status": 200,
+          "body": "pending.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=0AH3kQ7mZpR2xUk9PVA",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=root",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?recent=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-recent.json",
+          "holdMillis": 0
+        }
+      ]
+    }
+  ]
+}

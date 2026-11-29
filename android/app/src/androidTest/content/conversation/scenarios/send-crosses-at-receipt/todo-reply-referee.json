@@ -1,0 +1,17 @@
+{
+  "record": {
+    "id": "4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6",
+    "title": "reply to the referee",
+    "state": "next_up",
+    "due_date": "2026-11-30",
+    "wake_id": null,
+    "wake_at": null,
+    "repeat": null,
+    "wake_until": null,
+    "updated_at": "2026-11-27T17:55:29.880911Z",
+    "content": "report due monday 30 november. the manuscript and the three cited papers are in drive under referee, november.",
+    "created_at": "2026-11-27T17:55:29.880911Z"
+  },
+  "as_of": "2026-11-28T14:30:01.502288Z",
+  "timezone": "UTC"
+}

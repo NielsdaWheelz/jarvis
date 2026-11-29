@@ -53,7 +53,7 @@ this amends:
   the page. a retry that is permanently refused (422) can never be cleared.
 - **phone browsers cannot type a newline.** enter sends.
 - **android hides jarvis while you answer him.** writing swaps the whole screen
-  for `DraftComposer`. [home](../../android/app/src/main/java/dev/niels/jarvis/Home.kt)
+  for `DraftComposer`. [home](https://github.com/NielsdaWheelz/jarvis/blob/9a04235df590453356960c31ba8e6c30bbff91c7/android/app/src/main/java/dev/niels/jarvis/Home.kt)
 - **android's scheme was never finished.** dividers are material's
   purple-grey, dialogs lavender, errors a second red. `open exact message` and
   a divider follow every message.

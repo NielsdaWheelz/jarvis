@@ -1,0 +1,217 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "2d6a074ff3999bc277d9c16d6a005b748e0d2476f797ee4920df632ffd620ec2",
+          "body": "presence.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages?before=2026-10-29T07%3A00%3A42.410642%2B00%3A00~message~b1218a36-a054-405b-a21e-f174fd230d9d",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages-2.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/0a685639-b4ad-4fa7-842c-4d526571a4e3",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-m15.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/4995fa43-60e4-4526-b529-4432bd4287a5",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-m31.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/e8a1ec0b-1d94-490f-86f5-4f6b3bf0813c",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-m12.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/1bdf0b1b-bf11-4b24-9816-1d0798aa97a4",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-m33.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/ddf10941-7936-407d-8ed2-8cf399ce4e3e",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-m22.json",
+          "holdMillis": 1500
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos?all=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "todos.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/e59e59eb-64cb-4f49-be41-cb4e269454bb",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-expense.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/e59e59eb-64cb-4f49-be41-cb4e269454bb/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "results-expense.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/95477204-9cf1-4c18-93da-4332234083ca",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-council.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/95477204-9cf1-4c18-93da-4332234083ca/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "results-council.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-briefing.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/61c0861c-d1ec-41a8-b881-cce7ec8e85bf/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "results-briefing.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/61c0861c-d1ec-41a8-b881-cce7ec8e85bf/results?before=2026-10-10T06%3A00%3A23.260181%2B00%3A00~message~b93b8935-21e0-4d59-8867-da93e38b0cbf",
+      "then": [
+        {
+          "status": 200,
+          "body": "results-briefing-2.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/home",
+      "then": [
+        {
+          "status": 200,
+          "body": "home.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts",
+      "then": [
+        {
+          "status": 200,
+          "body": "artifacts.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts/reading-list-for-the-spring-term-seminar",
+      "then": [
+        {
+          "status": 200,
+          "body": "work-reading-list-for-the-spring-term-seminar.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/artifacts/reading-list-for-the-spring-term-seminar/85a260713cb3039c394a1f4c72dd7c1e1c2b064c/discussion",
+      "then": [
+        {
+          "status": 200,
+          "body": "discussion-reading-list-for-the-spring-term-seminar.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/push/phone",
+      "then": [
+        {
+          "status": 200,
+          "etag": "343bb644-4f30-4d47-8513-17d54b0112f2",
+          "body": "phone.json",
+          "holdMillis": 0
+        }
+      ]
+    }
+  ]
+}

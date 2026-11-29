@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "message_id": "82bdfc7d-1912-4d62-a5bb-a7e6309bfd0a",
+      "at": "2026-10-09T06:00:22.252262Z",
+      "label": "three meetings today, the first at 10:00",
+      "file_ref": null
+    },
+    {
+      "message_id": "9d1be9ef-9c15-4bdf-960b-2ef5a9f89fad",
+      "at": "2026-10-08T06:00:21.244343Z",
+      "label": "two meetings today, the first at 09:30",
+      "file_ref": null
+    },
+    {
+      "message_id": "aae528d1-28f2-4840-a9f5-4405ddc25bfe",
+      "at": "2026-10-07T06:00:20.236424Z",
+      "label": "one meeting today, at 09:00",
+      "file_ref": null
+    },
+    {
+      "message_id": "eb7246e9-f41c-49ea-a26a-ffe046be0768",
+      "at": "2026-10-06T06:00:19.228505Z",
+      "label": "four meetings today, the first at 08:30",
+      "file_ref": null
+    }
+  ],
+  "next_before": null
+}

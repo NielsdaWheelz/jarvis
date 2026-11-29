@@ -1,0 +1,41 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/todos?all=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "../../../hours/scenarios/hours-dense-day/todos.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+      "then": [
+        {
+          "status": 200,
+          "body": "../../../hours/scenarios/hours-dense-day/todo-briefing.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/61c0861c-d1ec-41a8-b881-cce7ec8e85bf/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "../../../hours/scenarios/hours-dense-day/results-briefing.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/61c0861c-d1ec-41a8-b881-cce7ec8e85bf/results?before=2026-10-10T06%3A00%3A23.260181%2B00%3A00~message~b93b8935-21e0-4d59-8867-da93e38b0cbf",
+      "then": [
+        {
+          "status": 200,
+          "body": "../../../hours/scenarios/hours-dense-day/results-briefing-2.json"
+        }
+      ]
+    }
+  ]
+}

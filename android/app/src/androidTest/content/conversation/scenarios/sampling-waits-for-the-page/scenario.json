@@ -1,0 +1,113 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "40e94ccb19851dea6ecc52682996feaeebf70ae77c0769dfcc27b8d79432549c",
+          "body": "presence.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/5698d8cf-f850-509b-b0e3-48303cfa7d74/sources/1",
+      "then": [
+        {
+          "status": 200,
+          "body": "source-1.json"
+        }
+      ]
+    },
+    {
+      "on": "POST /api/shown",
+      "then": [
+        {
+          "status": 204
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/5698d8cf-f850-509b-b0e3-48303cfa7d74",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-sa-photo.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos?all=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "todos.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-renew-passport.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-renew-passport-results.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-reply-referee.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-reply-referee-results.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/8d3be741-3e25-5be4-80a0-46f31a35f770",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-three-papers.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/8d3be741-3e25-5be4-80a0-46f31a35f770/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-three-papers-results.json"
+        }
+      ]
+    }
+  ]
+}

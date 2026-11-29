@@ -1,0 +1,37 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "POST /api/shown",
+      "then": [
+        {
+          "status": 426
+        }
+      ]
+    },
+    {
+      "on": "POST /api/shown/clear",
+      "then": [
+        {
+          "status": 426
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 503
+        }
+      ]
+    },
+    {
+      "on": "PUT /api/messages/*",
+      "then": [
+        {
+          "status": 422
+        }
+      ]
+    }
+  ]
+}

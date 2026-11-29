@@ -1,0 +1,20 @@
+{
+  "id": "f80fdb50-b3c0-4fe4-82bc-f3d714ef9c07",
+  "message": {
+    "id": "f80fdb50-b3c0-4fe4-82bc-f3d714ef9c07",
+    "role": "owner",
+    "source": "web",
+    "at": "2026-11-28T14:30:21.947175Z",
+    "text": "resume",
+    "workspace_block": null,
+    "ref": null,
+    "present": null,
+    "sources": null,
+    "artifact_links": [],
+    "drafts": [],
+    "draft_revision_id": null,
+    "draft_revision_error": null,
+    "files": [],
+    "proposals": []
+  }
+}

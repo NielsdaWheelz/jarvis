@@ -1,0 +1,17 @@
+{
+  "record": {
+    "id": "8d3be741-3e25-5be4-80a0-46f31a35f770",
+    "title": "summary of the three papers",
+    "state": "doing_now",
+    "due_date": null,
+    "wake_id": null,
+    "wake_at": null,
+    "repeat": null,
+    "wake_until": null,
+    "updated_at": "2026-11-28T13:07:12.318406Z",
+    "content": "one page per paper: claim, sample, the thin spot. for the referee report.",
+    "created_at": "2026-11-28T13:07:12.318406Z"
+  },
+  "as_of": "2026-11-28T14:30:01.502288Z",
+  "timezone": "UTC"
+}

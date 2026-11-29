@@ -1,63 +1,12 @@
 package dev.niels.jarvis
 
-import android.animation.ValueAnimator
 import android.os.SystemClock.elapsedRealtime
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.ExperimentalAnimationApi
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.SeekableTransitionState
-import androidx.compose.animation.core.Transition
-import androidx.compose.animation.core.rememberTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.MotionDurationScale
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -65,13 +14,8 @@ import java.io.IOException
 import java.time.DateTimeException
 import java.time.Duration
 import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
@@ -116,21 +60,21 @@ private data class OwnerWork(val phase: Phase, val ahead: Int)
 private data class Sample(
     val at: Instant, val phase: Phase, val until: Instant?, val reason: String?,
     val draining: Boolean, val work: WorkSample?, val owner: OwnerWork?,
-    val workers: Int, val owed: List<Route.Message>, val chat: String,
+    val workers: Int, val owed: List<String>,
 ) {
-    val statusWords get() = when (phase) {
+    fun statusWords(spoken: Boolean = false): String = when (phase) {
         Phase.PAUSED -> if (draining) "pausing" else "paused"
         Phase.STANDBY -> if (reason == "quota") {
-            "out of quota" + (until?.let { " · reset reported ${shortTime(it)}" } ?: "")
-        } else "can't reach the model" + (until?.let { " · next try ${shortTime(it)}" } ?: "")
-        Phase.RETRYING -> "next try ${shortTime(checkNotNull(until))}"
+            "out of quota" + (until?.let { " · reset reported ${at(it, spoken = spoken)}" } ?: "")
+        } else "can't reach the model" + (until?.let { " · next try ${at(it, spoken = spoken)}" } ?: "")
+        Phase.RETRYING -> "next try ${at(checkNotNull(until), spoken = spoken)}"
         else -> ""
     }
 
     val tailWords get() = when (owner?.phase) {
         Phase.WORKING -> work?.takeIf { it.forOwner }?.words ?: "working"
         Phase.QUEUED -> if (owner.ahead > 0 || work != null) "received · after current work" else "received"
-        Phase.STANDBY, Phase.RETRYING, Phase.PAUSED -> statusWords
+        Phase.STANDBY, Phase.RETRYING, Phase.PAUSED -> statusWords()
         else -> null
     }
 
@@ -163,22 +107,26 @@ private data class Sample(
             val queued = getJSONObject("queued")
             val workers = getInt("workers")
             require(queued.getInt("you") >= 0 && queued.getInt("other") >= 0 && workers >= 0)
+            getString("chat") // required by the presence contract
             val owed = getJSONArray("owed").objects().map {
                 when (it.getString("kind")) {
                     "approval", "owner_input" -> {
                         val href = it.getString("href")
                         val id = href.removePrefix("/m/")
                         require(href == "/m/$id" && canonicalUuid(id))
-                        Route.Message(id)
+                        id
                     }
                     else -> throw IllegalArgumentException("invalid owed kind")
                 }
             }
             Sample(Instant.parse(getString("as_of")), phase, until, reason, draining, work, owner,
-                workers, owed, getString("chat"))
+                workers, owed)
         }
     }
 }
+
+private fun lastHeardWords(heard: Instant?, spoken: Boolean = false) =
+    heard?.let { "last heard ${at(it, spoken = spoken)}" } ?: "not heard yet"
 
 internal data class PresenceTail(
     val words: String,
@@ -214,8 +162,9 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val unpaired = mutableSetOf<String>()
 
-    val hasReading get() = sample != null && !stale
+    val owed: List<String> get() = sample?.owed.orEmpty()
     val control get() = if (sample?.phase == Phase.PAUSED) OwnerControl.RESUME else OwnerControl.PAUSE
+    val hasReading get() = sample != null && !stale
     val mark get() = when {
         stale -> PresenceMark.NONE
         sample?.phase == Phase.PAUSED -> PresenceMark.REST
@@ -228,8 +177,8 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     }
     val legend get() = when (mark) {
         PresenceMark.NONE -> if (stale) lastHeardWords(lastHeard) else ""
-        PresenceMark.REST -> sample?.statusWords.orEmpty()
-        PresenceMark.OWNER -> sample?.work?.words.orEmpty()
+        PresenceMark.REST -> sample?.statusWords().orEmpty()
+        PresenceMark.OWNER -> ""
         PresenceMark.QUIET -> sample?.work?.let { work ->
             listOfNotNull(work.triggerWords, work.words).joinToString(" · ")
         } ?: sample?.workers?.let { if (it == 1) "1 worker running" else "$it workers running" }.orEmpty()
@@ -237,24 +186,29 @@ internal class Presence(private val receiptPending: () -> Boolean) {
         PresenceMark.RECEIVED -> ""
     }
     val description get() = when (mark) {
-        PresenceMark.NONE -> legend
-        PresenceMark.OWNER -> "jarvis is $legend for you"
+        PresenceMark.NONE -> if (stale) "jarvis, ${lastHeardWords(lastHeard, spoken = true)}" else "jarvis"
+        PresenceMark.OWNER -> when (val words = sample?.work?.words) {
+            null, "thinking" -> "jarvis is thinking about your message"
+            "working" -> "jarvis is working on your message"
+            else -> "jarvis is $words for you"
+        }
         PresenceMark.RECEIVED -> "jarvis has received your message"
         PresenceMark.OWED -> "jarvis is waiting on you"
-        PresenceMark.REST -> when (sample?.phase) {
-            Phase.PAUSED -> "jarvis is $legend"
-            Phase.STANDBY -> if (sample?.reason == "quota") "jarvis is $legend" else "jarvis $legend"
-            else -> "jarvis will try again at ${sample?.until?.let(::shortTime).orEmpty()}"
+        PresenceMark.REST -> {
+            val state = sample?.statusWords(spoken = true).orEmpty().replace(" · ", ", ")
+            when {
+                sample?.phase == Phase.RETRYING -> "jarvis is retrying, $state"
+                sample?.reason == "unavailable" -> "jarvis $state"
+                else -> "jarvis is $state"
+            }
         }
-        PresenceMark.QUIET -> sample?.work?.let {
-            "jarvis is ${it.words}" + (it.triggerWords?.let { trigger -> " · $trigger" } ?: "")
-        } ?: if (sample?.workers == 1) "1 worker is running" else "${sample?.workers} workers are running"
-    }
-
-    fun nextOwed(current: Route): Route.Message? {
-        val owed = sample?.owed.orEmpty()
-        val next = owed.indexOfFirst { it == current } + 1
-        return owed.getOrNull(if (next < owed.size) next else 0)
+        PresenceMark.QUIET -> sample?.work?.let { work ->
+            val trigger = when (val words = work.triggerWords) {
+                "a result came back" -> "after a result came back"
+                else -> words
+            }
+            if (trigger == null) "jarvis is ${work.words}, unprompted" else "$trigger, jarvis is ${work.words}"
+        } ?: "jarvis has $legend"
     }
 
     private fun announce(words: String) {
@@ -287,12 +241,16 @@ internal class Presence(private val receiptPending: () -> Boolean) {
         val headers = etag?.let { mapOf("If-None-Match" to it) }.orEmpty()
         val (code, payload, tag) = try {
             withContext(Dispatchers.IO) {
-                api.request("/api/presence", headers = headers, retryAuthentication = false, timeoutMillis = readMillis)
+                api.request("/api/presence", headers = headers, timeoutMillis = readMillis)
                     .use { response ->
+                        if (response.code == 426) throw ViewerUpdateRequired()
                         val decoded = if (response.code == 200) Sample.decode(response.json()) else null
                         Triple(response.code, decoded, response.header("ETag"))
                     }
             }
+        } catch (update: ViewerUpdateRequired) {
+            history.rejectAccess(update)
+            return null
         } catch (signedOut: SignInRequired) {
             history.rejectAccess(signedOut)
             markStale()
@@ -308,7 +266,10 @@ internal class Presence(private val receiptPending: () -> Boolean) {
         } ?: Triple(0, null, null)
         val checked = when (code) {
             304 -> sample
-            200 -> payload?.takeIf { tag != null && tag.startsWith('"') && tag.endsWith('"') }?.also { etag = tag }
+            200 -> payload?.takeIf { tag != null && tag.startsWith('"') && tag.endsWith('"') }?.also {
+                etag = tag
+                refreshAll = true
+            }
             404 -> {
                 unsupported = true
                 etag = null
@@ -333,7 +294,7 @@ internal class Presence(private val receiptPending: () -> Boolean) {
         }
         if (sample?.phase != checked.phase) {
             when (checked.phase) {
-                Phase.STANDBY -> announce(checked.statusWords.substringBefore(" · "))
+                Phase.STANDBY -> announce(checked.statusWords().substringBefore(" · "))
                 Phase.RETRYING -> announce("retrying")
                 Phase.PAUSED -> announce("paused")
                 else -> Unit
@@ -350,7 +311,6 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     suspend fun poll(api: HomeApi, history: ChatHistory, page: suspend (String?, Long?) -> ChatPage) {
         unsupported = false
         var readVisit: Int? = null
-        var pairedToken: String? = null
         while (true) {
             val began = elapsedRealtime()
             val sampledEpoch = receiptEpoch
@@ -372,15 +332,13 @@ internal class Presence(private val receiptPending: () -> Boolean) {
             }
             val visit = history.visit
             val revisit = refreshAll || readVisit != visit
-            val tokenChanged = checked != null && checked.chat != pairedToken
             refreshAll = false
-            val paired = history.refresh(revisit, recheckRetained = tokenChanged) { before ->
+            val paired = history.refresh(revisit) { before ->
                 page(before, readMillis)
             }
             var arrivals = emptySet<String>()
             if (paired) {
                 readVisit = visit
-                if (checked != null) pairedToken = checked.chat
                 val read = checkNotNull(history.latest.data)
                 arrivals = read.arrivals
                 unpaired += arrivals
@@ -406,11 +364,6 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     }
 }
 
-internal fun shortTime(at: Instant): String =
-    DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(at)
-
-private fun lastHeardWords(at: Instant?): String = at?.let { "last heard ${shortTime(it)}" } ?: "not connected"
-
 @Composable
 internal fun ObservePresence(
     api: HomeApi, presence: Presence, history: ChatHistory, page: suspend (String?, Long?) -> ChatPage,
@@ -418,168 +371,5 @@ internal fun ObservePresence(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, api, presence, history, page) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { presence.poll(api, history, page) }
-    }
-}
-
-// Presence supplies its own reduced-motion durations, including at system scale zero.
-private object PresenceMotionTime : MotionDurationScale {
-    override val scaleFactor = 1f
-}
-
-@Composable
-internal fun <T> rememberPresenceTransition(target: T, label: String): Transition<T> {
-    val driver = remember { SeekableTransitionState(target) }
-    val transition = rememberTransition(driver, label = label)
-    LaunchedEffect(target) {
-        withContext(PresenceMotionTime) { driver.animateTo(target) }
-    }
-    return transition
-}
-
-@Composable
-internal fun PresenceWordmark(
-    presence: Presence, selected: Boolean, openHome: () -> Unit, activate: () -> Unit,
-    reveal: (Boolean) -> Unit,
-) {
-    val mark = presence.mark
-    val wordmarkOpacity by rememberPresenceTransition(presence.stale, "wordmark")
-        .animateFloat(transitionSpec = { tween(if (ValueAnimator.areAnimatorsEnabled()) 600 else 120) }, label = "ink") {
-            if (it) .65f else 1f
-        }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).clickable(role = Role.Button, onClick = openHome)
-                .padding(start = 12.dp, end = 3.dp).semantics {
-                    this.selected = selected
-                    if (presence.description.isNotEmpty()) stateDescription = presence.description
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("jarvis", modifier = Modifier.alpha(wordmarkOpacity),
-                style = MaterialTheme.typography.titleLarge.copy(fontFamily = ChatDisplay))
-        }
-        val control = if (mark == PresenceMark.NONE) Modifier else Modifier.onFocusChanged { reveal(it.isFocused) }
-            .clickable(role = Role.Button, onClick = activate)
-            .semantics { contentDescription = presence.description }
-        Box(Modifier.size(48.dp).then(control), contentAlignment = Alignment.CenterStart) {
-            if (presence.hasReading) {
-                Box(Modifier.offset(x = (-8).dp, y = 3.dp)) { PresencePoint(mark, presence.beat) }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun PresenceDivider(presence: Presence, revealed: Boolean) {
-    val legend = presence.legend.takeUnless { presence.mark == PresenceMark.OWNER && !revealed }.orEmpty()
-    Box(Modifier.fillMaxWidth().height(1.dp)) {
-        HorizontalDivider()
-        if (legend.isNotEmpty()) {
-            Text(legend, modifier = Modifier.padding(start = 12.dp, end = 12.dp)
-                .wrapContentHeight(Alignment.CenterVertically, unbounded = true)
-                .background(MaterialTheme.colorScheme.background).padding(horizontal = 4.dp),
-                maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelLarge.copy(fontFamily = ChatDisplay, fontStyle = FontStyle.Italic))
-        }
-        // Stable live region; the graphics and their changing descriptions stay quiet.
-        Text(presence.announcement, modifier = Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            color = Color.Transparent)
-    }
-    Spacer(Modifier.height(8.dp))
-}
-
-@OptIn(ExperimentalAnimationApi::class)
-@Composable
-private fun PresencePoint(mark: PresenceMark, beat: Long) {
-    val reduced = !ValueAnimator.areAnimatorsEnabled()
-    val colors = MaterialTheme.colorScheme
-    rememberPresenceTransition(mark, "presence shape").Crossfade(animationSpec = tween(if (reduced) 120 else 240)) { shape ->
-        if (shape == PresenceMark.OWED) {
-            Text("¶", color = rubric(), style = MaterialTheme.typography.titleLarge.copy(fontFamily = ChatDisplay))
-        } else {
-            val scale = remember { Animatable(1f) }
-            val echo = remember { Animatable(0f) }
-            val opacity = remember { Animatable(1f) }
-            val owner = shape == PresenceMark.OWNER
-            val quiet = shape == PresenceMark.QUIET
-            LaunchedEffect(shape, beat, reduced) {
-                if (shape != mark || !(owner || quiet)) return@LaunchedEffect
-                withContext(PresenceMotionTime) {
-                    scale.snapTo(if (quiet) .86f else 1f)
-                    echo.snapTo(0f)
-                    opacity.snapTo(1f)
-                    if (reduced) {
-                        if (owner) {
-                            opacity.animateTo(.45f, tween(450))
-                            opacity.animateTo(1f, tween(450))
-                        }
-                    } else coroutineScope {
-                        launch {
-                            scale.animateTo(if (owner) 1.34f else 1.06f,
-                                tween(if (owner) 132 else 224, easing = CubicBezierEasing(.2f, 0f, 0f, 1f)))
-                            scale.animateTo(if (owner) 1f else .86f,
-                                tween(if (owner) 1068 else 1376, easing = CubicBezierEasing(.3f, 0f, .1f, 1f)))
-                        }
-                        launch {
-                            echo.animateTo(1f, tween(if (owner) 1800 else 2000,
-                                easing = CubicBezierEasing(.15f, .6f, .25f, 1f)))
-                        }
-                    }
-                }
-            }
-            Canvas(Modifier.size(24.dp)) {
-                val radius = 3.dp.toPx()
-                when (shape) {
-                    PresenceMark.OWNER, PresenceMark.QUIET -> {
-                        val color = if (owner) colors.primary else colors.onSurfaceVariant
-                        val t = echo.value
-                        if (!reduced && t > 0f && t < 1f) {
-                            drawCircle(color, radius * (1f + t * if (owner) 3.4f else 2f),
-                                alpha = (1f - t) * if (owner) .85f else .5f)
-                        }
-                        drawCircle(color, radius * scale.value, alpha = opacity.value)
-                    }
-                    PresenceMark.RECEIVED, PresenceMark.REST -> drawCircle(
-                        if (shape == PresenceMark.RECEIVED) colors.primary else colors.onSurfaceVariant,
-                        radius, style = Stroke(1.dp.toPx()),
-                    )
-                    else -> Unit
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ProvisionalReply(tail: PresenceTail, beat: Long) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var now by remember { mutableLongStateOf(elapsedRealtime()) }
-    LaunchedEffect(lifecycle, tail.started, tail.frozen) {
-        if (tail.started != null && tail.frozen == null) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                now = elapsedRealtime()
-                delay(1000)
-            }
-        }
-    }
-    val seconds = tail.started?.let { ((tail.frozen ?: now) - it) / 1000 }
-    val reduced = !ValueAnimator.areAnimatorsEnabled()
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        val digits = if (seconds != null && seconds >= 20) "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}" else ""
-        MessageStamp("jarvis", digits, timeAlpha = if (tail.lastHeard != null) .55f else 1f)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (tail.mark == PresenceMark.NONE) Spacer(Modifier.size(24.dp))
-            else PresencePoint(tail.mark, beat)
-            rememberPresenceTransition(tail.words, "presence words").AnimatedContent(transitionSpec = {
-                (fadeIn(tween(if (reduced) 120 else 220, delayMillis = if (reduced) 0 else 140)) togetherWith
-                    fadeOut(tween(if (reduced) 120 else 140))).using(null)
-            }) {
-                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = ChatMurmur)
-            }
-        }
-        tail.lastHeard?.let {
-            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-        }
     }
 }

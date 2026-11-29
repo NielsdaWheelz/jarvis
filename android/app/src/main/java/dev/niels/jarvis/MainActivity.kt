@@ -1,34 +1,29 @@
 package dev.niels.jarvis
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import java.io.IOException
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.first
 import org.json.JSONException
 
 internal class HomeVisits : ViewModel() {
-    val todos = mutableMapOf<String, TodoReads>()
+    val todos = TodoReads()
     private var chat: ChatHistory? = null
 
     fun chat(api: HomeApi, reports: ShownReports, notices: PhoneNotices) =
@@ -36,12 +31,15 @@ internal class HomeVisits : ViewModel() {
 }
 
 class MainActivity : ComponentActivity() {
-    private val destination = MutableStateFlow<Intent?>(null)
+    private val destinations = Channel<Intent>(Channel.UNLIMITED)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val initial = intent.data?.let(Routes::parse) ?: Route.Home
+        if (savedInstanceState == null && (initial is Route.Mail || intent.getBooleanExtra("chat", false))) {
+            destinations.trySend(intent)
+        }
         val visits = ViewModelProvider(this)[HomeVisits::class.java]
         val notices = PhoneNotices.get(this)
         notices.foreground(false)
@@ -61,23 +59,17 @@ class MainActivity : ComponentActivity() {
                             unresolved.removeAll(page.messages.map { it.id }.toSet())
                             cursor = page.before
                         }
-                    } catch (_: IOException) {
-                        // Preserve an alert when the server cannot establish whether it was shown.
+                    } catch (failure: IOException) {
+                        // Keep the alert when its history is unavailable. A viewer refusal also applies to the shell.
+                        if (failure is SignInRequired || failure is ViewerUpdateRequired) chat.rejectAccess(failure)
                     } catch (_: JSONException) {
                         // Preserve an alert when the page cannot be read.
                     }
                 }
                 notices.finishStartup()
             }
-            val start = Routes.url(initial).toString()
-            var trail by rememberSaveable {
-                val visits = arrayListOf<String>()
-                if (initial is Route.Artifact) visits.add(Routes.url(Route.Artifacts).toString())
-                visits.add(start)
-                mutableStateOf(visits)
-            }
-            val holder = rememberSaveableStateHolder()
-            val incoming by destination.collectAsState()
+            val trail = rememberSaveable(saver = Trail.saver) { Trail.open(initial) }
+            val incoming = remember { destinations.receiveAsFlow() }
             val access = remember { Access.get(this@MainActivity) }
             val drafts = remember { Drafts.get(this@MainActivity) }
             val authRevision by access.revision.collectAsState()
@@ -112,69 +104,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            var openDock by rememberSaveable { mutableStateOf(intent.getBooleanExtra("chat", false)) }
-
-            // a repeated address is a new visit. back restores the actual origin.
-            val depth = trail.lastIndex
-            val address = trail.last()
-            val visit = "$depth $address"
-            // A custom tab may have checkpointed this active visit. Drop its saved
-            // snapshot after the provider leaves composition if the stack removed it.
-            DisposableEffect(visit) {
-                onDispose {
-                    if (trail.getOrNull(depth) != address) {
-                        holder.removeState(visit)
-                        visits.todos.remove(visit)
-                    }
-                }
-            }
-
-            fun navigate(route: Route) {
-                if (route is Route.Mail) {
-                    if (!Routes.openInBrowser(this, route)) {
-                        Toast.makeText(this, "could not open this draft in a browser", Toast.LENGTH_LONG).show()
-                    }
-                    return
-                }
-                trail = ArrayList(trail + Routes.url(route).toString())
-            }
-
-            fun resolve(route: Route) {
-                trail = ArrayList(trail.dropLast(1) + Routes.url(route).toString())
-            }
-
-            fun back() {
-                if (trail.size > 1) {
-                    trail = ArrayList(trail.dropLast(1))
-                }
-            }
-
-            LaunchedEffect(incoming) {
-                incoming?.let { request ->
-                    request.data?.let(Routes::parse)?.let(::navigate)
-                    if (request.getBooleanExtra("chat", false)) openDock = true
-                    destination.value = null
-                }
-            }
-            BackHandler(enabled = trail.size > 1, onBack = ::back)
-            holder.SaveableStateProvider(visit) {
-                JarvisHome(
-                    entry = Routes.parse(Uri.parse(address)) ?: Route.Home,
-                    onNavigate = ::navigate, onResolve = ::resolve,
-                    todoReads = { visits.todos.getOrPut(visit, ::TodoReads) },
-                    history = chat, notices = notices,
-                    onBack = if (trail.size > 1) ::back else null,
-                    api = api, authRevision = authRevision, presence = presence,
-                    drafts = drafts, readPage = { readPage(it, null) },
-                    confirmReceipt = confirmReceipt,
-                    openDock = openDock, dockOpened = { openDock = false },
-                )
-            }
+            Shell(trail, incoming, api, chat, notices, visits.todos,
+                drafts, authRevision, presence, { readPage(it, null) }, confirmReceipt)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        destination.value = intent
+        destinations.trySend(intent)
     }
 }

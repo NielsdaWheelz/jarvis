@@ -1,0 +1,47 @@
+{
+  "items": [
+    {
+      "id": "c379ce58-a397-4c09-9ad4-067dca178d63",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T14:21:07.318204+00:00",
+      "text": "the boiler service is booked for tuesday at 09:00. the technician asked that the hall cupboard be cleared beforehand.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "5d0f8a2e-3b1c-4e6f-9a7d-2c8b1e4f6a03",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T14:30:04.207551+00:00",
+      "text": "thanks. i'll clear the cupboard on monday.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    }
+  ],
+  "next_before": null,
+  "new": [
+    "c379ce58-a397-4c09-9ad4-067dca178d63"
+  ],
+  "new_total": 1,
+  "owed": [],
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
+}

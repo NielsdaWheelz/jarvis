@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "message_id": "331e0f33-eb93-4e6a-8078-3bf03fceff39",
+      "at": "2026-11-26T10:12:03.884120Z",
+      "label": "filed the hotel and train receipts; the taxi receipt is still missing",
+      "file_ref": {
+        "id": "1Qx7m2VbT9aKcL4dRp0sWnEuYh3fGjZiO",
+        "kind": "drive_file",
+        "page": null,
+        "subject": "109876543210987654321"
+      }
+    },
+    {
+      "message_id": "54efc3e7-5501-41f9-924e-b4b5a25f48be",
+      "at": "2026-11-20T15:40:51.660413Z",
+      "label": "the firm's taxi receipts come by email within five working days",
+      "file_ref": null
+    }
+  ],
+  "next_before": null
+}

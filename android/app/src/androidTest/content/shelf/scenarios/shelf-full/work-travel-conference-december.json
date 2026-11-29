@@ -1,0 +1,21 @@
+{
+  "slug": "travel-conference-december",
+  "current": "f15b624edfd97b48e239f03b6cfd0efc1b1ce877",
+  "editions": [
+    {
+      "rev": "f15b624edfd97b48e239f03b6cfd0efc1b1ce877",
+      "title": "travel for the conference, 9–11 december",
+      "description": "flights, hotel and the programme, on one page",
+      "change": "adds the hotel near the venue",
+      "published_at": "2026-11-28T13:02:41.551203Z"
+    },
+    {
+      "rev": "7a90c3953f2a155723824837d87281ad2dca5746",
+      "title": "travel for the conference, 9–11 december",
+      "description": "flights, hotel and the programme, on one page",
+      "change": null,
+      "published_at": "2026-11-27T18:20:10.004451Z"
+    }
+  ],
+  "timezone": "America/New_York"
+}

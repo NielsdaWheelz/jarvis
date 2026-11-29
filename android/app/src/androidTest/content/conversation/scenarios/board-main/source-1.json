@@ -1,0 +1,45 @@
+{
+  "state": "available",
+  "kind": "mail",
+  "observed_at": "2026-11-28T14:04:38.912006Z",
+  "coverage": {
+    "kind": "excerpt",
+    "omissions": [],
+    "passage": "matched"
+  },
+  "fields": [
+    {
+      "label": "from",
+      "value": "Marta Ruiz <marta.ruiz@example.org>"
+    },
+    {
+      "label": "to",
+      "value": "me@example.org"
+    },
+    {
+      "label": "date",
+      "value": "Thu, 26 Nov 2026 16:02:11 +0000"
+    },
+    {
+      "label": "subject",
+      "value": "Re: seminar room"
+    }
+  ],
+  "segments": [
+    {
+      "part": "mime1.0.70a4de0ccdef84d4c7ff14fa31fac97d3ffe2e44afae8ea88724250603195b27",
+      "digest": "17ed5c62eb34d4f8a7ba2a3737b02c5f31bc5ade2a1c13e0be8e1cb592cb2df3",
+      "observed_at": "2026-11-28T14:04:38.912006Z",
+      "start": 0,
+      "end": 196,
+      "text": "Thursday afternoon works for everyone I asked. Room 204 is free from two until five, and I can hold it until Friday if you confirm by then.\n\nThe projector in 204 is the old one; bring the adapter."
+    }
+  ],
+  "focus": {
+    "part": "mime1.0.70a4de0ccdef84d4c7ff14fa31fac97d3ffe2e44afae8ea88724250603195b27",
+    "digest": "17ed5c62eb34d4f8a7ba2a3737b02c5f31bc5ade2a1c13e0be8e1cb592cb2df3",
+    "start": 47,
+    "end": 83
+  },
+  "original_url": null
+}

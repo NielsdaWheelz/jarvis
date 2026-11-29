@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "slug": "reading-list-december",
+      "current": "e2d41777e7b2fe19be929cb7f2b8e04a140a2bf3",
+      "title": "reading list, december",
+      "description": "five books and three essays for the break",
+      "edition_count": 6,
+      "last_published_at": "2026-11-28T14:30:04.551203Z"
+    },
+    {
+      "slug": "seminar-autumn-term",
+      "current": "a41f09939304f0d8ea972b4c7f164313b5b67171",
+      "title": "the seminar, autumn term",
+      "description": "the plan for ten weeks, with the three readings and their pages",
+      "edition_count": 3,
+      "last_published_at": "2026-11-28T11:48:09.312455Z"
+    },
+    {
+      "slug": "referee-notes",
+      "current": "0c2e77815ace2197d80b68d5381a5d19840de712",
+      "title": "notes for the referee",
+      "description": "what to say about the second revision",
+      "edition_count": 1,
+      "last_published_at": "2026-11-26T15:12:40.004417Z"
+    }
+  ],
+  "timezone": "Europe/London"
+}

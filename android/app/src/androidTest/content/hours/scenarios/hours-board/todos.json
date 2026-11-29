@@ -1,0 +1,31 @@
+{
+  "as_of": "2026-11-28T14:30:00.412907Z",
+  "timezone": "Europe/London",
+  "today": "2026-11-28",
+  "offset": 0,
+  "total": 3,
+  "backlog_remaining": 0,
+  "items": [
+    {
+      "id": "80648414-d738-4607-9db1-4359d758294e",
+      "title": "renew passport",
+      "state": "next_up",
+      "due_date": "2026-11-28",
+      "section": "due"
+    },
+    {
+      "id": "371e7250-ebc8-4a2e-a127-5c48149f3b59",
+      "title": "reply to the referee",
+      "state": "next_up",
+      "due_date": "2026-11-30",
+      "section": "next_deadline"
+    },
+    {
+      "id": "a1fa03cf-c62a-44ce-a8c7-b747bed02608",
+      "title": "summary of the three papers",
+      "state": "doing_now",
+      "due_date": null,
+      "section": "doing_now"
+    }
+  ]
+}

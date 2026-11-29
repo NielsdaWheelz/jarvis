@@ -1,0 +1,108 @@
+{
+  "items": [
+    {
+      "id": "d195d2f1-8bd7-57bc-9332-2243e3875e31",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T07:41:12.044508Z",
+      "text": "good morning. three things are open today:\n\n- the referee report is due monday\n- the passport form still needs a photo\n- marta asked whether thursday’s seminar can move",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "1c393c9d-f5cc-5750-9444-51577aa87363",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T11:19:03.551730Z",
+      "text": "what does the passport photo need?",
+      "workspace_block": null,
+      "ref": {
+        "kind": "todo",
+        "id": "ecb53fad-4170-5164-bdac-b2cf8d3cf5fe"
+      },
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "5698d8cf-f850-509b-b0e3-48303cfa7d74",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T11:20:27.876119Z",
+      "text": "the photo must be 50 by 70 mm, taken within six months, on a plain white ground ([the passport office’s email · 24 nov](#source-1)).",
+      "workspace_block": null,
+      "ref": {
+        "kind": "todo",
+        "id": "ecb53fad-4170-5164-bdac-b2cf8d3cf5fe"
+      },
+      "present": null,
+      "sources": [
+        {
+          "slot": 1,
+          "kind": "mail",
+          "state": "available"
+        }
+      ],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "868e047b-8bd4-58d7-9386-a76f45f908a9",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-28T14:11:38.660472Z",
+      "text": "the referee report is due monday, and nothing is written yet.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "877087a8-196c-58de-85a5-5648e45ca3f2",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T14:29:16.204417Z",
+      "text": "check my mail for the journal’s reply and put the new deadline in my calendar",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    }
+  ],
+  "next_before": null,
+  "new": [],
+  "new_total": 0,
+  "owed": [],
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
+}

@@ -1,0 +1,42 @@
+{
+  "slug": "reading-list-december",
+  "current": "91bd3a28498300c66d28f7c5ddeafdb3069a3649",
+  "editions": [
+    {
+      "rev": "91bd3a28498300c66d28f7c5ddeafdb3069a3649",
+      "title": "reading list, december",
+      "description": "five books and three essays for the break",
+      "change": "orders the books by length, shortest first",
+      "published_at": "2026-11-21T19:03:55.770081Z"
+    },
+    {
+      "rev": "3e7c55a1d04b8064213aeb3a4c6e5be22ae64e74",
+      "title": "reading list, december",
+      "description": "five books and three essays for the break",
+      "change": "corrects the publisher of the third essay",
+      "published_at": "2026-11-18T16:40:02.661215Z"
+    },
+    {
+      "rev": "3e7c55a1d04b2cc729efc3cbdf0a156156c9111d",
+      "title": "reading list, december",
+      "description": "five books and three essays for the break",
+      "change": "adds the essays on attention",
+      "published_at": "2026-11-18T08:12:30.118930Z"
+    },
+    {
+      "rev": "b80f1c5387d09d3b9534a90d379a22aad697c9ab",
+      "title": "reading list, december",
+      "description": "five books and three essays for the break",
+      "change": "drops the second volume; too long for december",
+      "published_at": "2026-11-09T07:55:31.204417Z"
+    },
+    {
+      "rev": "64ab2d5bf4d2d73824183d46e1714d1c6eb69873",
+      "title": "reading list, december",
+      "description": "five books and three essays for the break",
+      "change": null,
+      "published_at": "2026-11-02T20:14:09.881002Z"
+    }
+  ],
+  "timezone": "Europe/London"
+}

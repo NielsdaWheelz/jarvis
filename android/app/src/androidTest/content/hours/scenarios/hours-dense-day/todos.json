@@ -1,0 +1,164 @@
+{
+  "as_of": "2026-11-28T14:30:00.412907Z",
+  "timezone": "Europe/London",
+  "today": "2026-11-28",
+  "offset": 0,
+  "total": 22,
+  "backlog_remaining": 11,
+  "items": [
+    {
+      "id": "09f0a763-85ef-4c68-bcf7-1f335a77445d",
+      "title": "return the library books",
+      "state": "backlog",
+      "due_date": "2026-11-26",
+      "section": "due"
+    },
+    {
+      "id": "95477204-9cf1-4c18-93da-4332234083ca",
+      "title": "write to the council about the parking permit for the new flat before the old one lapses at the end of the month",
+      "state": "doing_now",
+      "due_date": "2026-11-27",
+      "section": "due"
+    },
+    {
+      "id": "96152341-05f4-4cf7-9bbc-855d230cf2ea",
+      "title": "pay the nursery's december invoice",
+      "state": "blocked",
+      "due_date": "2026-11-28",
+      "section": "due"
+    },
+    {
+      "id": "80648414-d738-4607-9db1-4359d758294e",
+      "title": "renew passport",
+      "state": "next_up",
+      "due_date": "2026-11-28",
+      "section": "due"
+    },
+    {
+      "id": "371e7250-ebc8-4a2e-a127-5c48149f3b59",
+      "title": "reply to the referee",
+      "state": "next_up",
+      "due_date": "2026-11-30",
+      "section": "next_deadline"
+    },
+    {
+      "id": "a1fa03cf-c62a-44ce-a8c7-b747bed02608",
+      "title": "summary of the three papers",
+      "state": "doing_now",
+      "due_date": null,
+      "section": "doing_now"
+    },
+    {
+      "id": "e1c1b24e-5c05-4535-95c7-cd697a47d15c",
+      "title": "book a flight for friday's review",
+      "state": "blocked",
+      "due_date": "2026-12-03",
+      "section": "blocked"
+    },
+    {
+      "id": "e59e59eb-64cb-4f49-be41-cb4e269454bb",
+      "title": "expense claim for the october conference",
+      "state": "blocked",
+      "due_date": "2026-12-04",
+      "section": "blocked"
+    },
+    {
+      "id": "4b2f8dc8-e7f3-4b36-85d3-57ca464ba840",
+      "title": "get the boiler looked at before the 10th",
+      "state": "blocked",
+      "due_date": "2026-12-10",
+      "section": "blocked"
+    },
+    {
+      "id": "e57e156a-deb5-488b-9dad-0adf2925e28d",
+      "title": "move the lab meeting to tuesdays",
+      "state": "blocked",
+      "due_date": null,
+      "section": "blocked"
+    },
+    {
+      "id": "8fcd3f53-97a8-4ab0-8034-618dbadb027c",
+      "title": "order the reagents for the january imaging run",
+      "state": "next_up",
+      "due_date": "2026-12-08",
+      "section": "next_up"
+    },
+    {
+      "id": "751b62a6-baf1-40a5-af3f-76647af5810a",
+      "title": "renew the car insurance",
+      "state": "backlog",
+      "due_date": "2026-12-12",
+      "section": "backlog"
+    },
+    {
+      "id": "1b9950df-f693-4c88-91b2-c79a4b772f84",
+      "title": "buy a present for my godson's birthday",
+      "state": "backlog",
+      "due_date": "2026-12-19",
+      "section": "backlog"
+    },
+    {
+      "id": "2107808b-dc49-4458-9ffd-89d9c6967feb",
+      "title": "draft the outline for the grant renewal",
+      "state": "backlog",
+      "due_date": "2027-01-15",
+      "section": "backlog"
+    },
+    {
+      "id": "e906a81f-d7a5-4a9d-9733-1979df2e97a7",
+      "title": "send the reading list to the new students",
+      "state": "backlog",
+      "due_date": null,
+      "section": "backlog"
+    },
+    {
+      "id": "cf7c71a9-90a9-43b5-acac-7ae01b8a6644",
+      "title": "read the methods chapter of the thesis draft and send comments, at least on the imaging pipeline and the statistics",
+      "state": "backlog",
+      "due_date": null,
+      "section": "backlog"
+    },
+    {
+      "id": "66ebc47c-5c69-46ae-b791-88a0e5b96960",
+      "title": "sort the photos from october",
+      "state": "backlog",
+      "due_date": null,
+      "section": "backlog"
+    },
+    {
+      "id": "699d0c66-3abe-40e9-a84e-ee1f59f9865a",
+      "title": "replace the bike's back tyre",
+      "state": "backlog",
+      "due_date": null,
+      "section": "backlog"
+    },
+    {
+      "id": "89c0e9a2-db02-4c52-ba9c-d7f529d15070",
+      "title": "cancel the gym membership before it renews in january",
+      "state": "backlog",
+      "due_date": null,
+      "section": "backlog"
+    },
+    {
+      "id": "ff035aba-33b5-4dae-a8ba-5f443aefd6a7",
+      "title": "learn the second brahms intermezzo",
+      "state": "backlog",
+      "due_date": null,
+      "section": "backlog"
+    },
+    {
+      "id": "2c9e825c-37d6-46b2-be2d-82553a0a14d0",
+      "title": "find a dentist near the new flat",
+      "state": "backlog",
+      "due_date": null,
+      "section": "backlog"
+    },
+    {
+      "id": "61c0861c-d1ec-41a8-b881-cce7ec8e85bf",
+      "title": "send the morning briefing at 07:00",
+      "state": "backlog",
+      "due_date": null,
+      "section": "backlog"
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/0a685639-b4ad-4fa7-842c-4d526571a4e3",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-m15.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/e8a1ec0b-1d94-490f-86f5-4f6b3bf0813c",
+      "then": [
+        {
+          "status": 200,
+          "body": "message-m12.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "1c5a1e7b8ff6033aabdae549855fc8b5ae68268b640d54d28a38342b9fa8b6b0",
+          "body": "presence-1.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "d6bf87f0a5d24dc21ddef27e416628e59d771d1b908dc65a304aff7d06d87f54",
+          "body": "presence-2.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "etag": "1c5a1e7b8ff6033aabdae549855fc8b5ae68268b640d54d28a38342b9fa8b6b0",
+          "body": "presence-1.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos?all=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "todos-1.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "body": "todos-2.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/80648414-d738-4607-9db1-4359d758294e",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-passport-1.json",
+          "holdMillis": 0
+        },
+        {
+          "status": 200,
+          "body": "todo-passport-2.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/80648414-d738-4607-9db1-4359d758294e/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "results-passport.json",
+          "holdMillis": 0
+        }
+      ]
+    }
+  ]
+}

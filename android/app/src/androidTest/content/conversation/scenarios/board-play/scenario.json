@@ -1,0 +1,87 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "bf738024c17e4efb06b4db18c15cf0f3a0da8c9ea18dd680f01ddac5530989f0",
+          "body": "presence.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos?all=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "todos.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-renew-passport.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-renew-passport-results.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-reply-referee.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-reply-referee-results.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/8d3be741-3e25-5be4-80a0-46f31a35f770",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-three-papers.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/todos/8d3be741-3e25-5be4-80a0-46f31a35f770/results",
+      "then": [
+        {
+          "status": 200,
+          "body": "todo-three-papers-results.json"
+        }
+      ]
+    }
+  ]
+}

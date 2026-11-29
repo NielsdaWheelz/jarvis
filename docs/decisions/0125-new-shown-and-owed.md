@@ -9,7 +9,7 @@ the [daybook](0127-the-daybook.md#the-page) sets the position and type of the ne
 - nothing records what has been on the owner's screen. `read_position` is tool replay and unrelated.
 - web chat opens pinned to the bottom. a message above the fold, or one that arrives while he is scrolled up or away, carries no sign. hidden tabs do not poll. [merge and refresh](../../src/jarvis/static/home/home.js)
 - on narrow web the chat is `display: none` while messages merge. by reading, the panel then opens at the oldest loaded message. witness this on a device before fixing it.
-- the android conversation opens at the top of the newest fifty and never scrolls to the latest. it reads only on resume or manual refresh, and paging replaces the page. [conversation](../../android/app/src/main/java/dev/niels/jarvis/Home.kt)
+- the android conversation opens at the top of the newest fifty and never scrolls to the latest. it reads only on resume or manual refresh, and paging replaces the page. [conversation](https://github.com/NielsdaWheelz/jarvis/blob/79a1108da462d92e034874cb722a39e7b5239cf7/android/app/src/main/java/dev/niels/jarvis/Home.kt)
 - a push posts a notification while he is looking at chat, and nothing ever cancels one. [push](../../android/app/src/main/java/dev/niels/jarvis/Push.kt)
 - nothing separates "this is new" from "jarvis is waiting for your answer".
 
@@ -82,7 +82,7 @@ the viewport moves by itself only on opening or from the pinned state. it never 
 - **arrival, placed.** nothing moves. the ledge counts it.
 - **sending.** a send from the chat composer scrolls to the bottom.
 
-android follows the same rules. its list keeps a state object, anchors by message id and offset as [the todo viewer](../../android/app/src/main/java/dev/niels/jarvis/TodoViewer.kt) does, prepends earlier pages and reads every three seconds while resumed.
+android follows the same rules. its list keeps a state object, anchors by message id and offset as [the todo viewer](https://github.com/NielsdaWheelz/jarvis/blob/79a1108da462d92e034874cb722a39e7b5239cf7/android/app/src/main/java/dev/niels/jarvis/TodoViewer.kt) does, prepends earlier pages and reads every three seconds while resumed.
 
 ## owed
 

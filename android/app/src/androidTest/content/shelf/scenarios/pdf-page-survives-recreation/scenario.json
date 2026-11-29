@@ -1,0 +1,95 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/drive/files?folder=0AH3kQ7mZpR2xUk9PVA",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=root",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-root.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=10pDi37IIb00j6mL0nT9Osb-dywvFfnli",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-teaching.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?folder=1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-seminar.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/files?recent=true",
+      "then": [
+        {
+          "status": 200,
+          "body": "list-recent.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/10pDi37IIb00j6mL0nT9Osb-dywvFfnli",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-teaching.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1s5YpkiPczysqQ3S3DxSRNabOxT-Z8oZd",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-seminar.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1bTXUEuzUWbfLfrynUuRgftlVtrTbmRU8",
+      "then": [
+        {
+          "status": 200,
+          "body": "drive-syllabus.json",
+          "holdMillis": 0
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1bTXUEuzUWbfLfrynUuRgftlVtrTbmRU8/content?version=37",
+      "then": [
+        {
+          "status": 200,
+          "body": "syllabus.pdf",
+          "holdMillis": 0
+        }
+      ]
+    }
+  ]
+}

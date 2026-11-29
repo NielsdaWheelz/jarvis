@@ -1,37 +1,42 @@
 package dev.niels.jarvis
 
-import android.content.ActivityNotFoundException
 import android.content.ClipData
-import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.CollectionInfo
 import androidx.compose.ui.semantics.CollectionItemInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.collectionItemInfo
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
@@ -39,8 +44,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import org.commonmark.ext.gfm.tables.*
 import org.commonmark.node.*
 import org.commonmark.node.Text as MdText
@@ -48,7 +54,7 @@ import org.json.JSONObject
 
 private val bare = Regex("""https?://[^\s<>]+|/(?:[mft]/|mail/|files\b|artifacts\b|todos\b)[^\s<>]*|attachment:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}""", RegexOption.IGNORE_CASE)
 
-private class Reader(
+internal class Reader(
     val message: JSONObject?, val navigate: (Route) -> Unit, val chat: Boolean, val external: (Uri) -> Unit,
 ) {
     val owner = chat && message?.string("role") == "owner"
@@ -72,21 +78,27 @@ private class Reader(
 }
 
 @Composable
-private fun reader(
+internal fun reader(
     message: JSONObject?, navigate: (Route) -> Unit, onExternal: () -> Unit = {}, chat: Boolean = false,
 ): Reader {
     val context = LocalContext.current
+    val (_, report) = LocalProblem.current
     return Reader(message, navigate, chat) { uri ->
         onExternal()
-        try { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-        catch (_: ActivityNotFoundException) { Toast.makeText(context, "browser unavailable", Toast.LENGTH_SHORT).show() }
+        openOutside(context, uri, "the browser", report)
     }
 }
 
+// A band on the text edge can bleed into the list padding. A nested band keeps its own left edge.
+internal fun Modifier.stock(color: Color, start: Dp, end: Dp = 16.dp): Modifier = drawBehind {
+    drawRect(color, Offset(-start.toPx(), 0f), Size(size.width + start.toPx() + end.toPx(), size.height))
+}
+
 @Composable
-internal fun MessageMarkdown(message: JSONObject, navigate: (Route) -> Unit, onExternal: () -> Unit) {
-    val text = message.getString("text")
-    val markdown = remember(text) { MessageDocument(text) }
+internal fun MessageMarkdown(
+    message: JSONObject, markdown: MessageDocument, navigate: (Route) -> Unit, onExternal: () -> Unit,
+    style: TextStyle, endTime: String?,
+) {
     val reader = reader(message, navigate, onExternal, chat = true)
     val clipboard = LocalClipboard.current
     val speaker = if (reader.owner) "you" else "jarvis"
@@ -100,104 +112,70 @@ internal fun MessageMarkdown(message: JSONObject, navigate: (Route) -> Unit, onE
             }
         }
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        CompositionLocalProvider(LocalClipboard provides attributed) {
-            ProvideTextStyle(chatBody(reader.owner, message.string("source") == "native_progress")) {
-                MarkdownBlocks(markdown.root, markdown, reader)
-            }
-        }
-        val present = message.optJSONObject("present")?.optJSONObject("ref")
-        if (present?.string("kind") == "source") {
-            val slot = present.optInt("slot")
-            val meta = message.objects("sources").find { it.optInt("slot") == slot }
-            if (slot !in markdown.markers && meta != null) {
-                if (meta.string("state") == "available") {
-                    TextButton(onClick = { navigate(Route.Source(message.getString("id"), slot)) }) {
-                        Text(if (meta.string("kind") == "event") "open cited event" else "open cited email")
-                    }
-                } else BodyStatus("source unavailable")
-            }
+    CompositionLocalProvider(LocalClipboard provides attributed) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            MarkdownBlocks(markdown.root, markdown, reader, style, if (reader.owner) 0.dp else 24.dp, endTime)
         }
     }
 }
 
 @Composable
-internal fun TablePane(route: Route.Table, api: HomeApi, reload: Pair<Int, Int>, signIn: () -> Unit, navigate: (Route) -> Unit, back: (() -> Unit)?) {
-    val path = "/api/messages/${route.message}"
-    Read(path, reload, signIn, { api.read(path) }) { message ->
-        Pane {
-            val markdown = message?.getString("text")?.let { remember(it) { MessageDocument(it) } }
-            val table = markdown?.tables?.entries?.find { it.value == (route.ordinal to route.digest) }?.key
-            if (table == null) BodyStatus("table unavailable")
-            else {
-                Heading("table ${route.ordinal}")
-                MarkdownTable(table, null, reader(message, navigate))
-            }
-            if (back == null) TextButton(onClick = { navigate(Route.Message(route.message)) }) { Text("back to message") }
-        }
-    }
-}
-
-@Composable
-private fun MarkdownBlocks(parent: Node, markdown: MessageDocument, reader: Reader) {
+private fun MarkdownBlocks(
+    parent: Node, markdown: MessageDocument, reader: Reader, style: TextStyle, bleed: Dp, endTime: String?,
+) {
     parent.children.forEach { node ->
+        val close = endTime.takeIf { node.next == null }
         when (node) {
-            is org.commonmark.node.Paragraph -> Inline(node, reader)
-            is Heading -> {
-                val style = LocalTextStyle.current.let {
-                    if (node.level <= 3) it.copy(fontFeatureSettings = "smcp, c2sc")
-                    else it.copy(fontWeight = FontWeight.SemiBold)
-                }
-                Inline(node, reader, Modifier.semantics { heading() }, style)
-            }
-            is TableBlock -> {
-                val (number, digest) = markdown.tables.getValue(node)
-                MarkdownTable(node, reader.message?.let { Route.Table(it.getString("id"), number, digest) }, reader)
-            }
+            is org.commonmark.node.Paragraph -> Inline(node, reader, style = style, endTime = close)
+            is Heading -> Inline(node, reader, Modifier.semantics { heading() },
+                if (node.level <= 3) style.copy(fontFeatureSettings = "smcp, c2sc") else style.copy(fontWeight = FontWeight.SemiBold), close)
             is BlockQuote -> {
-                val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                val muted = inks.faded
                 Column(Modifier.drawBehind { drawLine(muted, Offset.Zero, Offset(0f, size.height), 1.dp.toPx()) }
                     .padding(start = 12.dp)) {
-                    ProvideTextStyle(chatBody()) { MarkdownBlocks(node, markdown, reader) }
+                    MarkdownBlocks(node, markdown, reader, type.body, 0.dp, close)
                 }
             }
             is BulletList, is OrderedList -> node.children.forEachIndexed { i, item ->
                 Row {
-                    Text(if (node is OrderedList) "${(node.markerStartNumber ?: 1) + i}. " else "• ",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Column(Modifier.weight(1f)) { MarkdownBlocks(item, markdown, reader) }
+                    BasicText(if (node is OrderedList) "${(node.markerStartNumber ?: 1) + i}. " else "• ", style = style)
+                    Column(Modifier.weight(1f)) { MarkdownBlocks(item, markdown, reader, style, 0.dp, close.takeIf { item.next == null }) }
                 }
             }
-            is ThematicBreak -> HorizontalDivider(Modifier.width(48.dp))
-            is HtmlBlock -> SelectionContainer { Text(node.literal) }
-            is FencedCodeBlock -> CodeBlock(node.literal)
-            is IndentedCodeBlock -> CodeBlock(node.literal)
+            is HtmlBlock -> Inline(MdText(node.literal), reader, style = style, endTime = close)
+            else -> {
+                when (node) {
+                    is TableBlock -> {
+                        val (number, digest) = markdown.tables.getValue(node)
+                        MarkdownTable(node, reader.message?.let { Route.Table(it.getString("id"), number, digest) }, reader, bleed)
+                    }
+                    is FencedCodeBlock, is IndentedCodeBlock -> {
+                        val literal = if (node is FencedCodeBlock) node.literal else (node as IndentedCodeBlock).literal
+                        SelectionContainer {
+                            BasicText(literal.removeSuffix("\n"), Modifier.fillMaxWidth().stock(inks.stock, bleed)
+                                .horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), style = type.code)
+                        }
+                    }
+                    is ThematicBreak -> Line(Modifier.width(48.dp))
+                }
+                if (close != null) SilentTime(close)
+            }
         }
     }
+    if (parent.firstChild == null && endTime != null) SilentTime(endTime)
 }
 
 @Composable
-private fun CodeBlock(text: String) {
-    Column {
-        HorizontalDivider()
-        SelectionContainer {
-            Text(text.removeSuffix("\n"), Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
-                style = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontStyle = FontStyle.Normal, fontSize = 15.sp))
-        }
-        HorizontalDivider()
-    }
-}
-
-@Composable
-private fun MarkdownTable(table: TableBlock, expand: Route.Table?, reader: Reader) {
+internal fun MarkdownTable(table: TableBlock, expand: Route.Table?, reader: Reader, bleed: Dp = 0.dp) {
     val rows = table.children.flatMap { it.children }.map { it.children.filterIsInstance<TableCell>().toList() }.toList()
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val style = if (reader.chat) ChatApparatus.copy(fontFeatureSettings = "lnum, tnum") else MaterialTheme.typography.bodyMedium
+    val style = type.row.copy(fontFeatureSettings = "lnum, tnum")
+    val heading = style.copy(color = inks.faded, fontFeatureSettings = "smcp, c2sc, lnum, tnum")
     val widths = (0 until (rows.maxOfOrNull { it.size } ?: 0)).map { col ->
         val pixels = rows.maxOf { row ->
             val cell = row.getOrNull(col)
-            if (cell == null) 0 else measurer.measure(plainText(cell), style.copy(fontWeight = if (cell.isHeader) FontWeight.Bold else FontWeight.Normal), softWrap = false).size.width
+            if (cell == null) 0 else measurer.measure(plainText(cell), if (cell.isHeader) heading else style, softWrap = false).size.width
         }
         with(density) { pixels.toDp().coerceAtMost(320.dp) + 20.dp }
     }
@@ -206,40 +184,37 @@ private fun MarkdownTable(table: TableBlock, expand: Route.Table?, reader: Reade
     val inputMode = LocalInputModeManager.current
     var returning by rememberSaveable { mutableStateOf(false) }
     val restore = remember { returning }
-    Column {
-        Column(Modifier.horizontalScroll(scroll).semantics { collectionInfo = CollectionInfo(rows.size, widths.size) }) {
-            rows.forEachIndexed { rowIndex, row ->
-                Row {
-                    row.forEachIndexed { col, cell ->
-                        val cellStyle = if (cell.isHeader) style.copy(fontWeight = FontWeight.Bold) else style
-                        val cellModifier = Modifier.width(widths[col]).padding(horizontal = 8.dp, vertical = 3.dp).semantics {
-                            collectionItemInfo = CollectionItemInfo(rowIndex, 1, col, 1)
-                            if (cell.isHeader) heading()
-                        }
-                        Inline(cell, reader, cellModifier, cellStyle)
+    val wide = expand != null && scroll.maxValue != Int.MAX_VALUE && scroll.maxValue > 0
+    val open = if (wide) Modifier.heightIn(min = 48.dp).focusRequester(focus)
+        .clickable(onClickLabel = "open the table") {
+            returning = true
+            reader.navigate(checkNotNull(expand))
+        }.semantics { contentDescription = "table ${expand?.ordinal}" } else Modifier
+    Column(Modifier.fillMaxWidth().stock(inks.stock, bleed).then(open).horizontalScroll(scroll)
+        .semantics { collectionInfo = CollectionInfo(rows.size, widths.size) }) {
+        rows.forEachIndexed { rowIndex, row ->
+            Row {
+                row.forEachIndexed { col, cell ->
+                    val cellStyle = if (cell.isHeader) heading else style
+                    val cellModifier = Modifier.width(widths[col]).padding(horizontal = 8.dp, vertical = 3.dp).semantics {
+                        collectionItemInfo = CollectionItemInfo(rowIndex, 1, col, 1)
+                        if (cell.isHeader) heading()
                     }
+                    Inline(cell, reader, cellModifier, cellStyle)
                 }
-                HorizontalDivider()
             }
+            if (row.any { it.isHeader }) Line(Modifier.width(widths.fold(0.dp) { total, width -> total + width }))
         }
-        if (expand != null && scroll.maxValue != Int.MAX_VALUE && scroll.maxValue > 0) {
-            TextButton(onClick = {
-                returning = true
-                reader.navigate(expand)
-            }, modifier = Modifier.focusRequester(focus)) {
-                Text("expand table")
-            }
-            LaunchedEffect(restore) {
-                if (restore) {
-                    focus.restoreAfterNavigation(inputMode)
-                    returning = false
-                }
-            }
+    }
+    LaunchedEffect(wide, restore) {
+        if (restore && wide) {
+            focus.restoreAfterNavigation(inputMode)
+            returning = false
         }
     }
 }
 
-private fun plainText(node: Node): String = when (node) {
+internal fun plainText(node: Node): String = when (node) {
     is MdText -> node.literal
     is Code -> node.literal
     is HtmlInline -> node.literal
@@ -251,8 +226,8 @@ private fun plainText(node: Node): String = when (node) {
 internal fun LinkedText(text: String, navigate: (Route) -> Unit) = Inline(MdText(text), reader(null, navigate))
 
 @Composable
-private fun Inline(node: Node, reader: Reader, modifier: Modifier = Modifier, style: TextStyle = LocalTextStyle.current) {
-    val colors = TextLinkStyles(style = SpanStyle(color = if (reader.chat) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+private fun Inline(node: Node, reader: Reader, modifier: Modifier = Modifier, style: TextStyle = type.body, endTime: String? = null) {
+    val colors = TextLinkStyles(style = SpanStyle(color = style.color,
         textDecoration = TextDecoration.Underline))
     val requester = remember { FocusRequester() }
     val manager = LocalFocusManager.current
@@ -319,7 +294,32 @@ private fun Inline(node: Node, reader: Reader, modifier: Modifier = Modifier, st
         inline(node, true)
     }
     val hasLinks = body.getLinkAnnotations(0, body.length).isNotEmpty()
-    val content = @Composable { Text(body, modifier.focusRequester(requester).focusGroup(), style = style) }
+    val content = @Composable {
+        if (endTime == null) BasicText(body, modifier.focusRequester(requester).focusGroup(), style = style)
+        else {
+            // The stamp is separate from the selectable and spoken text. Fit it on the final baseline,
+            // or wrap just the stamp when the author's last words fill the measure.
+            val measured = remember { arrayOfNulls<TextLayoutResult>(1) }
+            Layout({
+                BasicText(body, modifier.focusRequester(requester).focusGroup(), style = style,
+                    onTextLayout = { measured[0] = it })
+                Box(Modifier.clearAndSetSemantics {}) { Time(endTime) }
+            }, Modifier.fillMaxWidth()) { children, constraints ->
+                val words = children[0].measure(constraints.copy(minWidth = 0))
+                val stamp = children[1].measure(constraints.copy(minWidth = 0))
+                val text = measured[0]
+                val right = text?.getLineRight(text.lineCount - 1) ?: words.width.toFloat()
+                val top = if (right + 8.dp.toPx() + stamp.width <= constraints.maxWidth && text != null)
+                    (text.lastBaseline - stamp[FirstBaseline]).roundToInt().coerceAtLeast(0)
+                else words.height
+                layout(constraints.maxWidth, maxOf(words.height, top + stamp.height),
+                    alignmentLines = mapOf(FirstBaseline to words[FirstBaseline])) {
+                    words.placeRelative(0, 0)
+                    stamp.placeRelative(constraints.maxWidth - stamp.width, top)
+                }
+            }
+        }
+    }
     if (hasLinks) content() else SelectionContainer(content = content)
     LaunchedEffect(restoreLink) {
         if (restoreLink >= 0 && body.getLinkAnnotations(0, body.length).size > restoreLink) {
@@ -335,4 +335,9 @@ private suspend fun FocusRequester.restoreAfterNavigation(input: InputModeManage
     input.requestInputMode(InputMode.Keyboard)
     withFrameNanos { }
     return requestFocus()
+}
+
+@Composable
+internal fun SilentTime(value: String) {
+    Box(Modifier.fillMaxWidth().clearAndSetSemantics {}, contentAlignment = Alignment.CenterEnd) { Time(value) }
 }

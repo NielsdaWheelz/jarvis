@@ -1,0 +1,28 @@
+{
+  "id": "4995fa43-60e4-4526-b529-4432bd4287a5",
+  "role": "assistant",
+  "source": "native_final",
+  "at": "2026-11-28T13:20:47.093901Z",
+  "text": "two plumbers can come before the 10th: **orchard lane plumbing** on wednesday 2 december in the morning, £85 call-out, and **kilnworth heating** on monday 7 december in the afternoon, £70 call-out but £20 more per hour after the first.\n\nboth are on the gas safe register and both quotes include the first hour ([orchard lane’s email · 27 nov](#source-1); [kilnworth’s email · 28 nov](#source-2)).\n\ni need one detail: which one, orchard lane on wednesday or kilnworth on monday?",
+  "workspace_block": null,
+  "ref": null,
+  "present": null,
+  "sources": [
+    {
+      "slot": 1,
+      "kind": "mail",
+      "state": "available"
+    },
+    {
+      "slot": 2,
+      "kind": "mail",
+      "state": "available"
+    }
+  ],
+  "artifact_links": [],
+  "drafts": [],
+  "draft_revision_id": null,
+  "draft_revision_error": null,
+  "files": [],
+  "proposals": []
+}

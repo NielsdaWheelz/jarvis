@@ -1,0 +1,17 @@
+{
+  "id": "c024c98a-428d-5492-9b68-737c3e6ba381",
+  "role": "assistant",
+  "source": "native_final",
+  "at": "2026-11-28T09:12:40.345273Z",
+  "text": "two morning flights on the 9th still have aisle seats:\n\n| departs | arrives | aisle seat | fare |\n| --- | --- | --- | --- |\n| 07:10 | 09:35 | 14c | €182 |\n| 09:40 | 12:05 | 21d | €164 |\n\nthe 07:10 lands before the opening session; the 09:40 is cheaper and misses the first talk.\n\ni need one detail: which flight, the 07:10 or the 09:40?",
+  "workspace_block": null,
+  "ref": null,
+  "present": null,
+  "sources": [],
+  "artifact_links": [],
+  "drafts": [],
+  "draft_revision_id": null,
+  "draft_revision_error": null,
+  "files": [],
+  "proposals": []
+}

@@ -278,11 +278,12 @@ internal class Drafts private constructor(private val context: Context) {
         }
     }
 
-    fun send(words: String, api: HomeApi, history: ChatHistory): Boolean {
+    fun send(words: String, api: HomeApi, history: ChatHistory, onAccepted: () -> Unit): Boolean {
         val initial = draft ?: return false
-        if (sending || (initial.held && receiptCheck != ReceiptCheck.Missing) || copying > 0 ||
+        if (history.latest.authorityLost || sending || (initial.held && receiptCheck != ReceiptCheck.Missing) || copying > 0 ||
             !initial.canSend(if (initial.held) initial.text else words)
         ) return false
+        onAccepted()
         sendingSince = SystemClock.elapsedRealtime()
         receiptCheck = ReceiptCheck.Checking
         problem = null
@@ -302,6 +303,14 @@ internal class Drafts private constructor(private val context: Context) {
                     if (current != updated) save(updated)
                     body
                 }
+                // An ordinary send orders direct shown evidence before the PUT. A refused flush never puts the draft.
+                if (!history.flushShown() || history.authorizationEpoch != epoch) {
+                    writes.withLock {
+                        val current = draft
+                        if (!initial.held && current?.id == initial.id && transferJob === attempt) save(current.copy(held = false))
+                    }
+                    return@launch
+                }
                 api.submit(initial.id, frozen).let { (code, receipt) ->
                     writes.withLock {
                         if (transferJob !== attempt) return@withLock
@@ -314,16 +323,18 @@ internal class Drafts private constructor(private val context: Context) {
                             }
                             400, 413, 422, 426 -> {
                                 if (!initial.held) save(current.copy(held = false))
+                                if (code == 426) throw ViewerUpdateRequired()
                                 problem = when (code) {
                                     400 -> "use the private home address to send."
                                     413 -> "message or files are too large."
-                                    426 -> UpdateViewerMessage
                                     else -> "check the message, files and reference."
                                 }
                             }
                         }
                     }
                 }
+            } catch (update: ViewerUpdateRequired) {
+                if (transferJob === attempt) history.rejectAccess(update)
             } catch (lost: SignInRequired) {
                 if (transferJob === attempt) {
                     problem = "sign in to check whether your message arrived"

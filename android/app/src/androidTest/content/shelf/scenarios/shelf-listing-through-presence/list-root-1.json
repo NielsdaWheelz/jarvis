@@ -1,0 +1,24 @@
+{
+  "subject": "109876543210987654321",
+  "items": [
+    {
+      "id": "12wcVDodo2yfgtuXHjmeatgVR2kr2Liqm",
+      "name": "referee reports",
+      "mime": "application/vnd.google-apps.folder",
+      "parent": "0AH3kQ7mZpR2xUk9PVA",
+      "modified": "2026-11-25T21:44:20.902000Z",
+      "url": "https://drive.google.com/drive/folders/12wcVDodo2yfgtuXHjmeatgVR2kr2Liqm"
+    },
+    {
+      "id": "10pDi37IIb00j6mL0nT9Osb-dywvFfnli",
+      "name": "teaching",
+      "mime": "application/vnd.google-apps.folder",
+      "parent": "0AH3kQ7mZpR2xUk9PVA",
+      "modified": "2026-11-20T10:11:02.418000Z",
+      "url": "https://drive.google.com/drive/folders/10pDi37IIb00j6mL0nT9Osb-dywvFfnli"
+    }
+  ],
+  "next": "eyJzdWJqZWN0IjoiMTA5ODc2NTQzMjEwOTg3NjU0MzIxIiwiZ2VuZXJhdGlvbiI6IjdmM2UwYzUxLTlhMmItNGQ2ZS04YzFmLTJiM2E0ZDVlNmY3MCIsInNlbGVjdG9yIjpbImZvbGRlciIsInJvb3QiXSwidG9rZW4iOiJ-ISF-QlEyeEhmOEtkMExtWjRuV3Y3Y1lwMVJ0RTZzQSJ9eSTgxjKRP-sYvUbJl8r1dni7VsqEeb221ABXY10QY2M",
+  "coverage": "complete",
+  "observed_at": "2026-11-28T14:30:01.118042Z"
+}

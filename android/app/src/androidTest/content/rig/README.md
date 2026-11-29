@@ -136,7 +136,8 @@ activity (it would call the issuer), browsers, settings and the permission promp
 so reads as a denial (measured: `RequestPermission` answers false and `Intents` records
 `android.content.pm.action.REQUEST_PERMISSIONS`). a stub a test adds after
 `start` wins over the rig's. a stub never covers the app; return from one with
-`moveToState(STARTED)` then `RESUMED`, a real pause and resume. notices:
+`moveToState(CREATED)` then `RESUMED`: an opaque activity stops the one beneath it,
+so the return is a stop and a start, not only a pause and resume. notices:
 `PhoneNotices.get(context).receive(id, "reply")`, then
 `NotificationManager.activeNotifications`; a tap is `contentIntent.send()`. back is
 `Espresso.pressBack()`, `pressBackUnconditionally()` when it leaves, or the system

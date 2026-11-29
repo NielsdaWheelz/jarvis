@@ -79,7 +79,8 @@ leafing makes no history.
   line, when there is one (below).
 - conversation: the stream as now. no stamp row: time ends the last line;
   "new", speaker and time are the entry's spoken prefix; owed is the rubric
-  `¶` in the gutter.
+  `¶` in the gutter. when the keyboard shrinks the page, a pinned stream
+  holds its bottom and a placed one does not move (0127:336, standing).
 - shelf: works (catalog; editions unfold), then files: pending uploads and
   one listing (my drive, recent, or a find).
 
@@ -87,7 +88,10 @@ leafing makes no history.
 table, a drive item or upload (a folder's plate is its listing, ancestors as
 its heading), a work (title, description, editions, its chat message as a
 line), and a message that is not loaded. its sorts sit at its own foot. back,
-or a tap above it, dismisses; no drag-down. the pager is locked under it.
+or a tap above it, dismisses; no drag-down. the pager is locked under it, and
+the leaf it covers is not offered to a screen reader. whoever calls `Plate`
+names its kind; the shell's host does so from the route until a unit's own
+plate knows better (a drive item is a file until it reads as a folder).
 
 **back**, in order: a foot question answers "keep"; an open consent panel
 collapses; the trail pops (§5.2); a side leaf returns to conversation; the
@@ -95,8 +99,8 @@ system leaves the app. predictive back scrubs only a plate.
 
 **foot**, bottom up:
 
-1. index: hours · conversation · shelf. hidden while the keyboard is up or a
-   plate is open. the shown leaf's sort is drawn in ink with its stems; the
+1. index: hours · conversation · shelf. hidden (absent, not faded) while the
+   keyboard is up or a plate is open. the shown leaf's sort is drawn in ink with its stems; the
    others in faded hairline. the conversation sort is a lozenge, filled with
    `new_total` beside it when anything is new; on the conversation leaf a tap
    goes to the next new reply (paging older as today), else to the live edge,
@@ -108,8 +112,8 @@ system leaves the app. predictive back scrubs only a plate.
    `remove`, then the question "discard these words?" with keep / discard.
    protocol unchanged.
 3. slips, and one "§ title" row with `remove`.
-4. docket, on the conversation leaf only, when an owed row is off screen and
-   the keyboard is down: "¶ title". tap goes to it; taps cycle. title: a
+4. docket, on the conversation leaf only, when an owed row is wholly off
+   screen and the keyboard is down: "¶ title". tap goes to it; taps cycle. title: a
    reply's first line; a workspace block's "product · operation: words";
    "a reply" until it is read. spoken "needs a reply, {stamp}: {title}".
    while the consent line shows, the round's own block is not an owed row,
@@ -119,13 +123,17 @@ system leaves the app. predictive back scrubs only a plate.
    keyboard-up or back collapses it. nothing but a choice posts.
 6. status words: "could not save shown messages", a failed hand-off outside.
 
-the foot never exceeds 40% of the window above the keyboard; the field shows
-at most six lines and then scrolls.
+the foot never exceeds 40% of the window above the keyboard. slips share one
+row and scroll sideways. the field takes what the rows leave, between one
+line and six, and then scrolls; only when the rows and one line of the field
+already pass 40% (large type) is the bound passed. an open consent panel is
+the owner's act and outside the bound: it shows whole, and scrolls within
+itself only if it would pass the window.
 
 **reference.** set only by `about` (§) on an unfolded todo, a work plate, a
 file plate or a pdf page. never by leafing, unfolding, opening or the docket.
 `about` is not a toggle and shows no bound state; the foot's reference row is
-the one statement of what is bound.
+the one statement of what is bound. `about` focuses the field, as today.
 a second reference with words present asks, as now. a locked draft refuses,
 as now.
 
@@ -185,7 +193,9 @@ dismissal is spoken "close {kind}". no toast.
 - "no client composes a row" (0127): in-flight words stay in the foot until
   the receipt; never in both places or neither.
 - one red: rubric means owed. state is shape and words, never colour alone.
-- every pressable thing is ≥48dp and has a spoken label. body 17sp/1.5.
+- every pressable thing is ≥48dp and has a spoken label. a link inside
+  running prose (a citation, a url) is exempt from the size, as in wcag
+  2.5.8, and is labelled by its words. body 17sp/1.5.
   layouts hold at font scale 1.0, 1.3, 2.0, light and dark. faded ink ≥4.5:1,
   measured on both grounds.
 - one sort, one meaning (§8). no sort is added without a row there.
@@ -230,7 +240,10 @@ the trail is the existing saveable list of urls.
 - `leaf(p)`: an index tap or a user's swipe settling. trail = `[root(p)]`.
   a page change made by code never calls it and never ticks.
 - `follow(route)`: a tap in content, a deep link, a notification. appends.
-  exception: on the conversation, a link to a loaded row only scrolls.
+  exception: on the conversation, a link in content to a loaded row only
+  scrolls and brackets nothing. a notification or deep link always appends.
+  a followed message is bracketed for as long as it is the trail's top. a
+  message opened cold shows no plate before the first page is read.
 - `resolve(route)`: replaces the top, as now.
 - `back()`: pops while size > 1; else `leaf(Conversation)`; else exit.
 - cold start: `[root]`, then the route if it is not a root; a source or table
@@ -248,6 +261,8 @@ first drag or the next trail change; saveable).
 
 ### 5.3 three predicates
 
+- settled, for a leaf = resumed ∧ pager at rest on that leaf ∧ top is not a
+  plate. it is what `Hours` and `Shelf` are passed, and what §5.4 polls by.
 - attend = resumed ∧ window focused. unchanged; it drives visits.
 - foreground = resumed ∧ page is conversation ∧ top is not a plate. passed to
   `PhoneNotices.foreground` (today: resumed ∧ chat).
@@ -312,7 +327,8 @@ class Nav(val follow: (Route) -> Unit, val resolve: (Route) -> Unit, val about: 
                       alerts: PhoneSetup?, moveAlerts: () -> Unit)
 @Composable fun Shelf(nav, api, reload, settled: Boolean, section: Route)
 @Composable fun PlateFor(route: Route, nav, api, reload)        // every plate but a message
-@Composable fun Plate(onDismiss: () -> Unit, keys: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit)
+@Composable fun Plate(kind: String, name: String?, onDismiss: () -> Unit, keys: @Composable RowScope.() -> Unit,
+                      content: @Composable ColumnScope.() -> Unit)   // pane title "{kind}, {name}"; dismissal "close {kind}"
 @Composable fun Foot(drafts, history, presence, api, authRevision, page: Page, onPage: (Page) -> Unit, talk,
                      pendingRef: DiscussionRef?, closeRef: () -> Unit, problem: String?, focus: Boolean,
                      focused: () -> Unit, keyboardUp: Boolean, plateOpen: Boolean)
@@ -502,6 +518,11 @@ install.
   a live round's block is not listed as owed beside the consent line; todo
   results past the first fifty load as the last comes into view (0117 had a
   word for it).
+- rulings made while the tests were written (2026-11-29): links in prose are
+  exempt from 48dp; the 40% bound yields to one line of the field at large
+  type and does not bind an open consent panel; `Plate` takes its kind and
+  name (§7 changed); a leaf under a plate is neither polled nor sampled nor
+  spoken; a notification always appends.
 - the login activity shows Access.kt's own failure words and one general
   line for everything else; Access.kt and Drafts.kt keep their words (§6).
 

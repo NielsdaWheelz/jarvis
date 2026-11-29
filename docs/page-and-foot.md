@@ -1,11 +1,10 @@
 # the page and the foot: android redesign
 
-spec and plan. the owner started the build. boards:
-https://claude.ai/artifact/U9jKtvSDZKuRWgRCUjFEi9 (private). this text governs
-where the boards differ. the boards predate antiphon and still draw google
-choices, the retired "cancel request", and the old sort inventory.
-
-close this file when the cut is installed on the handset and §10 has passed.
+design and acceptance record for the android cut installed on 29 november
+2026. the boards predate antiphon and still draw google choices, the retired
+“cancel request”, and the old sort inventory. the sections below preserve the
+original build plan. §12 records the handset checks and rig retirement.
+[design boards](https://github.com/NielsdaWheelz/jarvis/tree/00efa0d91a7b31358420369d6d65ed1836958428/android/app/src/androidTest/boards) · [paper, copy and fixtures](https://github.com/NielsdaWheelz/jarvis/tree/00efa0d91a7b31358420369d6d65ed1836958428/android/app/src/androidTest/content) · [original board canvas](https://claude.ai/artifact/U9jKtvSDZKuRWgRCUjFEi9)
 
 ## 1. owner rulings (2026-11-28, amended 2026-11-29)
 
@@ -26,7 +25,7 @@ close this file when the cut is installed on the handset and §10 has passed.
 12. no word-controls for rare acts. sign-in starts by itself. alert setup
     starts by itself. "cancel request" is deleted. "stop waiting" becomes the
     `remove` sort.
-13. (owner, 2026-11-29) under the [antiphon amendment](../decisions/0127-the-daybook.md#antiphon-amendment--29-november-2026), the
+13. (owner, 2026-11-29) under the [antiphon amendment](decisions/0127-the-daybook.md#antiphon-amendment--29-november-2026), the
     owner's hand gains an ink, `hand`, and an axis; everything that is not
     said sits on `stock`. the stroke goes, from the page and the foot.
 14. (owner, 2026-11-29, main `42c1956`) keep explicit pause and resume.
@@ -34,7 +33,7 @@ close this file when the cut is installed on the handset and §10 has passed.
     blocks stay in their dated place as history. [adr 0134][0134] owns the
     wire and the retained owner actions for mail and shared calendar.
 
-[0134]: ../decisions/0134-google-workspace-catchup.md
+[0134]: decisions/0134-google-workspace-catchup.md
 
 ### 1b. what these amend in the record
 
@@ -717,15 +716,20 @@ install.
   in Drafts.kt: report its put refusal to shared viewer authority. transport,
   storage and the other draft words stay as in 0127.
 
-## 12. open
+## 12. installation and rig retirement
 
-- installed on 2026-11-29. production runs `22194e0`, schema 0030.
-  home and messages returned 200 to the v2 viewer and 426 to v1.
-  the owner's s22+ received the same-signer upgrade from 0.1.12 to 0.1.13.
-  the installed apk matched the release digest. hours loaded a live todo
-  section. its three tabs, verified app-link domain and existing phone
-  enrollment were checked. owner visual sign-off and the hands-on checks
-  in §10 remain open, including draft retention, gestures, haptics, real
-  push delivery and sharing. retire the rig after that pass.
-- one ui beside the back edge (handset 2, 3). if swipes misfire, swipe
-  leafing goes and the index alone moves leaves; nothing else depends on it.
+the same-signer upgrade from 0.1.12 to 0.1.13 kept the samsung's sign-in and
+phone enrollment. hours loaded live todos. the owner confirmed page swipes,
+the keyboard opening at their current text size, and a webpage arriving
+through the sharesheet. there was no pre-upgrade draft to compare. the owner
+skipped the shelf back gesture and narrowed further checks to new behavior.
+
+the emulator covered larger text, notification routing and light and dark
+rendering. the seven board states were captured in both schemes. the
+temporary rig and fixtures were retired after this pass. android visual
+sign-off, a real push and handset vibration were unverified at retirement.
+
+v13 received a webpage as a text attachment. the follow-up puts the editable
+address beneath existing words. the emulator covered both an empty and a
+populated draft. the remaining handset check is sharing a webpage into an
+existing note after installing the updated apk. [shared-link change](https://github.com/NielsdaWheelz/jarvis/pull/156)

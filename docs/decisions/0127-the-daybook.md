@@ -52,8 +52,13 @@ first and last lines, including the lowest line of the last thing.
 these rulings supersede the stroke, shared opening stamp, repeated-kind
 suppression and outer rules described in the original design below. android's
 measured axis, closing time and owed mark follow [page and foot](../issues/page-and-foot.md).
-adr 0134 keeps workspace blocks as dated history. acceptance of the web
-cut includes the owner's reading of their own conversation.
+adr 0134 keeps workspace blocks as dated history.
+
+the owner approved the web design on 29 november 2026. the 368px fixture
+passed 76 checks. chromium and webkit passed 40 service checks across light
+and dark, and orca read the complete trace clock in firefox. the private web
+home served all three changed assets byte-for-byte from `edc2292`.
+android shipped the same design in 0.1.13.
 
 ## what is wrong today
 

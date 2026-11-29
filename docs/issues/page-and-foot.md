@@ -26,7 +26,7 @@ close this file when the cut is installed on the handset and §10 has passed.
 12. no word-controls for rare acts. sign-in starts by itself. alert setup
     starts by itself. "cancel request" is deleted. "stop waiting" becomes the
     `remove` sort.
-13. (owner, 2026-11-29) antiphon (`docs/issues/antiphon.md` §2, §7): the
+13. (owner, 2026-11-29) under the [antiphon amendment](../decisions/0127-the-daybook.md#antiphon-amendment--29-november-2026), the
     owner's hand gains an ink, `hand`, and an axis; everything that is not
     said sits on `stock`. the stroke goes, from the page and the foot.
 14. (owner, 2026-11-29, main `42c1956`) keep explicit pause and resume.

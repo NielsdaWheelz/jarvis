@@ -342,4 +342,5 @@ the lead's rulings (spec §3, §11) settle the earlier list. what remains:
 
 | where | words | spoken if different |
 | --- | --- | --- |
-| head, its words (test 14, test 13) | the wordmark and the legend stay text in the head's one heading node, merged into it, not cleared: its spoken sentence replaces them for speech, not in the tree | the sentence above for its state |
+| head, its words (tests 13, 14) | `jarvis`, then the legend, as text of the head's one heading node: merged into it, not cleared | the sentence for its state |
+| index, hidden (keyboard up, a plate open; test 18) | none: no index tab is in the tree | |

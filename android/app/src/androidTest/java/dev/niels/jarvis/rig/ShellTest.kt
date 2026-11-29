@@ -25,6 +25,7 @@ import dev.niels.jarvis.MainActivity
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,8 +59,12 @@ class ShellTest {
             rig.journal.any { it.toString() == "GET /api/messages" && it.served?.status == 200 } &&
                 rig.journal.any { it.toString() == "GET /api/presence" && it.served != null }
         }
-        // what the first reads drew, and past one presence poll (3s) what it redrew.
-        during(4_000) { assertEquals(emptyList<String>(), sayings(Regex("""\b(back|refresh)\b""", RegexOption.IGNORE_CASE))) }
+        // what the first reads drew, and past one presence poll (3s) what it redrew. the head is always there, so an
+        // empty tree does not pass.
+        during(4_000) {
+            assertTrue("the head says jarvis", nodes(shows("jarvis")).isNotEmpty())
+            assertEquals(emptyList<String>(), sayings(Regex("""\b(back|refresh)\b""", RegexOption.IGNORE_CASE)))
+        }
     }
 
     // §10.2: hours → shelf → back is conversation; back again leaves.
@@ -105,11 +110,16 @@ class ShellTest {
     @Test fun aPresenceSuccessClearsLastHeard() {
         rig.start("shell/stale-presence")
         rig.compose.waitUntil("the head reads last heard", 20_000) { sayings(lastHeard).isNotEmpty() }
-        // only the fifth read, answered 1.5s after it arrives, can clear it: tree first, then journal.
+        // only the fifth read's answer can clear it, and the rig sends that answer 1.5s after the read arrives. the tree
+        // is read before the journal and the clock, so a clear seen here was drawn no later than the clock reads.
         rig.compose.waitUntil("last heard clears", 10_000) {
-            val cleared = sayings(lastHeard).isEmpty()
-            if (cleared) assertTrue("last heard cleared before a read succeeded", presenceReads().any { it.served?.index == 4 })
-            cleared
+            if (sayings(lastHeard).isNotEmpty()) return@waitUntil false
+            val fifth = presenceReads().firstOrNull { it.served?.index == 4 }
+            assertTrue(
+                "last heard cleared before the fifth read was answered",
+                fifth != null && SystemClock.elapsedRealtime() >= fifth.atMillis + 1_500,
+            )
+            true
         }
         awaitHead("from mail, jarvis is reading mail", legend = "from mail · reading mail")
         // past one more poll: the 304s that follow keep it clear.
@@ -195,32 +205,37 @@ class ShellTest {
     @Test fun recreationRestoresThePage() {
         val scenario = rig.start("shell/recreation")
         leafTo("hours")
-        rig.compose.waitUntil("hours settles: the conversation leaves composition", 5_000) { !onScreen() }
+        rig.compose.waitUntil("hours settles: the conversation leaves composition", 5_000) { !conversationComposed() }
         scenario.recreate()
         awaitShown("hours")
         // past the pager's settle (467ms measured) and a frame of restored state.
         during(2_000) {
             assertEquals("hours", shown())
-            assertFalse("the conversation is composed under hours", onScreen())
+            assertFalse("the conversation is composed under hours", conversationComposed())
         }
     }
 
     @Test fun recreationRestoresTheTrail() {
         // a cold link to the table opens as [Home, Message(reply), table] (§5.2); back leaves [Home, Message].
-        // recreation from that trail, not from the launching link, has no plate and two more backs to leave.
+        // recreation from that trail, not from the launching link, raises no plate and leaves on the second back.
         val scenario = rig.start("shell/recreation", link = tableLink)
-        rig.compose.waitUntil("the link opens the table plate", 10_000) { nodes(tablePlate).isNotEmpty() }
+        // a plate is told by what the shell owns, not by its title, which is its unit's: the head is drawn and the
+        // index is hidden (§3), and the plate read its reply.
+        rig.compose.waitUntil("the link raises a plate", 10_000) {
+            nodes(headInAnyState).isNotEmpty() && nodes(indexTab).isEmpty() &&
+                rig.journal.any { it.toString() == "GET /api/messages/$tableReply" && it.served?.status == 200 }
+        }
         // the reply is then a loaded row, so the message under the plate is the conversation, not a plate of its own.
         rig.compose.waitUntil("the conversation is read", 10_000) {
             rig.journal.any { it.toString() == "GET /api/messages" && it.served?.status == 200 }
         }
         Espresso.pressBack()
-        rig.compose.waitUntil("back dismisses the plate", 5_000) { nodes(tablePlate).isEmpty() }
         awaitConversation()
         scenario.recreate()
         awaitConversation()
-        during(2_000) { assertTrue("recreation raised the table plate again", nodes(tablePlate).isEmpty()) }
-        Espresso.pressBack()
+        // a plate raised again from the launching link would hide the index.
+        during(2_000) { assertEquals("conversation", shown()) }
+        Espresso.pressBackUnconditionally()
         during(1_500) {
             assertEquals("the first back after recreation", Lifecycle.State.RESUMED, scenario.state)
             assertEquals("conversation", shown())
@@ -232,17 +247,30 @@ class ShellTest {
     @Test fun aSavedPageNeverDisagreesWithTheTrail() {
         val scenario = rig.start("shell/recreation")
         awaitConversation()
+        val atRest = rowLefts()
+        val pageWidth = rig.compose.onRoot().fetchSemanticsNode().size.width
+        // held on a row of plain prose, so no wide block that scrolls sideways can take the drag from the pager.
+        val prose = rows.filterNot(besideAWideBlock::contains).firstNotNullOfOrNull { nodes(shows(it)).firstOrNull(::inView) }
+        checkNotNull(prose) { "no row of plain prose is in view" }
         // a swipe toward hours held past half a page: the pager's own page turns to hours, while the trail, which
         // changes only when a swipe settles, still names the conversation. recreation comes before any release.
         rig.compose.onRoot().performTouchInput {
-            down(Offset(width * .2f, centerY))
+            down(Offset(width * .2f, prose.boundsInRoot.center.y))
             repeat(10) { moveBy(Offset(width * .06f, 0f)) }
+        }
+        rig.compose.waitUntil("the drag carries the conversation more than half a page", 5_000) {
+            rowLefts().any { (row, left) -> atRest[row]?.let { left - it > pageWidth / 2f } == true }
         }
         scenario.recreate()
         awaitConversation()
+        // the trail's page, at rest: a pager left on its own saved page, or part way to it, moves every row.
         during(2_000) {
             assertEquals("conversation", shown())
-            assertTrue("the conversation left composition", onScreen())
+            val lefts = rowLefts()
+            assertTrue(
+                "no row lies where it lay before the drag: $atRest, now $lefts",
+                lefts.any { (row, left) -> atRest[row]?.let { abs(left - it) < 1f } == true },
+            )
         }
     }
 
@@ -268,8 +296,7 @@ class ShellTest {
         returnFromLogin(scenario)
         awaitSignedOut()
         during(4_000) { assertEquals("login intents after the return", 1, logins()) }
-        scenario.moveToState(Lifecycle.State.STARTED)
-        scenario.moveToState(Lifecycle.State.RESUMED)
+        stopAndResume(scenario)
         during(4_000) { assertEquals("login intents after a second resume", 1, logins()) }
     }
 
@@ -339,8 +366,9 @@ class ShellTest {
         "done. the note goes only to marta, and it waits in your gmail drafts.",
     )
 
-    private val tableLink =
-        "/m/601f6ea4-c1fa-55e6-aa1b-e01af6bd6c23/table/1/d89045d2f5f156e7c46305b3284594501b9a1fc926efe093fa234e0cef952fed"
+    // the 09:12 reply, and the flight table in it.
+    private val tableReply = "601f6ea4-c1fa-55e6-aa1b-e01af6bd6c23"
+    private val tableLink = "/m/$tableReply/table/1/d89045d2f5f156e7c46305b3284594501b9a1fc926efe093fa234e0cef952fed"
     private val updateWords = "update jarvis to continue"
     private val driveFailed = "google drive did not answer"
     private val lastHeard = Regex("last heard")
@@ -349,10 +377,16 @@ class ShellTest {
         SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions)
     private val signIn = hasContentDescription("sign in") and hasClickAction()
     private val tryAgain = hasContentDescription("try again") and hasClickAction()
+    private val headInAnyState = isHeading() and hasContentDescription("jarvis", substring = true)
+    private val indexTab = isTab and SemanticsMatcher("an index tab") { leafOf(label(it)) in setOf("hours", "conversation", "shelf") }
 
-    // a table has no name and is announced `table {n}`; raised by a link it may be its kind alone (shell/copy.md, plates).
-    private val tablePlate =
-        SemanticsMatcher("a table plate") { it.config.getOrNull(SemanticsProperties.PaneTitle) in setOf("table 1", "table") }
+    // rows of messages that also hold a wide block (the code block, the flight table), which scrolls sideways under a drag.
+    private val besideAWideBlock = setOf(
+        "the new sessions have 14 trials with no response.",
+        "two direct morning flights on wednesday 9 december",
+        "the 07:10 lands before the opening session",
+        "i need one detail: which flight, the 07:10 or the 09:40?",
+    )
 
     private fun head(scenario: String, spoken: String, legend: String?) {
         rig.start("shell/$scenario")
@@ -385,9 +419,9 @@ class ShellTest {
     // `conversation, {n} new` is the conversation's tab while anything is new (shell/copy.md, index).
     private fun leafOf(label: String) = if (Regex("conversation(, [1-9][0-9]* new)?").matches(label)) "conversation" else label
 
-    // the one selected tab's leaf; null unless exactly one tab is selected.
+    // the one selected index tab's leaf; null unless exactly one is selected.
     private fun shown(): String? =
-        nodes(isTab).filter { it.config.getOrNull(SemanticsProperties.Selected) == true }.singleOrNull()?.let { leafOf(label(it)) }
+        nodes(indexTab).filter { it.config.getOrNull(SemanticsProperties.Selected) == true }.singleOrNull()?.let { leafOf(label(it)) }
 
     private fun awaitShown(leaf: String) = rig.compose.waitUntil("$leaf is the one selected tab", 10_000) { shown() == leaf }
 
@@ -398,18 +432,31 @@ class ShellTest {
     }
 
     // only the shown leaf is composed: a row of the conversation in the tree means the conversation is on the page.
-    private fun onScreen() = nodes(rows.map(::shows).reduce { a, b -> a or b }).isNotEmpty()
+    private fun conversationComposed() = nodes(rows.map(::shows).reduce { a, b -> a or b }).isNotEmpty()
 
     private fun awaitConversation() =
-        rig.compose.waitUntil("the conversation is the shown leaf", 10_000) { shown() == "conversation" && onScreen() }
+        rig.compose.waitUntil("the conversation is the shown leaf", 10_000) { shown() == "conversation" && conversationComposed() }
+
+    // the left edge of each conversation row in view, its leftmost node found by its words: it moves only with the pager.
+    private fun rowLefts(): Map<String, Float> = rows.mapNotNull { row ->
+        nodes(shows(row)).filter(::inView).minOfOrNull { it.positionInRoot.x }?.let { row to it }
+    }.toMap()
+
+    // placed, and some of it inside the window: a row composed ahead of the scroll is neither.
+    private fun inView(node: SemanticsNode) = node.layoutInfo.isPlaced && node.boundsInRoot.height > 0f
 
     private fun awaitLeft(scenario: ActivityScenario<MainActivity>) =
         rig.compose.waitUntil("back leaves the app", 5_000) { !scenario.state.isAtLeast(Lifecycle.State.STARTED) }
 
     private fun returnFromLogin(scenario: ActivityScenario<MainActivity>) {
         rig.compose.waitUntil("the login activity starts by itself", 10_000) { logins() >= 1 }
-        // the stub answered at once and covered nothing: a real pause and resume stands for the return (rig README).
-        scenario.moveToState(Lifecycle.State.STARTED)
+        stopAndResume(scenario)
+    }
+
+    // the stub answered at once and covered nothing. the real login is opaque and started by startActivity
+    // (Access.kt), so leaving it, like leaving the app, stops this activity: onStop, then onStart and onResume.
+    private fun stopAndResume(scenario: ActivityScenario<MainActivity>) {
+        scenario.moveToState(Lifecycle.State.CREATED)
         scenario.moveToState(Lifecycle.State.RESUMED)
     }
 

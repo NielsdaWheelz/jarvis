@@ -21,6 +21,7 @@
               <span aria-hidden="true">¶</span>
             </button>
           </span>
+          <button id="owner-control" type="button" hidden></button>
         </span>
         <span id="presence-description" class="sr-only"></span>
         <span id="presence-legend" class="presence-legend" hidden></span>
@@ -55,6 +56,8 @@
         <button id="sidebar-close" type="button">back</button>
       </header>
       <p id="message-unavailable" class="secondary" role="status" hidden>this message is no longer available.</p>
+      <div id="native-permission" hidden></div>
+      <p id="agy-queue" class="secondary" role="status" hidden>queued for agy</p>
       <section id="chat" class="panel" aria-label="chat">
         <button id="older" hidden>earlier messages</button>
         <div id="chat-sheet">
@@ -76,7 +79,6 @@
         <button type="button" hidden></button>
       </div>
       <div id="chat-live" class="sr-only" role="status" aria-atomic="true"></div>
-      <section id="workspace-approval" aria-label="google approval" hidden></section>
       <form id="composer">
         <div id="context" hidden>
           <span id="ref-label"></span>

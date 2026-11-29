@@ -1,346 +1,374 @@
 package dev.niels.jarvis
 
 import android.net.Uri
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.time.DateTimeException
 import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import org.json.JSONException
 import org.json.JSONObject
 
-internal fun publicationDate(value: String?, timezone: String): String? = value?.let {
-    try {
-        DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
-            .withZone(ZoneId.of(timezone)).format(Instant.parse(it))
-    } catch (error: DateTimeException) {
-        throw IOException("invalid publication date", error)
-    }
-}
-
-private data class ShelfItem(
-    val pin: DiscussionRef.Artifact, val title: String, val description: String?, val count: Int, val lastPublished: String?,
+private class Published(
+    val slug: String, val current: String, val title: String, val description: String?, val count: Int, val last: Instant?,
 )
 
-private suspend fun HomeApi.shelf(): List<ShelfItem> {
-    val page = read("/api/artifacts") ?: throw IOException("library unavailable")
-    val timezone = page.getString("timezone")
+private suspend fun HomeApi.catalog(): List<Published> {
+    val page = read("/api/artifacts") ?: throw HttpFailure(404)
     return page.getJSONArray("items").objects().map {
-        ShelfItem(DiscussionRef.Artifact(it.getString("slug"), it.getString("current")), it.getString("title"),
-            it.string("description"), it.getInt("edition_count"), publicationDate(it.string("last_published_at"), timezone))
+        Published(it.getString("slug"), it.getString("current"), it.getString("title"), it.string("description"),
+            it.getInt("edition_count"), it.string("last_published_at")?.let(Instant::parse))
     }
 }
 
+/**
+ * the shelf: works, then files. the catalog and pending uploads are polled while the shelf is [settled] (spec §5.4);
+ * the one drive listing is read once, and its next page once, when its end comes into view.
+ */
 @Composable
-internal fun ArtifactShelf(api: HomeApi, reload: Pair<Int, Int>, signIn: () -> Unit, navigate: (Route) -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    Read("artifacts", reload, signIn, api::shelf) { works ->
-        if (works == null) return@Read
-        LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            item { Heading("artifacts") }
-            if (works.isEmpty()) item { Text("no published artifacts") }
-            items(works, key = { it.pin.slug }) { work ->
-                val slug = work.pin.slug
-                TextButton(onClick = { navigate(work.pin.route()) }, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(work.title, style = MaterialTheme.typography.titleMedium)
-                        Text("current edition " + work.pin.revision.take(12), style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                work.description?.let { Text(it) }
-                work.lastPublished?.let { BodyStatus("last published $it") }
-                if (work.count > 1) {
-                    val open = expanded == slug
-                    TextButton(
-                        onClick = { expanded = if (open) null else slug },
-                        modifier = Modifier.semantics { stateDescription = if (open) "expanded" else "collapsed" },
-                    ) { Text("${work.count} editions of ${work.title}") }
-                    if (open) Read(slug, reload, signIn, { api.work(slug) }) { detail ->
-                        if (detail == null) BodyStatus("this work is no longer available")
-                        else for (edition in detail.editions) {
-                            TextButton(onClick = { navigate(edition.ref.route()) }, modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.fillMaxWidth()) {
-                                    Text(edition.title)
-                                    Text(detail.label(edition))
-                                    edition.change?.let { Text(it) }
-                                }
-                            }
-                        }
-                    }
-                }
-                HorizontalDivider()
-            }
-        }
-    }
-}
-
-private class DirectoryVisit {
-    var rows by mutableStateOf<List<JSONObject>>(emptyList())
-    var cursor by mutableStateOf<String?>(null)
-    var error by mutableStateOf<IOException?>(null)
-    var loading by mutableStateOf(false)
-    var partial by mutableStateOf(false)
-    var depth by mutableIntStateOf(0)
-    var subject by mutableStateOf<String?>(null)
-    var locations by mutableStateOf<Map<String, String>>(emptyMap())
-}
-
-@Composable
-internal fun DriveList(
-    folder: JSONObject?,
-    api: HomeApi,
-    reload: Pair<Int, Int>,
-    signIn: () -> Unit,
-    navigate: (Route) -> Unit,
-    attach: (DiscussionRef) -> Unit,
-    subject: String? = null,
-) {
+internal fun Shelf(nav: Nav, api: HomeApi, reload: Pair<Int, Int>, settled: Boolean, section: Route) {
+    val catalog = remember { ReadState<List<Published>>() }
+    catalog.load("catalog", reload, poll = settled) { api.catalog() }
+    val pending = remember { ReadState<List<JSONObject>>() }
+    pending.load("pending", reload, poll = settled) { api.pendingUploads() }
+    var unfolded by rememberSaveable { mutableStateOf<String?>(null) }
     var input by rememberSaveable { mutableStateOf("") }
     var search by rememberSaveable { mutableStateOf("") }
     var recent by rememberSaveable { mutableStateOf(false) }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
-    var selectedOffset by rememberSaveable { mutableIntStateOf(0) }
-    val restoring = remember { selected }
-    val folderId = folder?.string("id")
-    val selector = when {
+    val query = when {
         search.isNotEmpty() -> "q=${Uri.encode(search)}"
         recent -> "recent=true"
-        else -> "folder=${folderId ?: "root"}"
+        else -> "folder=root"
     }
-    key(selector) {
-        val scroll = rememberLazyListState()
-        fun open(route: Route, id: String? = null) {
-            selected = id
-            selectedIndex = scroll.firstVisibleItemIndex
-            selectedOffset = scroll.firstVisibleItemScrollOffset
-            navigate(route)
+    val listing = rememberListing(api, query, reload, null)
+    val scroll = rememberLazyListState()
+    val works = catalog.data
+    var placed by rememberSaveable(section) { mutableStateOf(section != Route.Files) }
+    if (!placed) LaunchedEffect(Unit) {
+        // the files head follows the works head, the catalog's words and its rows.
+        scroll.scrollToItem(2 + (works?.size ?: 0))
+        placed = true
+    }
+    LazyColumn(Modifier.fillMaxSize(), scroll, PaddingValues(start = Gutter, end = 20.dp, top = 8.dp, bottom = 24.dp)) {
+        item("works") { SectionHead("works") }
+        item("catalog") {
+            catalog.status("opening works", polled = true)
+            if (works?.isEmpty() == true) Note("nothing published yet")
         }
-        var depth by rememberSaveable { mutableIntStateOf(1) }
-        var attempt by remember { mutableIntStateOf(0) }
-        var restart by remember { mutableIntStateOf(0) }
-        val directory = remember(reload, restart) { DirectoryVisit() }
-        LaunchedEffect(directory, depth, attempt) {
-            directory.loading = true
-            directory.error = null
-            try {
-                while (directory.depth < depth) {
-                    val cursor = directory.cursor
-                    if (directory.depth > 0 && cursor == null) break
-                    val path = "/api/drive/files?$selector" + (cursor?.let { "&cursor=${Uri.encode(it)}" } ?: "")
-                    val page = api.drive(path)
-                    val owner = page.getString("subject")
-                    if (subject != null && owner != subject) throw DriveFailure("drive_inaccessible", null)
-                    directory.subject = owner
-                    directory.rows = (directory.rows + page.objects("items")).distinctBy { it.getString("id") }
-                    directory.partial = directory.partial || page.getString("coverage") == "partial"
-                    directory.cursor = page.string("next")
-                    directory.depth++
-                }
-            } catch (error: IOException) {
-                directory.error = error
-            } catch (_: JSONException) {
-                directory.error = IOException("invalid response")
-            } finally {
-                directory.loading = false
-            }
+        items(works.orEmpty(), key = { "work " + it.slug }) { work ->
+            WorkRow(work, unfolded == work.slug, { unfolded = if (unfolded == work.slug) null else work.slug }, nav, api, reload)
         }
-        val pending by produceState<List<JSONObject>?>(null, selector, reload) {
-            value = if (selector == "folder=root") {
-                try { api.pendingUploads() } catch (_: IOException) { null }
-            } else null
+        item("files") { SectionHead("files", Modifier.padding(top = 16.dp)) }
+        item("find") {
+            FindRow(input, { input = it }, search, find = {
+                search = input.trim()
+                recent = false
+            }, clear = {
+                input = ""
+                search = ""
+            })
         }
-        LaunchedEffect(restoring, directory.depth, pending) {
-            if (restoring != null && selected == restoring &&
-                (directory.rows.any { it.string("id") == restoring } ||
-                    pending.orEmpty().any { it.string("id") == restoring })
-            ) {
-                val count = 2 + directory.rows.size + (pending?.size ?: 0) +
-                    if (pending.isNullOrEmpty()) 0 else 1
-                scroll.scrollToItem(selectedIndex.coerceAtMost(count - 1), selectedOffset)
-            }
+        items(pending.data.orEmpty(), key = { "upload " + it.getString("id") }) { PendingRow(it, nav) }
+        item("pending") { if (pending.error != null) pending.driveStatus(polled = true) }
+        if (search.isEmpty()) item("switch") {
+            if (recent) Pressable("my drive, folder", { recent = false }, Modifier.fillMaxWidth()) { ItemLine("dir", "my drive", "›") }
+            else Pressable("recent files", { recent = true }, Modifier.fillMaxWidth()) { ItemLine("", "recent", "›") }
         }
-        val nameCounts = directory.rows.groupingBy { it.getString("name") }.eachCount()
-        val parentIds = directory.rows.mapNotNull {
-            it.string("parent").takeIf { _ -> (nameCounts[it.getString("name")] ?: 0) > 1 }
-        }.distinct()
-        val listingSubject = directory.subject
-        LaunchedEffect(directory, listingSubject, parentIds) {
-            if (listingSubject != null) for (parent in parentIds) {
-                if (parent in directory.locations) continue
-                val location = try {
-                    val result = api.drive("/api/drive/$listingSubject/$parent")
-                    val path = result.objects("trail").map { it.getString("name") } + result.getString("name")
-                    path.joinToString(" / ")
-                } catch (_: IOException) {
-                    "location unavailable"
-                } catch (_: JSONException) {
-                    "location unavailable"
-                }
-                directory.locations = directory.locations + (parent to location)
-            }
-        }
-        LazyColumn(
-            state = scroll,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            item("controls") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = {
-                        if (folder == null) {
-                            search = ""
-                            input = ""
-                            recent = false
-                        } else open(Route.Files)
-                    }) { Text("my drive") }
-                    if (!recent && search.isEmpty() && subject != null) {
-                        for (parent in folder?.objects("trail").orEmpty()) {
-                            TextButton(onClick = { open(Route.DriveFile(subject, parent.getString("id"))) }) {
-                                Text(parent.getString("name"))
-                            }
-                        }
-                    }
-                    TextButton(onClick = {
-                        search = ""
-                        input = ""
-                        recent = true
-                        selected = null
-                    }) { Text("recent") }
-                    if (folderId != null && subject != null && !recent && search.isEmpty()) {
-                        TextButton(onClick = { attach(DiscussionRef.DriveFile(subject, folderId, null)) }) {
-                            Text("attach to chat")
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { if (it.length <= 255) input = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("search filenames") },
-                    singleLine = true,
-                )
-                TextButton(enabled = input.isNotBlank(), onClick = {
-                    search = input.trim()
-                    recent = false
-                    selected = null
-                }) { Text("search") }
-                Heading(when {
-                    search.isNotEmpty() -> "search results"
-                    recent -> "recent"
-                    else -> folder?.string("name") ?: "my drive"
-                })
-            }
-            if (!pending.isNullOrEmpty()) item("pending-title") { Section("pending uploads") }
-            items(pending.orEmpty(), key = { "pending-" + it.getString("id") }) { row ->
-                val id = row.getString("id")
-                DriveRow(row.string("name") ?: "file", restoring == id && selected == id, { selected = null }, { open(Route.File(id, null), id) }) {
-                    val date = formattedTime(row.string("received_at"))
-                    Text(originStatus(row) + " · received $date", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            val openedSubject = directory.subject
-            if (openedSubject != null) {
-                val locations = directory.rows.groupingBy { it.getString("name") to it.string("parent") }.eachCount()
-                items(directory.rows, key = { it.getString("id") }) { item ->
-                    val name = item.getString("name")
-                    val id = item.getString("id")
-                    val duplicate = (nameCounts[name] ?: 0) > 1
-                    DriveRow(name, restoring == id && selected == id, { selected = null }, { open(Route.DriveFile(openedSubject, id), id) }) {
-                        val parent = item.string("parent")
-                        val location = if (duplicate) {
-                            if (parent == null) "no accessible parent" else directory.locations[parent]
-                        } else null
-                        val details = listOfNotNull(
-                            fileType(item.getString("mime")),
-                            item.string("modified")?.let { formattedTime(it) },
-                            location,
-                            id.takeLast(8).takeIf { (locations[name to item.string("parent")] ?: 0) > 1 },
-                        )
-                        Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            item("status") {
-                val error = directory.error
-                when {
-                    error != null -> DriveRetry(error, signIn) {
-                        if (error is DriveFailure && error.code == "drive_cursor_stale") {
-                            depth = 1
-                            restart++
-                        } else attempt++
-                    }
-                    directory.loading -> CircularProgressIndicator()
-                    directory.partial -> BodyStatus("some locations could not be searched.")
-                    directory.depth > 0 && directory.rows.isEmpty() && directory.cursor == null -> BodyStatus("no files found.")
-                }
-                if (directory.cursor != null && error == null)
-                    TextButton(enabled = !directory.loading, onClick = { depth++ }) { Text("more files") }
-            }
+        items(listing.rows, key = { "drive " + it.getString("id") }) { DriveRow(it, listing, nav) }
+        item("end") {
+            ListingEnd(listing, when {
+                search.isNotEmpty() -> "no file names contain “$search”"
+                recent -> "no recent files in drive"
+                else -> "this folder is empty"
+            })
         }
     }
 }
 
 @Composable
-private fun DriveRow(
-    name: String,
-    restore: Boolean,
-    restored: () -> Unit,
-    open: () -> Unit,
-    metadata: @Composable () -> Unit,
-) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(restore) {
-        if (restore) {
-            focus.requestFocus()
-            restored()
-        }
+private fun SectionHead(words: String, modifier: Modifier = Modifier) {
+    BasicText(words, modifier.padding(vertical = 4.dp).semantics { heading() }, type.caps)
+}
+
+@Composable
+private fun WorkRow(work: Published, unfolded: Boolean, toggle: () -> Unit, nav: Nav, api: HomeApi, reload: Pair<Int, Int>) {
+    val context = LocalContext.current
+    val many = work.count > 1
+    val caps = (work.last?.let { stamp(it) } ?: "undated") + if (many) " · ${work.count} editions" else ""
+    val label = when {
+        work.last == null -> "${work.title}, undated" + if (many) ", ${work.count} editions" else ""
+        many -> "${work.title}, ${work.count} editions, last ${stamp(work.last, spoken = true)}"
+        else -> "${work.title}, ${stamp(work.last, spoken = true)}"
     }
+    val route = Route.Artifact(work.slug, work.current)
+    // a lone edition needs no disclosure: its row opens its plate (0123:174).
+    val disclosure = if (many) Modifier.semantics { stateDescription = if (unfolded) "expanded" else "collapsed" } else Modifier
     Column {
-        TextButton(onClick = open, modifier = Modifier.focusRequester(focus)) { Text(name) }
-        metadata()
-        HorizontalDivider()
+        Pressable(label, { if (many) toggle() else nav.follow(route, work.title) }, Modifier.fillMaxWidth().then(disclosure),
+            copyLink = { copyLink(context, route) }) {
+            Column(Modifier.align(Alignment.CenterStart).padding(vertical = 6.dp)) {
+                BasicText(work.title, style = type.title)
+                BasicText(caps, style = type.caps)
+            }
+        }
+        if (unfolded) {
+            work.description?.let { BasicText(it, style = type.row.copy(color = inks.faded)) }
+            val editions = remember(work.slug) { ReadState<Work>() }
+            // read on unfolding, and again when the polled catalog moves this work's current edition or count.
+            editions.load(Triple(work.slug, work.current, work.count), reload) { api.work(work.slug) }
+            val detail = editions.data
+            if (editions.received && detail == null) Note("this work is no longer published")
+            else editions.status("opening the editions")
+            detail?.editions?.forEach { key(it.ref.revision) { EditionRow(detail, it, nav) } }
+        }
+        Line()
     }
 }
 
-private fun fileType(mime: String): String = when (mime) {
-    folderMime -> "folder"
-    "application/pdf" -> "pdf"
-    "application/vnd.google-apps.document" -> "google doc"
-    "application/vnd.google-apps.spreadsheet" -> "google sheet"
-    "application/vnd.google-apps.presentation" -> "google slides"
-    else -> if (mime.startsWith("image/")) "image" else mime.substringAfterLast('/')
+@Composable
+private fun FindRow(input: String, onInput: (String) -> Unit, shown: String, find: () -> Unit, clear: () -> Unit) {
+    val words = input.trim()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        BasicTextField(
+            input,
+            // one line of at most 255 characters: the service refuses a longer find (home_drive.py:303-312).
+            { if (it.length <= 255 && '\n' !in it) onInput(it) },
+            Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "find a file" },
+            textStyle = type.body,
+            singleLine = true,
+            cursorBrush = SolidColor(inks.ink),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { if (words.isNotEmpty()) find() }),
+            decorationBox = { field ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (input.isEmpty()) BasicText("names in drive", style = type.body.copy(color = inks.faded))
+                    field()
+                }
+            },
+        )
+        if (words.isNotEmpty()) SortButton(Sort.Find, "search file names for “$words”", find, size = SortSize.InRow)
+        if (input.isNotEmpty()) SortButton(
+            Sort.Remove, if (shown.isNotEmpty()) "stop searching for “$shown”" else "erase the search words", clear, size = SortSize.InRow,
+        )
+    }
+    Line()
+}
+
+@Composable
+private fun PendingRow(row: JSONObject, nav: Nav) {
+    val context = LocalContext.current
+    val name = row.string("name") ?: "unnamed file"
+    val (kind, spoken) = kindOf(row.string("mime"))
+    val status = originStatus(row)
+    val route = Route.File(row.getString("id"), null)
+    Pressable("$name, $spoken, $status", { nav.follow(route, name) }, Modifier.fillMaxWidth(), copyLink = { copyLink(context, route) }) {
+        ItemLine(kind, name, status)
+    }
+}
+
+// a file's row: kind, the whole name, and the one fact that tells it from its neighbours.
+@Composable
+private fun ItemLine(kind: String, name: String, end: String?, second: String? = null) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
+        BasicText(kind, Modifier.widthIn(min = 44.dp).padding(end = 8.dp), type.caps)
+        Column(Modifier.weight(1f)) {
+            BasicText(name, style = type.row)
+            if (second != null) BasicText(second, style = type.murmur)
+        }
+        if (end != null) BasicText(end, Modifier.padding(start = 8.dp), type.caps)
+    }
+}
+
+/**
+ * one drive listing: a folder, recent or a find, page by page. it is never polled; each page is asked for once, the
+ * first when it opens and each next one when the end comes into view (spec §5.4).
+ */
+internal class Listing(val find: Boolean) {
+    var rows by mutableStateOf<List<JSONObject>>(emptyList())
+    var subject by mutableStateOf<String?>(null)
+    var next by mutableStateOf<String?>(null)
+    var pages by mutableIntStateOf(0)
+    var wanted by mutableIntStateOf(1)
+    var partial by mutableStateOf(false)
+    var failure by mutableStateOf<Exception?>(null)
+    var checked by mutableStateOf<Instant?>(null)
+    var attempt by mutableIntStateOf(0)
+    var reloaded: Pair<Int, Int>? = null
+
+    /** where a parent folder lives, as the second line says it, by parent id. */
+    var locations by mutableStateOf<Map<String, String>>(emptyMap())
+
+    /** a stale cursor starts over with none; anything else asks for the failed page again. old rows stay meanwhile. */
+    fun again() {
+        if ((failure as? DriveFailure)?.code == "drive_cursor_stale") restart()
+        failure = null
+        attempt++
+    }
+
+    fun restart() {
+        pages = 0
+        next = null
+        wanted = 1
+        partial = false
+        failure = null
+        attempt++
+    }
+
+    /** the second line, for a name the listing shows more than once. */
+    fun second(row: JSONObject): String? {
+        val name = row.getString("name")
+        if (rows.count { it.getString("name") == name } < 2) return null
+        val parent = row.string("parent")
+        val where = if (parent == null) "not in any folder" else locations[parent] ?: return null
+        val siblings = rows.filter { it.getString("name") == name && it.string("parent") == parent }
+        if (siblings.size < 2) return where
+        val times = siblings.map { sibling -> sibling.string("modified")?.let { fullWhen(Instant.parse(it)) } }
+        return if (times.all { it != null } && times.distinct().size == times.size) "$where · changed ${times[siblings.indexOf(row)]}"
+        else "$where · id ${row.getString("id").takeLast(6)}"
+    }
+}
+
+@Composable
+internal fun rememberListing(api: HomeApi, query: String, reload: Pair<Int, Int>, subject: String?): Listing {
+    val history = LocalHistory.current
+    val listing = remember(query) { Listing(query.startsWith("q=")) }
+    // a resume or a new authorization reads the listing again, keeping its rows until the answer.
+    LaunchedEffect(listing, reload) {
+        if (listing.reloaded != null && listing.reloaded != reload) listing.restart()
+        listing.reloaded = reload
+    }
+    LaunchedEffect(listing, listing.wanted, listing.attempt) {
+        while (listing.pages < listing.wanted && listing.failure == null) {
+            val cursor = listing.next
+            if (listing.pages > 0 && cursor == null) break
+            try {
+                val page = api.drive("/api/drive/files?$query" + cursor?.let { "&cursor=${Uri.encode(it)}" }.orEmpty())
+                val owner = page.getString("subject")
+                if (subject != null && owner != subject) throw DriveFailure("drive_inaccessible", null, 404)
+                val items = page.objects("items")
+                items.forEach { it.getString("id"); it.getString("name"); it.string("modified")?.let(Instant::parse) }
+                listing.subject = owner
+                listing.rows = if (listing.pages == 0) items else (listing.rows + items).distinctBy { it.getString("id") }
+                listing.partial = listing.partial || page.getString("coverage") == "partial"
+                listing.next = page.string("next")
+                listing.checked = Instant.now()
+                listing.pages++
+            } catch (refusal: SignInRequired) {
+                history.rejectAccess(refusal)
+                return@LaunchedEffect
+            } catch (refusal: ViewerUpdateRequired) {
+                history.rejectAccess(refusal)
+                return@LaunchedEffect
+            } catch (error: IOException) {
+                listing.failure = error
+            } catch (error: JSONException) {
+                listing.failure = error
+            } catch (error: DateTimeException) {
+                listing.failure = error
+            }
+        }
+    }
+    val owner = listing.subject
+    val parents = listing.rows.groupBy { it.getString("name") }.values.filter { it.size > 1 }.flatten()
+        .mapNotNull { it.string("parent") }.distinct()
+    LaunchedEffect(listing, owner, parents) {
+        if (owner != null) for (parent in parents) {
+            if (parent in listing.locations) continue
+            val location = try {
+                val folder = api.drive("/api/drive/$owner/$parent")
+                val path = folder.objects("trail").map { it.getString("name") } + folder.getString("name")
+                "in " + (if (folder.optBoolean("trail_partial")) "… / " else "") + path.joinToString(" / ")
+            } catch (refusal: SignInRequired) {
+                history.rejectAccess(refusal)
+                return@LaunchedEffect
+            } catch (refusal: ViewerUpdateRequired) {
+                history.rejectAccess(refusal)
+                return@LaunchedEffect
+            } catch (_: IOException) {
+                "location unknown"
+            } catch (_: JSONException) {
+                "location unknown"
+            }
+            listing.locations = listing.locations + (parent to location)
+        }
+    }
+    return listing
+}
+
+/** a listing's row: a file or a folder, each opening its plate. */
+@Composable
+internal fun DriveRow(row: JSONObject, listing: Listing, nav: Nav) {
+    val context = LocalContext.current
+    val subject = listing.subject ?: return
+    val name = row.getString("name")
+    val mime = row.string("mime")
+    val folder = mime == folderMime
+    val (kind, spoken) = kindOf(mime)
+    val modified = row.string("modified")?.let(Instant::parse)
+    val second = listing.second(row)
+    val said = when {
+        folder -> "$name, folder"
+        modified != null -> "$name, $spoken, changed ${stamp(modified, spoken = true)}"
+        else -> "$name, $spoken"
+    }
+    val route = Route.DriveFile(subject, row.getString("id"))
+    Pressable(
+        if (second == null) said else "$said, ${second.replace(" · ", ", ")}", { nav.follow(route, name) }, Modifier.fillMaxWidth(),
+        copyLink = { copyLink(context, route) },
+    ) {
+        ItemLine(kind, name, if (folder) "›" else modified?.let { stamp(it) }, second)
+    }
+}
+
+/** a listing's last words: its failure, its next page asked for as this comes into view, or that it is empty. */
+@Composable
+internal fun ListingEnd(listing: Listing, empty: String) {
+    val failure = listing.failure
+    when {
+        failure != null -> Trouble(failure, listing.checked, listing::again, folder = true, find = listing.find)
+        listing.pages == 0 -> Note("asking drive")
+        listing.next != null -> {
+            // on screen, not merely composed: a lazy list composes ahead of its viewport.
+            var shown by remember(listing.pages) { mutableStateOf(false) }
+            Note("asking drive", Modifier.onGloballyPositioned { shown = !it.boundsInWindow().isEmpty })
+            if (shown) LaunchedEffect(listing.pages) { listing.wanted = maxOf(listing.wanted, listing.pages + 1) }
+        }
+        listing.rows.isEmpty() -> Note(empty)
+    }
+    if (listing.partial) Note("drive did not search every location")
 }

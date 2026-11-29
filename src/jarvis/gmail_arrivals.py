@@ -13,9 +13,7 @@ from jarvis.event_tools import EmailAdded, provider_id
 from jarvis.events import Observation
 from jarvis.read_tools import text_preview
 from jarvis.workspace_mcp import (
-    WorkspaceError,
     WorkspaceMcpClient,
-    screen_workspace_content,
 )
 
 
@@ -33,7 +31,6 @@ class GmailArrivalSource:
         *,
         before_send: Callable[[], Awaitable[None]],
         episode: UUID,
-        attended: bool,
     ) -> dict[str, object]:
         return await self.client.call(
             "gmail",
@@ -42,7 +39,6 @@ class GmailArrivalSource:
             grant_id=self.grant_id,
             invocation_id=str(uuid4()),
             arrival_episode=episode,
-            consent_allowed=attended,
             before_send=before_send,
         )
 
@@ -124,16 +120,6 @@ def observation(
         subject is not None and not isinstance(subject, str)
     ):
         raise ValueError("invalid gmail metadata")
-    # Untrusted display text is optional. A withheld preview cannot hide
-    # the independent fact that a verified labeled message arrived.
-    try:
-        screen_workspace_content(sender)
-    except WorkspaceError:
-        sender = None
-    try:
-        screen_workspace_content(subject)
-    except WorkspaceError:
-        subject = None
     event = EmailAdded(
         account=account,
         observed_at=now,

@@ -55,6 +55,23 @@
           "body": "update.json"
         }
       ]
+    },
+    {
+      "on": "GET /api/submissions/*",
+      "then": [
+        {
+          "status": 404
+        }
+      ]
+    },
+    {
+      "on": "PUT /api/messages/*",
+      "then": [
+        {
+          "status": 426,
+          "body": "update.json"
+        }
+      ]
     }
   ]
 }

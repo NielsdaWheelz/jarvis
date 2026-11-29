@@ -63,9 +63,9 @@ server: a test draws in it with `rig.look { (rig.activity as SpecimenActivity).s
 **the app runs as installed.** its window's own recomposer, the display's frames, the
 device's clock. just before launch the rig sets that clock to the scenario's `now`
 (automatic time off), and it runs from there: a fixture instant read against the clock,
-such as an approval's expiry, must lie beyond the test's length. the orchestrator's
+such as the quota reset, must lie beyond the test's length. the orchestrator's
 `Time:` line goes negative for it. compose's animations follow the animator scale as
-they do on a handset: at 0 a two-second tween ends at once, at 1 it takes two seconds
+they do on a handset: at 0 its first animation callback holds the final value; at 1 a two-second tween visits intermediate values and runs its duration
 (SmokeTest). there is no compose test rule, no test clock and no espresso.
 
 **nothing waits for the main looper to idle.** a page that keeps drawing keeps its
@@ -98,12 +98,14 @@ real animation is one for as long as it runs. so the rig knows three things only
   keyboard if it is up. the system gesture is `input swipe 2 1170 500 1170 250` through
   `uiAutomation`. `rig.type(matcher, words)` focuses the one field and inserts at its
   cursor, as a keyboard commits text. the keyboard rises on `rig.tap` of a field, reads
-  as `rig.keyboardUp()`, and falls on `rig.keyboardDown()`, which returns when android
-  says it is down: the foot is then still on its way.
+  as `rig.keyboardUp()` on the first displayed ime frame, and falls on `rig.keyboardDown()`.
+  during an animation the rig reads the insets android delivers for each frame. its window
+  already reports the final state before that state has reached the screen.
 
 what is not a finger: a node's own action, `rig.look { rig.nodes(m).single().config[SemanticsActions.OnClick].action!!() }`,
 and `rig.scrollTo(matcher)`, which brings one composed node whole into view by its
-nearest scrolling ancestor's scroll action.
+nearest scrolling ancestor's scroll action. `rig.scrollToKey(key)` uses the displayed list's own
+key-to-index mapping to place a row even when it is outside composition.
 
 the activity's life: `rig.recreate()` (recreation, not process death); `rig.stop()` and
 `rig.pause()` cover the app with an opaque or a see-through activity of the rig's own,
@@ -112,7 +114,7 @@ CREATED (stopped) or DESTROYED. back at the launcher's root does not finish the
 activity, as on a handset: it stops it.
 
 measured (instance 0, alone, 2026-11-29): `start` returns in about 0.55 s and the first
-page is readable 30 ms later; presence polls every 3 s, consent every 1.5 s; a new row
+page is readable 30 ms later; presence polls every 3 s; a new row
 in view posts `/api/shown` about 1.5 s later; a wait takes about 80 looks a second, on
 a still page and on the conversation at fb58cee alike, and looking draws nothing (SmokeTest);
 the keyboard is up 0.4 s after a tap on a field begins; android takes about 30 ms over
@@ -125,10 +127,9 @@ lift; a drag of 0.3 page held 1.5 s stayed where it was held and settled back in
 second on an empty conversation, with rows, with a new reply. its `Conversation` reads
 `list.layoutInfo` in composition and builds its rows from what it read; each measure
 writes `layoutInfo`, so each frame recomposes, hands the list rows it has not seen and
-measures again (docs/issues/conversation-draws-every-frame.md). a compose text field
-alone is still, in the rig and out of it. spec §4 forbids the read. after an unchanged
-presence poll, `ReadingTest.aQuietConversationRestsForASecond` requires a full
-second without a draw in five seconds on the visible conversation.
+measures again. a compose text field alone was still. the replacement passed
+`ReadingTest.aQuietConversationRestsForASecond`: a full second without a draw within
+five seconds after an unchanged presence poll on the visible conversation.
 
 **the journal.** `rig.journal`: a snapshot list of `Request(method, path, headers, body,
 atMillis, served)` in arrival order. `path` keeps its query, encoded as sent; `headers`
@@ -162,9 +163,9 @@ routes answer first, then the base's.
 
 **refused** requests get 500 and fail the test, by name, when it ends: one no fixture
 answers, and one the real server or its edge would refuse (home_http.py `private`): no
-`Bearer rig-bearer`; any `/api/mail/`; a write whose `Origin` is not the app's; a write,
-or a read of messages, submissions, home, artifacts or shown, without the viewer
-contract header. a held answer ends when the test does.
+`Bearer rig-bearer`, any `/api/mail/`, or a write whose `Origin` differs from the app's.
+the gated reads and writes in `home_http.private` answer 426 with the server's json
+body when the header differs from `one-main-v2`. a held answer ends when the test does.
 
 **the base** is signed in (bearer `rig-bearer`, expiring 2100) with notifications
 granted. it seeds this phone's alert identity (installation
@@ -176,7 +177,7 @@ throws `IllegalStateException`, so the app can never confirm the address or reac
 which is why the base shows no setup control. a slot held elsewhere or empty is a
 scenario's `phone.json`; the seed has no knob. it answers `GET /api/presence` (idle,
 etag `idle`), `GET /api/messages` (empty), `POST /api/shown` and `/api/shown/clear`
-(204), `GET /api/workspace/approvals` (`[]`), `GET /api/push/phone`, `GET
+(204), `GET /api/push/phone`, `GET
 /api/todos?all=true` (none, zone `UTC`), `GET /api/home` (no view), `GET /api/artifacts`
 (none), `GET /api/drive/files?folder=root` and `?recent=true` (empty) and `GET
 /api/drive/pending` (`[]`), in the shapes of `src/jarvis/home_http.py` and the modules

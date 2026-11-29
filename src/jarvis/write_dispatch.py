@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 from uuid import UUID, uuid4
 
 from llm_agent_kernel import (
@@ -36,7 +36,6 @@ from llm_tools import (
     raw_input_digest,
 )
 from pydantic import BaseModel
-from sqlalchemy.exc import MultipleResultsFound, NoResultFound
 from sqlalchemy.ext.asyncio import AsyncConnection
 from universal_memory.tools import MEMORY_SAVE_NOTE_SPEC
 
@@ -44,7 +43,6 @@ from jarvis._secrets import contains_secret
 from jarvis.action_requests import ActionRequest
 from jarvis.actions import (
     ACTION_MAX_ATTEMPTS,
-    ActionPersistenceDefect,
     ActionPositionRecorder,
     ActionStore,
     ExecutionContract,
@@ -75,32 +73,24 @@ from jarvis.read_dispatch import ReadDispatchPort
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
 from jarvis.work import WorkStore
 from jarvis.work_tools import WORK_MUTATION_IDS
+from jarvis.workspace_catalog import NativeCall
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_mcp import (
-    DRIVE_SCOPE,
-    HUMAN_WAIT_SECONDS,
     WorkspaceError,
     workspace_attempts,
 )
 from jarvis.workspace_write_models import (
     DriveWriteReceipt,
     FrozenCompose,
-    UncertainVerification,
-    can_observe_workspace_target,
-    workspace_write_arguments,
 )
 from jarvis.workspace_writes import WorkspaceWrites
 from jarvis.write_connectors import (
-    WorkspaceReceipt,
     WorkspaceWriteEntry,
     submission_source_id,
     workspace_failure,
     write_rpc_limit,
 )
 from jarvis.write_tools import WRITE_TOOL_IDS
-
-if TYPE_CHECKING:
-    from jarvis.workspace_blocks import WorkspaceBlocks
 
 _INVALID_INPUT: ToolResult = {"type": "Failure", "error": {"type": "InvalidInput"}}
 LOGGER = logging.getLogger(__name__)
@@ -122,7 +112,6 @@ class WriteToolDispatcher:
         owner_token: OwnerToken,
         actions: ActionStore,
         workspace_writes: WorkspaceWrites,
-        workspace_blocks: WorkspaceBlocks,
         workspace_grant: Callable[[], WorkspaceEnrollment | None],
         attachments: AttachmentStore,
         mail_files: MailFiles,
@@ -137,7 +126,6 @@ class WriteToolDispatcher:
         self._owner_token = owner_token
         self._actions = actions
         self._workspace_writes = workspace_writes
-        self._workspace_blocks = workspace_blocks
         self._workspace_grant = workspace_grant
         self._attachments = attachments
         self._mail_files = mail_files
@@ -231,7 +219,7 @@ class WriteToolDispatcher:
         tool_id = binding.spec.id
         payload = request.arguments
         arguments = request.model_dump(mode="json")
-        if tool_id in AGENT_WRITE_IDS and request.existing_action_ref is None:
+        if request.existing_action_ref is None:
             linked = await self._actions.action_for_invocation(
                 UUID(lineage.invocation_id)
             )
@@ -242,8 +230,12 @@ class WriteToolDispatcher:
                     or linked.origin_message_id != request_id
                     or linked.arguments != arguments
                 ):
-                    raise ToolDispatchDefect("linked worker action changed its request")
-                if linked.status == "queued" and linked.attempts == 0:
+                    raise ToolDispatchDefect("linked action changed its request")
+                if (
+                    tool_id in AGENT_WRITE_IDS
+                    and linked.status == "queued"
+                    and linked.attempts == 0
+                ):
                     if cancellation.cancelled or self._closing:
                         raise asyncio.CancelledError
                     result = await execute_recorded_action(
@@ -258,16 +250,25 @@ class WriteToolDispatcher:
                     self._agents.delegations.notify_changed()
                     return result
                 return _existing_action_result(linked)
-        invocation_id = UUID(lineage.invocation_id)
+
+        def before_entry_failure(exc: WorkspaceError) -> DispatchResult:
+            # Preparation and admission have not entered this mutation.
+            exc.known_no_effect = True
+            service, operation = (
+                (payload.product, payload.name)
+                if isinstance(payload, NativeCall)
+                else str(tool_id).split(".", 1)
+            )
+            failure = workspace_failure(exc, service=service, operation=operation)
+            return completed_tool_result(
+                {"type": "Failure", "error": failure.model_dump(mode="json")}
+            )
+
         grant = self._workspace_grant() if tool_id in WRITE_TOOL_IDS else None
         authorize: Callable[[AsyncConnection | None], Awaitable[None]] | None = None
         if tool_id in WRITE_TOOL_IDS:
             if grant is None:
-                exc = WorkspaceError("grant_unavailable")
-                await self._workspace_blocks.observe(
-                    exc, invocation_id=invocation_id, tool_id=str(tool_id)
-                )
-                return host_rejected(exc.kind)
+                return before_entry_failure(WorkspaceError("grant_unavailable"))
 
             async def authorize_workspace(connection: AsyncConnection | None) -> None:
                 if cancellation.cancelled or self._closing:
@@ -291,22 +292,14 @@ class WriteToolDispatcher:
                     current.subject,
                 ) != (grant.grant_id, grant.account, grant.subject):
                     raise WorkspaceError("grant_unavailable")
-                if (
-                    tool_id.startswith(("drive.", "docs."))
-                    and DRIVE_SCOPE not in current.scopes
-                ):
-                    raise WorkspaceError("scope_missing")
 
             authorize = authorize_workspace
             try:
                 await authorize_workspace(None)
             except WorkspaceError as exc:
-                await self._workspace_blocks.observe(
-                    exc, invocation_id=invocation_id, tool_id=str(tool_id)
-                )
-                return host_rejected(exc.kind)
-        previous, blocked = await self._actions.accepted_actions(request_id)
+                return before_entry_failure(exc)
         if request.existing_action_ref is not None:
+            previous = await self._actions.accepted_actions(request_id)
             selected = next(
                 (
                     item
@@ -327,8 +320,6 @@ class WriteToolDispatcher:
             ):
                 return host_rejected("action_reference_contract_changed")
             return _existing_action_result(selected)
-        if blocked and binding.spec.id not in (*WORK_MUTATION_IDS, *EVENT_MUTATION_IDS):
-            return host_rejected("effect_outcome_unknown")
         if binding.replay_policy not in {
             ReplayPolicy.BilledOnce,
             ReplayPolicy.ReDispatchable,
@@ -342,6 +333,7 @@ class WriteToolDispatcher:
             target = await self._agents.locate(tool_id, payload)
         elif isinstance(payload, AgentDelegateInput | AgentStartInput):
             if isinstance(payload, AgentDelegateInput) and payload.after is not None:
+                previous = await self._actions.accepted_actions(request_id)
                 prior = next(
                     (item for item in previous if item.id == payload.after), None
                 )
@@ -371,8 +363,6 @@ class WriteToolDispatcher:
         frozen = None
         prepare_attempts = 0
         prepare_seconds = 0.0
-        prepare_human_elapsed = 0.0
-        prepare_consent_rounds = 0
         staging = tool_id == "gmail.create_draft"
         if tool_id in WRITE_TOOL_IDS and grant is not None and authorize is not None:
 
@@ -383,22 +373,19 @@ class WriteToolDispatcher:
                 limits = plan.grant(tool_id).limits
                 with workspace_attempts(
                     write_rpc_limit(str(tool_id)),
-                    seconds=limits.deadline_seconds - HUMAN_WAIT_SECONDS,
+                    seconds=limits.deadline_seconds,
                 ) as meter:
                     async with asyncio.timeout(limits.deadline_seconds):
                         frozen = await self._workspace_writes.prepare(
                             str(tool_id),
-                            workspace_write_arguments(payload),
+                            payload.model_dump(mode="json"),
                             action_id=action_id,
                             grant_id=grant.grant_id,
                             account=grant.account,
                             invocation_id=lineage.invocation_id,
                             before_send=before_prepare,
-                            subject=grant.subject,
                         )
                 prepare_attempts, prepare_seconds = meter.attempts, meter.elapsed
-                prepare_human_elapsed = meter.human_elapsed
-                prepare_consent_rounds = meter.consent_rounds
                 if (frozen.action_id, frozen.tool, frozen.grant_id, frozen.account) != (
                     action_id,
                     tool_id,
@@ -409,22 +396,17 @@ class WriteToolDispatcher:
                         "workspace preparation changed its action identity"
                     )
             except (WorkspaceError, MailFileFailure, TimeoutError) as exc:
-                if isinstance(exc, WorkspaceError):
-                    await self._workspace_blocks.observe(
-                        exc, invocation_id=invocation_id, tool_id=str(tool_id)
-                    )
                 if staging:
                     await _discard_mail_stage(self._mail_files, action_id)
-                detail = (
-                    exc.error
-                    if isinstance(exc, MailFileFailure)
-                    else workspace_failure(
-                        WorkspaceError("temporary")
-                        if isinstance(exc, TimeoutError)
-                        else exc
-                    ).model_dump(mode="json")
+                if isinstance(exc, MailFileFailure):
+                    return completed_tool_result(
+                        {"type": "Failure", "error": exc.error}
+                    )
+                return before_entry_failure(
+                    WorkspaceError("temporary")
+                    if isinstance(exc, TimeoutError)
+                    else exc
                 )
-                return completed_tool_result({"type": "Failure", "error": detail})
             except BaseException:
                 if staging:
                     await _discard_mail_stage(self._mail_files, action_id)
@@ -454,8 +436,6 @@ class WriteToolDispatcher:
             workspace=frozen,
             workspace_prepare_attempts=prepare_attempts,
             workspace_prepare_seconds=prepare_seconds,
-            workspace_prepare_human_elapsed=prepare_human_elapsed,
-            workspace_prepare_consent_rounds=prepare_consent_rounds,
         )
         try:
             stored = await self._actions.insert(
@@ -471,10 +451,7 @@ class WriteToolDispatcher:
             if staging and await self._actions.get(action_id) is None:
                 await _discard_mail_stage(self._mail_files, action_id)
             if isinstance(exc, WorkspaceError):
-                await self._workspace_blocks.observe(
-                    exc, invocation_id=invocation_id, tool_id=str(tool_id)
-                )
-                return host_rejected(exc.kind)
+                return before_entry_failure(exc)
             raise
         entry = (
             WorkspaceWriteEntry(
@@ -483,10 +460,6 @@ class WriteToolDispatcher:
                 authorize,
                 prepare_attempts,
                 prepare_seconds,
-                prepare_human_elapsed,
-                prepare_consent_rounds,
-                self._attachments,
-                self._workspace_blocks,
             )
             if frozen is not None and authorize is not None
             else None
@@ -614,9 +587,6 @@ class ActionRecovery:
         events: EventStore,
         attachments: AttachmentStore,
         mail_files: MailFiles,
-        workspace_writes: WorkspaceWrites,
-        workspace_blocks: WorkspaceBlocks,
-        workspace_grant: Callable[[], WorkspaceEnrollment | None],
         plan: FrozenToolPlan,
         source_conversation_id: str,
         delegation_changed: Callable[[], None],
@@ -627,9 +597,6 @@ class ActionRecovery:
         self._events = events
         self._attachments = attachments
         self._mail_files = mail_files
-        self._workspace_writes = workspace_writes
-        self._workspace_blocks = workspace_blocks
-        self._workspace_grant = workspace_grant
         self._plan = plan
         self._source_conversation_id = source_conversation_id
         self._delegation_changed = delegation_changed
@@ -690,29 +657,9 @@ class ActionRecovery:
         stored = await self._require(action_id)
         if retired_worker_action(stored):
             raise RuntimeError("retired unfinished worker action blocks activation")
-        if (
-            stored.status == "executing"
-            and stored.tool_name not in RECOVERABLE_ACTION_IDS
-        ):
-            raise RuntimeError(
-                "entered action has no supported reconciliation procedure"
-            )
-        if stored.tool_name in WRITE_TOOL_IDS:
-            self._binding(stored)
+        if (frozen := stored.workspace_effect) is not None:
             if stored.status == "executing":
                 stored = await self._actions.mark_workspace_uncertain(stored.id)
-                if stored.status == "succeeded":
-                    await self._workspace_blocks.effect_succeeded(stored.id)
-                elif (
-                    frozen := stored.current_execution_contract.workspace
-                ) is not None:
-                    await self._workspace_blocks.observe(
-                        WorkspaceError("uncertain"),
-                        invocation_id=await self._actions.original_invocation(stored),
-                        action_id=stored.id,
-                        tool_id=str(stored.tool_name),
-                        verification_available=can_observe_workspace_target(frozen),
-                    )
                 await self._repair_drive_custody(stored)
             elif stored.status == "queued":
                 if not allow_queued_execution:
@@ -724,10 +671,16 @@ class ActionRecovery:
                         "reason_code": "fresh_invocation_required",
                     },
                 )
-            frozen = stored.current_execution_contract.workspace
-            if frozen is not None and isinstance(frozen.effect, FrozenCompose):
+            if isinstance(frozen.effect, FrozenCompose):
                 await _discard_mail_stage(self._mail_files, stored.id)
             return
+        if (
+            stored.status == "executing"
+            and stored.tool_name not in RECOVERABLE_ACTION_IDS
+        ):
+            raise RuntimeError(
+                "entered action has no supported reconciliation procedure"
+            )
         if (
             stored.execution_contract.replay_policy is ReplayPolicy.BilledOnce
             and stored.status == "executing"
@@ -822,73 +775,6 @@ class ActionRecovery:
                     await self._require(pending.filing_action_id)
                 )
 
-    async def verify_workspace_action(
-        self, action_id: UUID, *, consent_allowed: bool = False
-    ) -> WorkspaceReceipt | UncertainVerification:
-        """Read an acknowledged effect or observe an unknown effect's exact target."""
-        try:
-            stored = await self._actions.get(
-                action_id, source_conversation_id=self._source_conversation_id
-            )
-        except ActionPersistenceDefect:
-            return "verification_unavailable"
-        if (
-            stored is None
-            or stored.status not in {"succeeded", "uncertain"}
-            or not isinstance(stored.execution_contract, ExecutionContract)
-            or (frozen := stored.execution_contract.workspace) is None
-        ):
-            return "verification_unavailable"
-        subject = getattr(frozen.effect, "subject", None)
-
-        async def before_send() -> None:
-            grant = self._workspace_grant()
-            if grant is None or (grant.grant_id, grant.account) != (
-                frozen.grant_id,
-                frozen.account,
-            ):
-                raise WorkspaceError("grant_unavailable")
-            if subject is not None and (
-                grant.subject != subject or DRIVE_SCOPE not in grant.scopes
-            ):
-                raise WorkspaceError("scope_missing")
-
-        try:
-            invocation_id = str(await self._actions.original_invocation(stored))
-        except (ActionPersistenceDefect, NoResultFound, MultipleResultsFound):
-            return "verification_unavailable"
-        if stored.status == "uncertain":
-            return await self._workspace_writes.observe_uncertain(
-                frozen,
-                invocation_id=invocation_id,
-                before_send=before_send,
-                consent_allowed=consent_allowed,
-            )
-
-        try:
-            result = action_replay_result(stored)
-            if result is None or result["type"] != "Success":
-                return "verification_unavailable"
-            receipt = validate_workspace_receipt(stored, result["value"])
-        except (ActionPersistenceDefect, ValueError):
-            return "verification_unavailable"
-        source = submission_source_id(frozen)
-        if source is not None and isinstance(receipt, DriveWriteReceipt):
-            await self._attachments.acknowledge(
-                source, stored.id, receipt.subject, receipt.file_id
-            )
-        if receipt.verification != "verified":
-            receipt = await self._workspace_writes.verify(
-                frozen,
-                receipt,
-                invocation_id=invocation_id,
-                before_send=before_send,
-                consent_allowed=consent_allowed,
-            )
-        if source is not None and receipt.verification == "verified":
-            await self._attachments.verify(source, stored.id, recovered=True)
-        return receipt
-
     async def _repair_drive_custody(self, stored: StoredAction) -> None:
         frozen = stored.current_execution_contract.workspace
         if frozen is None or (source := submission_source_id(frozen)) is None:
@@ -901,16 +787,15 @@ class ActionRecovery:
             return
         if stored.status != "succeeded":
             return
-        try:
-            await self.verify_workspace_action(stored.id, consent_allowed=False)
-        except WorkspaceError as exc:
-            await self._workspace_blocks.observe(
-                exc,
-                invocation_id=await self._actions.original_invocation(stored),
-                action_id=stored.id,
-                verification=True,
-                tool_id=str(stored.tool_name),
-            )
+        result = action_replay_result(stored)
+        if result is not None and result["type"] == "Success":
+            receipt = validate_workspace_receipt(stored, result["value"])
+            if isinstance(receipt, DriveWriteReceipt):
+                await self._attachments.acknowledge(
+                    source, stored.id, receipt.subject, receipt.file_id
+                )
+                if receipt.verification == "verified":
+                    await self._attachments.verify(source, stored.id, recovered=True)
 
     async def _require(self, action_id: UUID) -> StoredAction:
         stored = await self._actions.get(

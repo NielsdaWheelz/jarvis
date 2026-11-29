@@ -137,8 +137,10 @@ class AcrossTest {
         unfold("reply to the referee")
         val words = "can the booth do it before 16:00?"
         val field = hasSetTextAction() and (hasContentDescription("to jarvis") or hasText("to jarvis"))
-        node(field)
+        rig.tap(field)
+        rig.waitUntil("the typing keyboard up") { rig.keyboardUp() }
         rig.type(field, words)
+        node(hasSetTextAction() and hasText(words))
         rig.keyboardDown()
         rig.tap(reveal(hasContentDescription("write to jarvis about reply to the referee")))
         val question = hasText("move these words from renew passport to reply to the referee?")
@@ -198,7 +200,7 @@ class AcrossTest {
     }
 
     private fun top(matcher: SemanticsMatcher): Dp =
-        rig.look { rig.nodes(matcher).single().let { with(it.layoutInfo.density) { it.positionInRoot.y.toDp() } } }
+        rig.look { rig.nodes(matcher).single().let { with(it.layoutInfo.density) { it.unclippedInRoot.top.toDp() } } }
 
     // the row's top once it has held still for 300 ms.
     private fun restingTop(matcher: SemanticsMatcher): Dp {

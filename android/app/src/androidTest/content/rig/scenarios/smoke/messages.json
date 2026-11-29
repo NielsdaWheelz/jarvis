@@ -19,8 +19,12 @@
     }
   ],
   "next_before": null,
-  "new": ["c379ce58-a397-4c09-9ad4-067dca178d63"],
+  "new": [
+    "c379ce58-a397-4c09-9ad4-067dca178d63"
+  ],
   "new_total": 1,
   "owed": [],
-  "owed_total": 0
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
 }

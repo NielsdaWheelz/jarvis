@@ -1,0 +1,14 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "PUT /api/messages/*",
+      "then": [
+        {
+          "status": 426,
+          "body": "error.json"
+        }
+      ]
+    }
+  ]
+}

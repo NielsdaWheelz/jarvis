@@ -7,11 +7,10 @@ rules to every string in `copy.md` and every fixture.
 
 1. **known, then doable.** say what is true and what the owner can do, in
    a dozen words or fewer. no apology, no "please", no exclamation.
-   good: `jarvis’s label is still on the message. take it off in gmail`
+   good: `the pending label was still present`
    bad: `something went wrong. please try again later!`
 2. **a row decides at a glance.** an owed row names what waits on him; a
-   quiet row says what happened. good: `¶ calendar · update event: google’s
-   question expired before you answered` bad: `¶ 1 needs a reply`, `¶
+   quiet row says what happened. good: `¶ ines can move the supervision.` bad: `¶ 1 needs a reply`, `¶
    calendar operation blocked.`
 3. **shown is display, not reading (0125).** a message is new, shown or
    cleared. never seen, unread, read or a shown time as a message's state.
@@ -59,10 +58,8 @@ rules to every string in `copy.md` and every fixture.
     december` in 2026.
 13. **fixtures are what the server can send.** an owed row is a reply
     worded as the server renders a question (`i need one detail: …`), whose
-    wait no later attempt has taken, or a `needs_owner` block; a live google
-    round brings its own owed block, recorded as the round opens, and asks
-    for what one call does; a reply that asks but was completed carries no
-    `¶`; each block change is revision + 1. a final carries a todo only when
+    wait remains open. each dated workspace block quotes the history supplied
+    by the service. a final carries a todo only when
     its question typed the todo's ref or its attempt created the todo, and
     the result's label is that final's first line, cut at 120. a citation is
     prose beside its claim: `… after two ([marta’s email · 26 nov](#source-1)).`,

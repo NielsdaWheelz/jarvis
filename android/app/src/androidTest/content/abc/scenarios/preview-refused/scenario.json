@@ -1,0 +1,22 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/drive/109876543210987654321/1bTXUEuzUWbfLfrynUuRgftlVtrTbmRU8",
+      "then": [
+        {
+          "status": 200,
+          "body": "../../../shelf/scenarios/pdf-page-survives-recreation/drive-syllabus.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/1bTXUEuzUWbfLfrynUuRgftlVtrTbmRU8/content?version=37",
+      "then": [
+        {
+          "status": 426
+        }
+      ]
+    }
+  ]
+}

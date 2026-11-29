@@ -1,0 +1,16 @@
+{
+  "as_of": "2026-11-28T14:30:00.208113+00:00",
+  "state": "idle",
+  "until": null,
+  "reason": null,
+  "draining": false,
+  "work": null,
+  "you": null,
+  "queued": {
+    "you": 0,
+    "other": 0
+  },
+  "workers": 0,
+  "owed": [],
+  "chat": "8ff3c0128480ca45dcf62e475deb9c62bf39216af50d1d9226e2d27253563c7e"
+}

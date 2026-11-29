@@ -328,10 +328,12 @@
         "revision": 3,
         "product": "calendar",
         "operation": "update_event",
-        "reason": "source_changed",
-        "state": "superseded",
+        "reason": "consent_expired",
+        "recorded_state": "resolved",
+        "state": "resolved",
         "remedy": "none",
-        "retry_at": null
+        "retry_at": null,
+        "history": "this operation was resolved"
       },
       "ref": null,
       "present": null,
@@ -398,5 +400,6 @@
   "owed": [
     "da9b5286-06f1-5874-9d60-5c12cedeafa7"
   ],
-  "owed_total": 1
+  "owed_total": 1,
+  "permission": null
 }

@@ -15,34 +15,8 @@
       "then": [
         {
           "status": 200,
-          "etag": "166d445ecf1318284fc3552146fb9bc818a7de01e9188f204bac28b2002d54a3",
+          "etag": "6387d4e7ad88c92a631a543766578d6a94abff9db4ce12133e9934a74d128601",
           "body": "presence.json"
-        }
-      ]
-    },
-    {
-      "on": "GET /api/workspace/approvals",
-      "then": [
-        {
-          "status": 200,
-          "body": "approvals.json"
-        }
-      ]
-    },
-    {
-      "on": "POST /api/workspace/approvals/badcddd1-5f99-5df9-b9ad-e94c12adbcbe",
-      "then": [
-        {
-          "status": 204
-        }
-      ]
-    },
-    {
-      "on": "GET /api/messages/3da08999-169a-5be9-ace6-79479806d52d",
-      "then": [
-        {
-          "status": 200,
-          "body": "message-ask-seminars-block.json"
         }
       ]
     },

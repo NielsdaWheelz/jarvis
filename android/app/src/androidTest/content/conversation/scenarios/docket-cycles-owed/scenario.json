@@ -15,7 +15,7 @@
       "then": [
         {
           "status": 200,
-          "etag": "a8ecd8a8f08a8fda0d18ab6e378bee13e3768d78d0d879e847b73545fc2efb7c",
+          "etag": "a5df98c843cb91dddc125f4d4aa2d570666fc4853728c6833f4c526574824e45",
           "body": "presence.json"
         }
       ]
@@ -48,20 +48,20 @@
       ]
     },
     {
-      "on": "GET /api/messages/06399933-67bc-53d0-9b7e-2ff259936226",
+      "on": "GET /api/messages/73cbbaf5-f2dc-5aa4-85ae-f0335f296bbd",
       "then": [
         {
           "status": 200,
-          "body": "message-sa-label-block.json"
+          "body": "message-sa-plumber.json"
         }
       ]
     },
     {
-      "on": "GET /api/messages/e49a6460-3165-5f39-aa43-44356dcec979",
+      "on": "GET /api/messages/24f876af-03a6-5bd4-ae92-b3ea570aa668",
       "then": [
         {
           "status": 200,
-          "body": "message-fr-move-block.json"
+          "body": "message-supervision-wait.json"
         }
       ]
     },

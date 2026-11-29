@@ -19,7 +19,15 @@ from jarvis.db import native_attempt, native_invocation, read_position
 from jarvis.messages import causal_component_ids
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_links import workspace_link
-from jarvis.workspace_reads import Chunk, Coverage, EventHit
+from jarvis.workspace_reads import (
+    NATIVE_MESSAGE_FORMATS,
+    PLAIN_TEXT_PROJECTION,
+    Chunk,
+    Coverage,
+    Envelope,
+    EventHit,
+    message_projection,
+)
 
 if TYPE_CHECKING:
     from jarvis.terminal import Source
@@ -175,6 +183,7 @@ def project(
     types: dict[str, str] = {}
     omissions: list[str] = []
     times: list[str] = []
+    raw_ranges: list[Data] = []
     url = None
     for row in rows:
         tool, args, page = row["tool_id"], row["arguments"], row["value"]
@@ -225,27 +234,55 @@ def project(
                 mail["draft_id"],
             ) != (item, item, grant.account, None):
                 raise ValueError("different message or account")
+            url = (
+                workspace_link(page.get("link"), "gmail", item, account=grant.account)
+                or url
+            )
+            if page.get("envelope") is not None:
+                if args.get("section", "text") not in {"text", *NATIVE_MESSAGE_FORMATS}:
+                    raise ValueError("different envelope representation")
+                envelope = Envelope.model_validate(page["envelope"])
+                for label, observed in (
+                    ("from", envelope.sender),
+                    ("to", envelope.to),
+                    ("cc", envelope.cc),
+                    ("subject", envelope.subject),
+                    ("date", envelope.date),
+                ):
+                    if observed is not None:
+                        preview_fields[label].add(
+                            ", ".join(observed)
+                            if isinstance(observed, list)
+                            else observed
+                        )
+                if (
+                    page.get("chunk") is None
+                    and coverage.reason == "plain_text_unavailable"
+                    and coverage.state == "partial"
+                ):
+                    continue
             chunk = Chunk.model_validate(page["chunk"])
+            # Absent section selected the MIME manifest in retained v1 originals.
+            section = args.get(
+                "section",
+                "text" if chunk.projection == PLAIN_TEXT_PROJECTION else "message",
+            )
             data = chunk.text.encode()
             if (
-                chunk.projection != "workspace-raw-mime-v1"
+                chunk.projection != message_projection(section)
                 or chunk.offset != args.get("offset", 0)
                 or chunk.end_offset != chunk.offset + len(data)
                 or args.get("digest") not in (None, chunk.digest)
             ):
                 raise ValueError("invalid observed range")
             key = (
-                args.get("section", "message"),
+                section,
                 args.get("part_id"),
                 args.get("text_view"),
                 chunk.digest,
                 chunk.total_bytes,
             )
             groups[key].append((chunk.offset, data, at))
-            url = (
-                workspace_link(page.get("link"), "gmail", item, account=grant.account)
-                or url
-            )
         else:
             raise ValueError("wrong mail tool")
 
@@ -275,13 +312,33 @@ def project(
             if (
                 projection_digest(
                     source,
-                    "workspace-raw-mime-v1",
+                    message_projection(section),
                     hashlib.sha256(ranges[0][1]).hexdigest(),
                 )
                 != digest
             ):
                 raise ValueError("complete projection differs from original digest")
-        if section == "message":
+        if section == "text" and part is None and view is None:
+            bodies.append(
+                ("google plain text", "plain", digest, pieces, ranges, complete)
+            )
+        elif section == "raw" and part is None and view is None:
+            for start, data, _ in ranges:
+                raw_ranges.append(
+                    dict(
+                        label=f"MIME base64 [{start}, {start + len(data)}) of {total}",
+                        value=data.decode("ascii"),
+                    )
+                )
+        elif section in NATIVE_MESSAGE_FORMATS and part is None and view is None:
+            if complete:
+                payload = json.loads(ranges[0][1])
+                if payload.get("id") != item:
+                    raise ValueError("native message selector differs")
+            name = NATIVE_MESSAGE_FORMATS[section]
+            bodies.append((name, "json", digest, pieces, ranges, complete))
+            omissions.append(f"google {name} fields shown as JSON")
+        elif section == "message":
             if not complete:
                 omissions.append("metadata partial")
                 continue
@@ -322,6 +379,7 @@ def project(
         omissions.append("conflicting filenames")
     elif filenames:
         output_fields.extend(dict(label="file", value=f) for f in filenames[0])
+    output_fields.extend(raw_ranges)
 
     segments: list[Data] = []
     matches: list[Data | None] = []
@@ -369,8 +427,15 @@ def project(
                     )
                     if data.find(needle, match + 1) >= 0:
                         matches.append(None)
+    empty_body = any(
+        complete and not ranges[0][1]
+        for _, view, _, _, ranges, complete in bodies
+        if view != "json" and ranges
+    )
     if not segments:
-        omissions.append("no message body was read")
+        omissions.append(
+            "observed an empty body" if empty_body else "no message body was read"
+        )
     if len(set(times)) > 1:
         omissions.append("observations at " + ", ".join(sorted(set(times))))
     focus = matches[0] if len(matches) == 1 else None
@@ -379,7 +444,7 @@ def project(
         kind="mail",
         observed_at=max(times),
         coverage=dict(
-            kind="excerpt" if segments else "preview",
+            kind="excerpt" if segments or empty_body else "preview",
             omissions=list(dict.fromkeys(omissions)),
             passage="matched"
             if focus
@@ -407,8 +472,14 @@ async def _originals(
             native_attempt.c.conversation_id == scope,
             n.id.in_(ids),
             n.tool_id.in_(_SOURCE_TOOLS),
-            n.frozen_contract["implementation_revision"].as_string()
-            == "jarvis-" + func.replace(n.tool_id, ".", "-") + "-workspace-v1",
+            n.frozen_contract["implementation_revision"]
+            .as_string()
+            .in_(
+                [
+                    "jarvis-" + func.replace(n.tool_id, ".", "-") + revision
+                    for revision in ("-workspace-v1", "-workspace-v2")
+                ]
+            ),
             p.result["type"].as_string() == "Success",
         )
     )
@@ -448,8 +519,9 @@ async def _deliveries(
                 (
                     (n.tool_id == "receipt.read")
                     & (
-                        n.frozen_contract["implementation_revision"].as_string()
-                        == "jarvis-receipt-read-v3"
+                        n.frozen_contract["implementation_revision"]
+                        .as_string()
+                        .in_(("jarvis-receipt-read-v3", "jarvis-receipt-read-v4"))
                     )
                     & (
                         n.proposal["arguments"]["selection"]["part"].as_string()

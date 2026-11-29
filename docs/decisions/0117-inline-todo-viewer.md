@@ -2,7 +2,7 @@
 
 **source implemented and isolated candidate qualified · november 26, 2026**
 
-the owner wants to scan the whole active list and open a few items alongside one another. today the web header and sidebar both offer todos. opening a title puts the record in the sidebar, which covers the list on a phone. android opens a separate screen. both clients initially hide all but two backlog titles and page the index in groups of 50. the viewer already has a todos destination on both clients. [web shell](../../src/jarvis/static/home/index.html) · [android home](../../android/app/src/main/java/dev/niels/jarvis/Home.kt)
+the owner wants to scan the whole active list and open a few items alongside one another. today the web header and sidebar both offer todos. opening a title puts the record in the sidebar, which covers the list on a phone. android opens a separate screen. both clients initially hide all but two backlog titles and page the index in groups of 50. the viewer already has a todos destination on both clients. [web shell](../../src/jarvis/static/home/index.html) · [android home](https://github.com/NielsdaWheelz/jarvis/blob/c7385cd0ecefa41a951f863c18ec1e4398317bc0/android/app/src/main/java/dev/niels/jarvis/Home.kt)
 
 this decision supersedes the list disclosure, paging controls and record presentation in [0097](0097-todo-home.md), [0105](0105-native-android.md) and [0115](0115-web-home-address.md). the service still owns the order and owner-local dates. conversation owns edits and completion. [work contract](../work-records.md)
 

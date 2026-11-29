@@ -1,9 +1,10 @@
 package dev.niels.jarvis.rig
 
-import android.content.Intent
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -14,8 +15,8 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
-import androidx.core.content.FileProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,6 +41,10 @@ class ShotsTest(private val scheme: String) {
         await("renew passport to unfold") { exists(labelled("renew passport") and stated("expanded")) }
         press(hasContentDescription("write to jarvis about renew passport"))
         await("the foot to read § renew passport") { exists(hasContentDescription("about renew passport")) }
+        rig.keyboardDown()
+        await("the bound reference and index on hours") {
+            shownLeaf() == "hours" && exists(hasContentDescription("about renew passport")) && exists(hasContentDescription("to jarvis"))
+        }
         shot("hours")
     }
 
@@ -65,9 +70,10 @@ class ShotsTest(private val scheme: String) {
         start("conversation/board-writing", link = "/t/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe")
         val about = hasContentDescription("write to jarvis about renew passport")
         await("renew passport to stand unfolded on hours") { shownLeaf() == "hours" && exists(about) }
+        afterTheHeadPage()
         press(about)
         await("the foot to read § renew passport") { exists(hasContentDescription("about renew passport")) }
-        share("passport-photo.jpg")
+        rig.share("passport-photo.jpg")
         // a slip is read, not pressed: found by its words, or by its spoken `{name}, {size}` where they are cleared.
         await("the photo to stand in the foot") { exists(hasText("passport-photo.jpg") or labelled("passport-photo.jpg")) }
         val field = hasSetTextAction() and hasContentDescription("to jarvis")
@@ -78,7 +84,35 @@ class ShotsTest(private val scheme: String) {
         rig.keyboardDown()
         await("the share to have landed on the conversation") { shownLeaf() == "conversation" }
         rig.tap(field)
-        await("the keyboard to rise again") { rig.keyboardUp() }
+        var fieldBounds: Rect? = null
+        var moved = 0L
+        await("the typing field to rest above the open keyboard") {
+            val bounds = rig.shownOnScreen(rig.nodes(field).single())
+            if (fieldBounds != bounds) {
+                moved = SystemClock.elapsedRealtime()
+                fieldBounds = bounds
+            }
+            rig.keyboardUp() && SystemClock.elapsedRealtime() - moved >= 300
+        }
+        val answer = hasText("the photo must be 50 by 70 mm", substring = true)
+        val passport = "5698d8cf-f850-509b-b0e3-48303cfa7d74"
+        rig.scrollToKey(passport)
+        val card = hasContentDescription("jarvis, 11:20", substring = true)
+        await("the 11:20 card to be composed") { exists(card) }
+        rig.scrollTo(card)
+        await("the complete 11:20 card above the keyboard") {
+            val node = rig.nodes(card).singleOrNull() ?: return@await false
+            rig.keyboardUp() && rig.nodes(answer).any { it.isDisplayed() } &&
+                rig.shownOnScreen(node).height + 1 >= node.size.height
+        }
+        rig.look { rig.nodes(card).single().let { Log.i("writing-board", "card=${rig.onScreen(it)} visible=${rig.shownOnScreen(it)} field=$fieldBounds") } }
+        await("the passport reply recorded shown and its mark dry") {
+            rig.journal.any { request ->
+                request.toString() == "POST /api/shown" && request.served?.status == 204 &&
+                    JSONObject(request.body.utf8()).getJSONArray("ids").let { ids -> (0 until ids.length()).any { ids.getString(it) == passport } } &&
+                    SystemClock.elapsedRealtime() - request.atMillis >= 700
+            }
+        }
         shot("writing")
     }
 
@@ -90,21 +124,11 @@ class ShotsTest(private val scheme: String) {
         shot("plate")
     }
 
-    // conversation scenarios.md, the night board: the round's block reported and dried, google's question open. the
-    // mark dries over 700 ms once the report turns the server: the turn is first read, then 700 ms, 100 over.
     @Test fun night() {
-        rig.after("POST /api/shown", "conversation/board-night-shown")
         start("conversation/board-night", link = "/todos")
-        afterTheHeadPage()
+        await("hours has read the passport title") { exists(labelled("renew passport")) }
         leaf("conversation")
-        await("the block's report to post") { rig.journal.any { it.toString() == "POST /api/shown" } }
-        val turned = { request: Request -> request.toString() == "GET /api/messages" && request.served?.scenario == "conversation/board-night-shown" }
-        await("the reported block to be read") { rig.journal.any(turned) }
-        val read = rig.journal.first(turned).atMillis
-        await("the block's mark to dry") { SystemClock.elapsedRealtime() >= read + 800 }
-        val consent = hasContentDescription("google is waiting")
-        press(consent)
-        await("google's question to open") { exists(consent and stated("expanded")) }
+        await("the paused evening page") { exists(hasContentDescription("resume")) }
         shot("night")
     }
 
@@ -191,22 +215,6 @@ class ShotsTest(private val scheme: String) {
     // the index's one selected tab names the leaf shown.
     private fun shownLeaf(): String? = rig.look {
         rig.nodes(isTab and isSelected()).singleOrNull()?.config?.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()?.substringBefore(',')
-    }
-
-    // a share from another app, through the app's own provider (the cache's verified/ folder); the rig has none.
-    private fun share(vararg files: String) {
-        val app = instrumentation.targetContext
-        val folder = app.cacheDir.resolve("verified").apply { mkdirs() }
-        val streams = ArrayList(files.map { file ->
-            val copy = folder.resolve(file)
-            instrumentation.context.assets.open("conversation/files/$file").use { from -> copy.outputStream().use { from.copyTo(it) } }
-            FileProvider.getUriForFile(app, "dev.niels.jarvis.files", copy)
-        })
-        app.startActivity(
-            Intent(Intent.ACTION_SEND_MULTIPLE).setClassName(app, "dev.niels.jarvis.ShareActivity").setType("*/*")
-                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, streams)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
-        )
     }
 
     private fun asset(path: String) = instrumentation.context.assets.open(path).use { it.readBytes().decodeToString() }

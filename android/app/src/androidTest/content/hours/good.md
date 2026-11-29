@@ -17,14 +17,9 @@ each rule: good, then bad.
    `todo: reply to the referee (next up, due 30/11/2026)`; `renew passport ·
    today · next up`.
 2. **a title taken from a message is plain text.** a reply's is its first
-   line: markdown marks go; link text stays, a citation's label too. a
-   block's is its product, its operation and the words the conversation
-   gives it. two lines at most, then an ellipsis; the spoken
-   label carries it whole. until the message is read, `a reply`.
-   `two plumbers can come before the 10th: orchard lane plumbing on …`;
-   `gmail · unlabel message: jarvis’s label is still on the message. take it off in gmail`.
-   `two plumbers can come before the 10th: **orchard lane plumbing** …`;
-   `gmail hit a problem checking for new mail.` as a block's title.
+   line with formatting removed and the link text retained. two lines fit,
+   then an ellipsis. speech retains the whole title. until the message is
+   read, use `a reply`.
 3. **one thing has one name on every leaf.** an owed row's title, its spoken
    `needs a reply, {stamp}: {title}` and its action are the docket's; times
    and dates are the shell's; failures are the shell's words.

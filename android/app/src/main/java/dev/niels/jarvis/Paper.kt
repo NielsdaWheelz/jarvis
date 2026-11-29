@@ -3,18 +3,14 @@ package dev.niels.jarvis
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,17 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
@@ -61,12 +49,9 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -74,6 +59,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -86,159 +72,10 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
-
-private val LightSurface = Color(0xFFFBFAF6)
-private val DarkSurface = Color(0xFF20221F)
-private val LightInk = Color(0xFF252621)
-private val DarkInk = Color(0xFFF3F2E8)
-private val LightLine = Color(0xFFD8D9CE)
-private val DarkLine = Color(0xFF42453E)
-
-@Composable
-internal fun rubric() = if (isSystemInDarkTheme()) Color(0xFFEE9A83) else Color(0xFFA33B25)
-
-@Composable
-internal fun JarvisPaper(
-    modifier: Modifier = Modifier.fillMaxSize(),
-    content: @Composable () -> Unit,
-) {
-    val dark = isSystemInDarkTheme()
-    val colors = if (dark) darkColorScheme(
-        background = Color(0xFF191B19), surface = DarkSurface, onSurface = DarkInk,
-        onBackground = DarkInk, primary = Color(0xFFB5CBB7), onPrimary = Color(0xFF1C3524),
-        onSurfaceVariant = Color(0xFFACAFA5), outline = Color(0xFF777C73), outlineVariant = DarkLine,
-        surfaceContainerLowest = DarkSurface, surfaceContainerLow = DarkSurface, surfaceContainer = DarkSurface,
-        surfaceContainerHigh = DarkSurface, surfaceContainerHighest = DarkSurface, error = DarkInk,
-    ) else lightColorScheme(
-        background = Color(0xFFF4F2EC), surface = LightSurface, onSurface = LightInk,
-        onBackground = LightInk, primary = Color(0xFF43564A), onPrimary = Color.White,
-        onSurfaceVariant = Color(0xFF64675F), outline = Color(0xFF777C73), outlineVariant = LightLine,
-        surfaceContainerLowest = LightSurface, surfaceContainerLow = LightSurface, surfaceContainer = LightSurface,
-        surfaceContainerHigh = LightSurface, surfaceContainerHighest = LightSurface, error = LightInk,
-    )
-    val type = Typography()
-    MaterialTheme(colorScheme = colors, typography = type.copy(
-        headlineLarge = type.headlineLarge.copy(fontFamily = FontFamily.Serif),
-        headlineSmall = type.headlineSmall.copy(fontFamily = FontFamily.Serif),
-    )) {
-        Surface(modifier, color = colors.background, contentColor = colors.onBackground, content = content)
-    }
-}
-
-@OptIn(ExperimentalTextApi::class)
-private fun literata(size: TextUnit) = FontFamily(
-    listOf(380, 400, 600).flatMap { weight ->
-        listOf(
-            R.font.literata_3_103_roman to FontStyle.Normal,
-            R.font.literata_3_103_italic to FontStyle.Italic,
-        ).map { (resource, style) ->
-            Font(resource, FontWeight(weight), style, variationSettings = FontVariation.Settings(
-                FontVariation.weight(weight), FontVariation.opticalSizing(size),
-            ))
-        }
-    },
-)
-
-internal val ChatDisplay = FontFamily(
-    Font(R.font.cormorant_garamond_regular),
-    Font(R.font.cormorant_garamond_italic, style = FontStyle.Italic),
-)
-internal val ChatBodySize = 17.sp
-private val BodyFace = literata(ChatBodySize)
-private val ApparatusFace = literata(15.sp)
-private val SmallFace = literata(12.sp)
-
-@Composable
-internal fun chatBody(owner: Boolean = false, progress: Boolean = false) = TextStyle(
-    fontFamily = if (progress) ApparatusFace else BodyFace,
-    fontSize = if (progress) 15.sp else ChatBodySize,
-    lineHeight = 1.5.em,
-    fontWeight = FontWeight(if (isSystemInDarkTheme()) 380 else 400),
-    fontStyle = if (owner) FontStyle.Italic else FontStyle.Normal,
-    fontSynthesis = FontSynthesis.None,
-    lineBreak = if (owner) LineBreak.Simple else LineBreak.Paragraph,
-    hyphens = if (owner) Hyphens.None else Hyphens.Auto,
-    fontFeatureSettings = "onum",
-)
-
-internal val ChatApparatus = TextStyle(
-    fontFamily = ApparatusFace, fontSize = 15.sp, lineHeight = 1.5.em, fontSynthesis = FontSynthesis.None,
-)
-
-internal val ChatCaps = TextStyle(
-    fontFamily = SmallFace, fontSize = 12.sp, lineHeight = 1.4.em, fontSynthesis = FontSynthesis.None,
-    fontFeatureSettings = "smcp, c2sc", letterSpacing = .06.em,
-)
-
-internal val ChatMurmur = TextStyle(
-    fontFamily = ChatDisplay, fontSize = 18.sp, lineHeight = 1.25.em, fontStyle = FontStyle.Italic,
-)
-
-@Composable
-internal fun MessageStamp(speaker: String, time: String, owed: Boolean = false, fresh: Boolean = false, timeAlpha: Float = 1f) {
-    val timeStyle = ChatCaps.copy(fontFeatureSettings = "onum", letterSpacing = .04.em, textAlign = TextAlign.Center)
-    val digit = with(LocalDensity.current) { timeStyle.fontSize.toDp() * .72f }
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = timeAlpha)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            if (owed) Text("needs a reply", color = rubric(), style = ChatCaps)
-        }
-        Row(Modifier.clearAndSetSemantics {
-            contentDescription = listOfNotNull("new".takeIf { fresh }, speaker, time.takeIf(String::isNotEmpty)).joinToString(" · ")
-        }) {
-            for (glyph in time.ifEmpty { " " }) {
-                Text(glyph.toString(), if (glyph.isDigit()) Modifier.width(digit) else Modifier, color = muted, style = timeStyle)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ChatWord(
-    text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-    enabled: Boolean = true, label: String? = null, color: Color = MaterialTheme.colorScheme.onSurface,
-    style: TextStyle = ChatApparatus,
-) {
-    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .then(if (label == null) Modifier else Modifier.semantics { contentDescription = label }),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, color = if (enabled) color else MaterialTheme.colorScheme.onSurfaceVariant, style = style)
-    }
-}
-
-@Composable
-internal fun Heading(text: String) {
-    Text(text, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
-}
-
-@Composable
-internal fun BodyStatus(text: String) {
-    Text(text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-@Composable
-internal fun Pane(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        content = content,
-    )
-}
-
-@Composable
-internal fun Section(title: String) {
-    Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-}
-
-// the face of the page and the foot: foundation and ui only. everything above serves the old panes until
-// integration deletes it.
 
 internal class Inks(
     val paper: Color,
@@ -247,6 +84,10 @@ internal class Inks(
     val rule: Color,
     /** owed, and nothing else. */
     val rubric: Color,
+    /** the owner, and nothing else: his words, the field while he writes, his decision on an act. */
+    val hand: Color,
+    /** the ground of everything that is not said: notices, things, code blocks, tables. */
+    val stock: Color,
     val leaf: Color,
     val wash: Color,
     val scrim: Color,
@@ -254,13 +95,15 @@ internal class Inks(
 
 private val LightInks = Inks(
     paper = Color(0xFFF6F3EA), ink = Color(0xFF1B1C19), faded = Color(0xFF63655C), rule = Color(0xFFD9D6C8),
-    rubric = Color(0xFFA33B25), leaf = Color(0xFFFCFAF4), wash = Color(0xFFEAE2C8),
+    rubric = Color(0xFFA33B25), hand = Color(0xFF2B4FB0), stock = Color(0xFFE8E3D6),
+    leaf = Color(0xFFFCFAF4), wash = Color(0xFFEAE2C8),
     scrim = Color(0xFFDDDBCE).copy(alpha = .58f),
 )
 
 private val DarkInks = Inks(
     paper = Color(0xFF141512), ink = Color(0xFFECE9DD), faded = Color(0xFFA0A297), rule = Color(0xFF32342E),
-    rubric = Color(0xFFEE9A83), leaf = Color(0xFF1C1D19), wash = Color(0xFF23241C),
+    rubric = Color(0xFFEE9A83), hand = Color(0xFFADC0FA), stock = Color(0xFF000000),
+    leaf = Color(0xFF1C1D19), wash = Color(0xFF23241C),
     scrim = Color(0xFF0A0B09).copy(alpha = .58f),
 )
 
@@ -342,7 +185,7 @@ private fun typeset(dark: Boolean): Type {
         head = literata(27, 36f).copy(fontWeight = weight(380, 340)),
         title = literata(22, 29f).copy(fontWeight = weight(400, 380)),
         body = body,
-        owner = body.copy(fontStyle = FontStyle.Italic, lineBreak = LineBreak.Simple, hyphens = Hyphens.None),
+        owner = body.copy(color = inks.hand, fontStyle = FontStyle.Italic, lineBreak = LineBreak.Simple, hyphens = Hyphens.None),
         unfolded = body.copy(fontWeight = weight(520, 500)),
         row = literata(15, 24f).copy(fontWeight = weight(400, 380), fontFeatureSettings = "onum"),
         // murmur and caps keep 400 in the dark: they are small and faded already.
@@ -360,13 +203,16 @@ private val DarkType = typeset(dark = true)
 internal val type: Type
     @Composable @ReadOnlyComposable get() = if (isSystemInDarkTheme()) DarkType else LightType
 
+@Composable
+private fun timeDigitWidth(style: TextStyle): Dp = with(LocalDensity.current) { style.fontSize.toDp() * .72f }
+
 /**
  * a time, each digit in a cell .72em wide so times hold their width. its figures are its style's: caps, the
  * default, sets them old-style. never tnum, which literata turns lining.
  */
 @Composable
 internal fun Time(time: String, modifier: Modifier = Modifier, style: TextStyle = type.caps) {
-    val cell = with(LocalDensity.current) { style.fontSize.toDp() * .72f }
+    val cell = timeDigitWidth(style)
     val glyph = style.copy(textAlign = TextAlign.Center)
     Row(modifier.clearAndSetSemantics { text = AnnotatedString(time) }) {
         for (character in time) {
@@ -377,6 +223,20 @@ internal fun Time(time: String, modifier: Modifier = Modifier, style: TextStyle 
 
 /** the page's start margin. marks hang in it. */
 internal val Gutter = 28.dp
+
+/**
+ * the owner's axis: how far right of the text edge his words start, turn and field alike. 56dp, or a [Time] of
+ * `00:00` in caps and 12dp beyond it when that is wider, so his time in the margin never meets
+ * his words.
+ */
+@Composable
+internal fun ownerAxis(): Dp {
+    val caps = type.caps
+    val colon = rememberTextMeasurer().measure(":", caps).size.width
+    val cell = timeDigitWidth(caps)
+    val time = with(LocalDensity.current) { (cell.roundToPx() * 4 + colon).toDp() }
+    return maxOf(56.dp, time + 12.dp)
+}
 
 // the boards' common axis for hanging marks, before the content's edge.
 private val HangCentre = 17.dp
@@ -398,9 +258,6 @@ internal sealed interface Mark {
      * as it holds it sticky beside a tall reply.
      */
     data class New(val wet: Float) : Mark
-
-    /** the owner's hand: a dash on his first line. */
-    data object Yours : Mark
 
     /** a todo on hours: a still ring before its title, open or unfolded alike. */
     data object Todo : Mark
@@ -431,10 +288,6 @@ internal fun MarkGlyph(mark: Mark, line: TextStyle, modifier: Modifier = Modifie
                     drawPath(Lozenge, edge, style = Stroke(1.4f, join = StrokeJoin.Round))
                 }
             }
-        }
-        Mark.Yours -> {
-            val faded = inks.faded
-            Drawn(line, width = 10f / 17, height = 1.75f / 17, silent) { drawRect(faded) }
         }
         Mark.Todo -> {
             val ink = inks.ink
@@ -475,7 +328,7 @@ internal fun Hanging(mark: Mark, line: TextStyle, modifier: Modifier = Modifier,
             val size = line.fontSize.value.roundToInt() + 2
             line.copy(fontFamily = Literata.getValue(size), fontSize = size.sp)
         }
-        is Mark.New, Mark.Yours, Mark.Todo -> line
+        is Mark.New, Mark.Todo -> line
     }
     Layout({ Box { content() }; MarkGlyph(mark, set) }, modifier) { (body, glyph), constraints ->
         val placedBody = body.measure(constraints)
@@ -501,7 +354,7 @@ internal fun Line(modifier: Modifier = Modifier, ink: Color = inks.rule, weight:
  * cleared. there is no ripple, no tween and no change of ink: [content] draws [pressed] itself as weight, a sort
  * with `SortState.Pressed`, words by their rule's stem. [selected] is set only on a leaf of the index, which makes
  * it a tab; compose offers accessibility no click on a selected tab. the one long press copies a link and is
- * spoken "copy link".
+ * spoken "copy link". [clickLabel] names the click's action ("double-tap to …") where the label alone does not.
  */
 @Composable
 internal fun Pressable(
@@ -511,6 +364,7 @@ internal fun Pressable(
     enabled: Boolean = true,
     selected: Boolean? = null,
     copyLink: (() -> Unit)? = null,
+    clickLabel: String? = null,
     content: @Composable BoxScope.(pressed: Boolean) -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
@@ -532,7 +386,7 @@ internal fun Pressable(
             // haptics are the spec's list alone, so a long press does not buzz.
             .combinedClickable(
                 interactionSource = source, indication = null, enabled = enabled,
-                role = if (selected == null) Role.Button else Role.Tab,
+                role = if (selected == null) Role.Button else Role.Tab, onClickLabel = clickLabel,
                 onLongClickLabel = copyLink?.let { "copy link" }, onLongClick = copyLink,
                 hapticFeedbackEnabled = false, onClick = onClick,
             )
@@ -548,15 +402,18 @@ internal fun Pressable(
 }
 
 /**
- * words that are a control: a consent choice, keep, discard, move. set in body, each line rests on a rule of its own
+ * words that are a control: keep, discard, move. set in body, each line rests on a rule of its own
  * ink, clear of the descenders, as long as the line: a hair at rest, a stem under the finger, the sorts' two
- * weights. the rule is drawn, never laid out, so a press moves nothing; a row of two words holds still.
+ * weights. the rule is drawn, never laid out, so a press moves nothing; a row of two words holds still. [label]
+ * is what is spoken, the words unless told.
  */
 @Composable
-internal fun WordButton(words: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun WordButton(
+    words: String, onClick: () -> Unit, modifier: Modifier = Modifier, label: String = words, enabled: Boolean = true,
+) {
     var set by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val ink = inks.ink
-    Pressable(words, onClick, modifier) { pressed ->
+    val ink = if (enabled) inks.ink else inks.faded
+    Pressable(label, onClick, modifier, enabled = enabled) { pressed ->
         val weight = (if (pressed) StemWidth else HairWidth).dp
         BasicText(
             words,
@@ -573,7 +430,7 @@ internal fun WordButton(words: String, onClick: () -> Unit, modifier: Modifier =
                 }
                 // room under the last line for the stem, so the rule lies inside the words' own bounds.
                 .padding(bottom = StemWidth.dp),
-            type.body,
+            type.body.copy(color = ink),
             onTextLayout = { set = it },
         )
     }

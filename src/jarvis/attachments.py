@@ -10,7 +10,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -406,22 +406,6 @@ class AttachmentStore:
             if path.name not in retained:
                 path.unlink()
 
-    async def bind(
-        self, connection: AsyncConnection, identifier: UUID, action_id: UUID
-    ) -> None:
-        row = await self._row(connection, identifier, lock=True)
-        if row is None or row["state"] not in {"staged", "filing"}:
-            raise CustodyConflict("SubmissionNotStageable")
-        if row["state"] == "filing":
-            if row["filing_action_id"] == action_id:
-                return
-            raise CustodyConflict("SubmissionHasFiling")
-        await connection.execute(
-            update(attachment)
-            .where(attachment.c.id == identifier)
-            .values(state="filing", filing_action_id=action_id)
-        )
-
     async def _filing(
         self, connection: AsyncConnection, identifier: UUID, action_id: UUID
     ) -> RowMapping:
@@ -500,12 +484,8 @@ class AttachmentStore:
         self,
         identifier: UUID,
         action_id: UUID,
-        *,
-        connection: AsyncConnection | None = None,
     ) -> None:
-        async with (
-            self._database.begin() if connection is None else nullcontext(connection)
-        ) as active:
+        async with self._database.begin() as active:
             row = await self._filing(active, identifier, action_id)
             if row["state"] == "filing":
                 await active.execute(
@@ -513,18 +493,6 @@ class AttachmentStore:
                     .where(attachment.c.id == identifier)
                     .values(state="uncertain")
                 )
-
-    async def release_unentered(
-        self, connection: AsyncConnection, identifier: UUID, action_id: UUID
-    ) -> None:
-        row = await self._filing(connection, identifier, action_id)
-        if row["state"] != "filing":
-            raise CustodyConflict("FilingChanged")
-        await connection.execute(
-            update(attachment)
-            .where(attachment.c.id == identifier)
-            .values(state="staged", filing_action_id=None)
-        )
 
     async def abandon(
         self, action_id: UUID, identifier: UUID

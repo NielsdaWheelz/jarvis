@@ -1,0 +1,41 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/presence",
+      "then": [
+        {
+          "status": 200,
+          "etag": "idle-one-reply",
+          "body": "presence.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages",
+      "then": [
+        {
+          "status": 200,
+          "body": "messages.json"
+        }
+      ]
+    },
+    {
+      "on": "PUT /api/messages/*",
+      "then": [
+        {
+          "status": 422
+        }
+      ]
+    },
+    {
+      "on": "GET /api/messages/c4bdb3aa-ca28-5d85-a8de-502ab697fccb",
+      "then": [
+        {
+          "status": 200,
+          "body": "followed.json"
+        }
+      ]
+    }
+  ]
+}

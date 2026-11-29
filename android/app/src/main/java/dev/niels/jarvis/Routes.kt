@@ -3,6 +3,10 @@ package dev.niels.jarvis
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.setValue
 import androidx.browser.customtabs.CustomTabsIntent
 import net.openid.appauth.browser.BrowserSelector
 
@@ -128,5 +132,48 @@ internal object Routes {
         } catch (_: ActivityNotFoundException) {
             false
         }
+    }
+}
+
+internal enum class Page(val root: Route) { Hours(Route.Todos), Conversation(Route.Home), Shelf(Route.Artifacts) }
+
+private val Route.namesPage: Page? get() = when (this) {
+    Route.Home, is Route.Message -> Page.Conversation
+    Route.Todos, is Route.Todo -> Page.Hours
+    Route.Artifacts, Route.Files -> Page.Shelf
+    else -> null
+}
+
+/** The saved urls are the entire navigation state. A plate borrows the last named page. */
+internal class Trail private constructor(routes: List<Route>) {
+    var routes by mutableStateOf(routes)
+        private set
+    val leafRoute get() = routes.last { it.namesPage != null }
+    val page get() = checkNotNull(leafRoute.namesPage)
+    val hoursVisit get() = routes.take(routes.indexOfLast { it.namesPage == Page.Hours } + 1)
+    val top get() = routes.last()
+
+    fun leaf(page: Page) { routes = listOf(page.root) }
+    fun follow(route: Route) { routes = routes + route }
+    fun resolve(route: Route) { routes = routes.dropLast(1) + route }
+    fun back() {
+        if (routes.size > 1) routes = routes.dropLast(1) else leaf(Page.Conversation)
+    }
+
+    companion object {
+        val saver = listSaver<Trail, String>(
+            save = { it.routes.map { route -> Routes.url(route).toString() } },
+            restore = { urls -> Trail(urls.map { checkNotNull(Routes.parse(Uri.parse(it))) }) },
+        )
+
+        fun open(route: Route): Trail = Trail(when (route) {
+            Route.Home, Route.Todos, Route.Artifacts -> listOf(route)
+            is Route.Source -> listOf(Route.Home, Route.Message(route.reply), route)
+            is Route.Table -> listOf(Route.Home, Route.Message(route.message), route)
+            is Route.Mail -> listOf(Route.Home)
+            is Route.Todo -> listOf(Route.Todos, route)
+            Route.Files, is Route.Artifact, is Route.DriveFile, is Route.File -> listOf(Route.Artifacts, route)
+            is Route.Message -> listOf(Route.Home, route)
+        })
     }
 }

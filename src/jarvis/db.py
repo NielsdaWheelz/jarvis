@@ -44,7 +44,7 @@ NAMING_CONVENTION = {
     "uq": "uq_%(table_name)s_%(column_0_name)s",
 }
 
-APPLICATION_SCHEMA_REVISION = "0029"
+APPLICATION_SCHEMA_REVISION = "0030"
 
 metadata = MetaData(naming_convention=NAMING_CONVENTION)
 vector_1536 = cast(TypeEngine[object], VECTOR(EMBEDDING_DIMENSIONS))
@@ -58,6 +58,7 @@ message = Table(
     Column("source", Text, nullable=False),
     Column("source_conversation_id", Text, nullable=False),
     Column("source_message_id", Text),
+    Column("route_owner", Text, nullable=False, server_default=text("'main'")),
     Column("home", JSONB(none_as_null=True)),
     Column(
         "created_at",
@@ -106,6 +107,11 @@ message = Table(
         "jarvis_attachment_manifest_valid(trace->'attachment_manifest')) IS TRUE",
         name="attachment_manifest",
     ),
+    CheckConstraint(
+        "route_owner = 'main' OR (route_owner = 'antigravity_personal' "
+        "AND role = 'owner' AND source = 'web' AND control_kind IS NULL)",
+        name="route_owner",
+    ),
     CheckConstraint("length(source) > 0", name="source_nonempty"),
     CheckConstraint(
         "length(source_conversation_id) > 0",
@@ -140,6 +146,74 @@ message = Table(
         "source_message_id",
         name="uq_message_source_identity",
     ),
+)
+
+owner_chat_route = Table(
+    "owner_chat_route",
+    metadata,
+    Column("conversation_id", Text, primary_key=True),
+    Column("route", Text, nullable=False),
+    Column("model", Text),
+    Column("effort", Text),
+)
+
+agy_session_binding = Table(
+    "agy_session_binding",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("conversation_id", Text, nullable=False),
+    Column("host_profile", Text, nullable=False),
+    Column("cwd", Text, nullable=False),
+    Column("native_session_id", Text, nullable=False),
+    Column("retired_at", DateTime(timezone=True)),
+)
+
+agy_chat_turn = Table(
+    "agy_chat_turn",
+    metadata,
+    Column(
+        "app_turn_id", UUID(as_uuid=True), ForeignKey("message.id"), primary_key=True
+    ),
+    Column("conversation_id", Text, nullable=False),
+    Column("binding_id", UUID(as_uuid=True), ForeignKey("agy_session_binding.id")),
+    Column(
+        "attempt_id", UUID(as_uuid=True), ForeignKey("native_attempt.id"), unique=True
+    ),
+    Column("model", Text, nullable=False),
+    Column("effort", Text, nullable=False),
+    Column("request_digest", Text, nullable=False),
+    Column("state", Text, nullable=False, server_default=text("'queued'")),
+    Column("stop_reason", Text),
+    Column("result", JSONB(none_as_null=True)),
+)
+
+agy_tool_call = Table(
+    "agy_tool_call",
+    metadata,
+    Column(
+        "app_turn_id",
+        UUID(as_uuid=True),
+        ForeignKey("agy_chat_turn.app_turn_id"),
+        primary_key=True,
+    ),
+    Column("bridge_id", Text, primary_key=True),
+    Column("rpc_id", Text, primary_key=True),
+    Column("argument_digest", Text, nullable=False),
+    Column("app_invocation", UUID(as_uuid=True), nullable=False, unique=True),
+    Column("receipt", JSONB(none_as_null=True)),
+)
+
+agy_permission_receipt = Table(
+    "agy_permission_receipt",
+    metadata,
+    Column(
+        "app_turn_id",
+        UUID(as_uuid=True),
+        ForeignKey("agy_chat_turn.app_turn_id"),
+        primary_key=True,
+    ),
+    Column("permission_id", Text, primary_key=True),
+    Column("option_id", Text, nullable=False),
 )
 
 control_sequence = Sequence("message_control_sequence", metadata=metadata)
@@ -680,13 +754,19 @@ native_input_delivery = Table(
     ),
     UniqueConstraint("attempt_id", "ordinal"),
     CheckConstraint("ordinal > 0", name="ordinal_positive"),
-    CheckConstraint("mode IN ('initial', 'steer')", name="mode"),
+    CheckConstraint("mode IN ('initial', 'steer', 'interactive')", name="mode"),
+    CheckConstraint(
+        "mode <> 'interactive' OR "
+        "(state = 'recorded' AND was_waking AND provider_evidence IS NULL)",
+        name="interactive",
+    ),
     CheckConstraint(
         "state IN ('prepared', 'sent', 'queued', 'recorded', 'rejected')", name="state"
     ),
 )
 
-# A start accepts its opening. A steer only joins the turn at its recorded item.
+# Stock calls need a submitted opening or recorded steer. An interactive request
+# records the app's bound input, without claiming a provider turn or its acceptance.
 proven_native_delivery = (native_input_delivery.c.state == "recorded") | (
     (native_input_delivery.c.mode == "initial")
     & (native_input_delivery.c.state == "sent")

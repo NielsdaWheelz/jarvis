@@ -5,7 +5,7 @@ one row per sort of spec §8, and no others. the tick ("choose") on the
 
 drawing: `viewBox 0 0 24 24`, no fill, stroke in the current ink, round caps
 and round joins. stem 1.75, hair 1.1, in grid units, so both scale with the
-drawn size. paths are the `Sorts` board's, byte for byte; the two circles are
+drawn size. paths for the original sorts follow the `Sorts` board; the two circles are
 written as two half arcs of the same circle (radius error 0); `again` is
 `undo` with x → 24 − x, the arc's sweep flag flipped and its `h` negated,
 checked by sampling: every point of the mirrored undo lies on again, max
@@ -26,7 +26,7 @@ dark, under the 3:1 a state carried by luminance needs).
 pressed: stems 2.2, hairs and ink unchanged, no ripple, no tween, on any
 sort and any leaf, shown or not.
 
-the words that are controls (a consent choice, keep, discard, move) take
+the words that are controls (keep, discard, move) take
 the nib's two weights as a rule: each line rests on a rule of its own ink,
 as long as the line, hung from the foot of its line box, clear of the
 descenders; a hair (1.1dp) at rest, a stem (1.75dp) under the finger,
@@ -45,7 +45,9 @@ with a hardware keyboard, focus is a 1.5dp ink ring 2dp outside the target
 | clear | clear the new replies | hair `M12 6 18 12 12 18 6 12Z` · stem `M4.5 12h15` | clear the new replies |
 | undo | undo the clear | hair `M7.3 9.5A6 6 0 1 1 7.3 15.5` · stem `M7.3 9.5V5.4` · hair `M7.3 9.5h4.1` | take the clear back |
 | exit | open outside jarvis | hair `M7 17 17 7` · hair `M9.5 7H17` · stem `M17 7v7.5` | open outside the app |
-| again | try again | hair `M16.7 9.5A6 6 0 1 0 16.7 15.5` · stem `M16.7 9.5V5.4` · hair `M16.7 9.5h-4.1` | try again: re-read after a failed read; retry a blocked google step |
+| again | try again | hair `M16.7 9.5A6 6 0 1 0 16.7 15.5` · stem `M16.7 9.5V5.4` · hair `M16.7 9.5h-4.1` | repeat a read; retry an ambiguous owner control with the same intent and id |
+| pause | pause | stem `M9 5.5v13` · stem `M15 5.5v13` | pause jarvis via typed owner control |
+| resume | resume | stem `M8 5.5v13` · hair `M8 18.5 18 12 8 5.5` | resume jarvis via typed owner control |
 | find | find a file | hair `M4.75 10.5a5.75 5.75 0 1 0 11.5 0a5.75 5.75 0 1 0 -11.5 0` (board: `circle cx 10.5 cy 10.5 r 5.75`) · stem `M14.7 14.7 19.2 19.2` | search the listing |
 | save | keep a copy on this phone | stem `M12 4.5V16` · stem `M6.6 10.6 12 16` · hair `M17.4 10.6 12 16` · hair `M6 19.8h12` | keep a copy on the phone |
 | before | previous page | hair `M14.5 6 9 12` · stem `M9 12l5.5 6` | pdf page |
@@ -79,6 +81,7 @@ sort does where it stands, and never changes what it does.
   caller names the act and it is offered as a custom accessibility action
   too. today that is the shown conversation alone: "next new reply" while
   there is one to go to, else "latest".
+- an ambiguous control's `again` is "retry pause" or "retry resume".
 - a stale drive cursor's `again` restarts the listing; to the owner it is the
   same act, so it is still "try again".
 

@@ -7,22 +7,22 @@ slots: `{N}` a count, `{title}`, `{name}`, `{label}` as each section says.
 `—` in words means drawn, not written; an empty spoken cell means the words
 are spoken as written. spoken labels join parts with commas, and a visible
 `·` is spoken as a comma. "action:" is a click label a screen reader offers
-("double-tap to …"). rows marked "Drafts.kt" are strings that file
-produces; it is untouched (§6), so the foot shows them verbatim.
+("double-tap to …"). the foot shows the strings marked "Drafts.kt"
+verbatim. a draft put's 426 enters the shell's update state (§6).
 
 ## stream
 
 | where | words | spoken |
 |---|---|---|
 | day head | `{day head}`: `saturday 28 november` | heading |
-| entry, owner | — the stroke | `you, {clock}`, then the text |
+| entry, owner (a turn) | — no stroke: `{clock}` in caps, faded, in the margin at the left text edge on the first baseline; the words in italic hand on the shared axis; a turn with no text starts its things on the time's row | `you, {clock}`, then the text |
 | entry, jarvis | — | `jarvis, {clock}`, then the text |
 | entry, new | — the filled lozenge | `new, jarvis, {clock}`, then the text |
-| entry, owed (a reply or a block) | — rubric `¶` in the gutter | `…, needs a reply` after the time |
+| entry, owed reply | — rubric `¶` in the gutter | `…, needs a reply` after the time |
 | entry, hollow lozenge | — | nothing; the prefix lacks `new` |
-| end of the last line | `{clock}` | not spoken; the prefix carries it |
-| progress note | its text, as the server sent it | `jarvis, {clock}`, then the text |
-| failure | its text, as the server sent it | `jarvis, {clock}`, then the text |
+| end of the last line | `{clock}`: a reply and a notice only; a turn's clock is in its margin, and a trace draws none | not spoken; the prefix carries it |
+| progress note (a trace) | its text, as the server sent it, faded in the row role; no time drawn | `jarvis, {clock}`, then the text |
+| failure (a notice, as are control rows and workspace blocks) | its text, as the server sent it, in the row role on a band of stock to the window's edges | `jarvis, {clock}`, then the text |
 | citation, bound | the link's label, where the reply's prose puts the link (0124:28): `thursday is free after two (marta’s email · 26 nov).`; the parentheses are the reply's own text | `{label}, source`; action: `open the source` |
 | citation, unbound | `{label} (source unavailable)` | `{label}, source unavailable` |
 | presented source not cited in the text | `source` · `cited email` / `cited event` | `source, cited email`; action: `open the source` |
@@ -46,9 +46,12 @@ copy), so "any other answer" here and on the plate excludes it.
 
 ## apparatus
 
-a kind is printed once for consecutive rows. there are no verbs. a row's
-spoken label is `{kind}, {entry}, {note}`; rows that leave the app add
-`, opens in the browser` and carry the `exit` mark.
+on stock, draw the name in the row role, a faded dotted leader on the
+baseline (1dp dots at 4dp pitch), the kind in caps and the note. every
+handle states its kind and has a 48dp target. its spoken label is
+`{kind}, {entry}, {note}`; rows that leave the app add
+`, opens in the browser` and carry the `exit` mark. code blocks and tables
+also sit on stock. a turn's quoted and pasted blocks use ordinary ink.
 
 | where | words | spoken |
 |---|---|---|
@@ -67,57 +70,48 @@ spoken label is `{kind}, {entry}, {note}`; rows that leave the app add
 
 ## proposal (historical rows only)
 
-no proposal is owed since 0132: nothing writes `proposal_ids` now, so a
-proposal row never carries `¶`.
+since 0132, proposals are historical. draw title · leader · status, with
+the detail below. only the owner's recorded decision uses hand. the
+revision, status and detail use their ordinary roles. proposals never
+appear in owed.
 
 | where | words | spoken |
 |---|---|---|
 | title | the server's `title`, literal: `send draft · Re: seminar room` | |
 | detail | the server's `detail`, literal, one line per `\n` | |
 | revision row | `revision` · `draft revision` | `revision, draft revision, opens in the browser` |
-| decision row | `you` · `approved` / `denied`, linking to the owner's reply | `you, approved`; action: `go to your reply` |
+| decision row, when recorded | `you` · `approved` / `denied`, in hand, linking to the owner's reply | `you, approved`; action: `go to your reply` |
 | status | the server's `status_label`; without one, the status with `_` as a space | |
 
-## workspace block
+## dated workspace notice
 
-block words carry no final stop, so a docket row that quotes them ends the
-same way every time; stops inside them stay. the needs-you words below are
-what an owed block's docket row quotes.
+adr 0134 closes the old workspace operation in place. its date is the
+stored row's date and its clock ends the notice. show the projection
+verbatim for history, even when it records an uncertain effect.
 
 | where | words | spoken |
 |---|---|---|
-| heading | `{product} · {operation, _ as space}`: `calendar · update event` | |
-| resolved | `google verified the change` (reason `target_observed`), else `resolved` | |
-| checking | `checking with google` | |
-| waiting, another round open | `another google question is open. this will try again after it closes` | |
-| waiting, with a time | `next try {at}` | |
-| waiting, no time | `next try when google is available` | |
-| superseded, `consent_expired` | `google’s question expired` | |
-| superseded, `source_changed` | `the workspace connection changed. start a fresh request` | |
-| superseded, `uncertain` | `the original change is still unconfirmed` | |
-| superseded, `target_observed` | `the intended state is visible now. the original change is still unconfirmed` | |
-| superseded, `target_differs` | `the current state differs. the original change is still unconfirmed` | |
-| superseded, other | `this request is no longer current` | |
-| denied, `denied` | `request denied` | |
-| denied, `policy_block` | `google blocked this under its policy` | |
-| denied, `screened` or `withheld` | `some content was withheld` | |
-| denied, `partial` | `some results were unavailable` | |
-| denied, `not_found` | `google could not confirm that this item is available` | |
-| denied, `exhausted` | `could not complete this after trying again` | |
-| denied, other | `this operation is unavailable` | |
-| needs you, answer google, expired (`consent_expired`) | `google’s question expired before you answered` | |
-| needs you, answer google, round open (`consent_required`) | `google needs a choice before this can continue` | |
-| needs you, reconnect | `{product} is not connected to jarvis` | |
-| needs you, verify, label left | `jarvis’s label is still on the message. take it off in gmail` | |
-| needs you, verify | `the original change still needs checking` | |
-| the remedy sort | — `again` (§8: try again; here, a blocked google step), except on a `consent_required` block | answer google: `ask google again`; reconnect: `check the connection`; verify: `check the result` |
-| a `consent_required` block that needs you | no sort: that state lasts only while google's round is live, the foot's `¶ google is waiting` holds the choices, and a resume would answer 409 (workspace_blocks.py:538-541). after a choice the block reads `checking with google`; after deny, `request denied`; after the expiry, as expired above | |
-| after the sort: 202 | `checking with google` | |
-| after the sort: 409, reconnect | `{product} is still not connected to jarvis`: a resume with no grant answers 409 (workspace_blocks.py:529-531) | |
-| after the sort: 409, other | `this request has changed`: the block moved on or its revision is old (workspace_blocks.py:526-527) | |
-| after the sort: 410 | `this request is no longer current` | |
-| after the sort: 426 | `update jarvis to continue` | |
-| after the sort: other | `could not confirm this request` | |
+| operation heading | `{product} · {operation, _ as space}`: `calendar · update event` | `calendar, update event` |
+| recorded outcome | the server's `workspace_block.history`, in faded row type: `google requested approval. that request is closed`; `the intended state was visible. the original change was unconfirmed` | |
+
+the notice is read-only. it has no owed mark, control, expiry countdown or
+retry schedule.
+
+## native agy status and permission
+
+the v2 conversation reads the current request from the head page. these
+rows show only on the uncovered conversation. the queue words are
+read-only. options keep their literal labels and send their ids only on an
+explicit press.
+
+| where | words | spoken |
+|---|---|---|
+| head page, `agy_queued` | `queued for agy` | |
+| active native permission | the server's action and its target, when supplied | |
+| offered option | the server's label, literal | the label |
+| while sending | the same labels, disabled | |
+| the answer could not be sent | `could not send your choice` | |
+| the answer was accepted or the request has closed (200 or 409) | the request clears | |
 
 ## tail
 
@@ -191,9 +185,9 @@ action names.
 
 | where | words | spoken |
 |---|---|---|
-| field | placeholder `to jarvis` | `to jarvis` |
+| field | typed words on the shared axis in italic hand; faded placeholder `to jarvis` | `to jarvis` |
 | field, in flight | the words in faded ink, read only; after 400 ms `sending…` | state `sending` |
-| field, held | the words in full ink, read only | state `not confirmed` |
+| field, held | the words in italic hand, read only | state `not confirmed` |
 | `add` | — | `add files` |
 | copying | `adding files` | |
 | `send` | — | `send`; disabled with nothing to send or while files are read |
@@ -208,7 +202,7 @@ action names.
 | refused 400 | `use the private home address to send.` (Drafts.kt) | |
 | refused 413, or too large before sending | `message or files are too large.` (Drafts.kt) | |
 | refused 422 | `check the message, files and reference.` (Drafts.kt) | |
-| refused 426 | `update jarvis to continue` (HomeApi.kt `UpdateViewerMessage`) | |
+| refused 426 | the shell’s `update jarvis to continue`; the draft, files, reference and receipt state stay visible with the same identity | no control in the page or foot |
 | conflict 409 | `a different message already used this send. it is in the conversation.` (Drafts.kt) | |
 | sign-in lost while held | `sign in to check whether your message arrived` (Drafts.kt) | |
 | a reference or share while locked | `settle the earlier message first.` (Drafts.kt `SettleEarlier`) | |
@@ -227,7 +221,13 @@ action names.
 
 the held states' words are the foot's own, chosen from Drafts.kt's
 `ReceiptCheck` (`Checking`, `Unavailable`, `Missing`); only `ReceiptUnknown`
-is Drafts.kt's text.
+is Drafts.kt's text. on update required the whole foot is read-only and
+inert. send, retry and ctrl-enter submit nothing. a failed reread keeps that
+state. an authorized successful reread restores interaction. signed out
+keeps the local draft and the shell’s sign-in route. an accepted ordinary
+send can record a wholly visible eligible reply as shown before its
+one-second dwell. the draft flushes that receipt before its put (§5.3).
+the send adds no status words for that receipt.
 
 ### slips and the reference
 
@@ -246,9 +246,8 @@ is Drafts.kt's text.
 one title rule serves the docket and hours' owed rows (spec §3, R1), and
 this is its one statement. a reply's title is its first line as plain text:
 markdown marks dropped, every link's text kept, a citation's label among them.
-a workspace block's is `{product} · {operation, _ as space}: {its needs-you
-words}`. `a reply` until its message is read. on the docket a title is one
-line, ellipsized at its end; hours gives it two.
+use `a reply` until its message is read. on the docket a title is one line,
+ellipsized at its end; hours gives it two. dated blocks stay in the stream.
 
 the title's read, and its one failure rule. a title not in `history.rows`
 comes from one `GET /api/messages/{id}`, cached by id and shared by every
@@ -269,32 +268,32 @@ own read shows the words and `again`.
 | where | words | spoken |
 |---|---|---|
 | row, an owed reply | `¶ {its first line}`: `¶ the referee report is due monday, and nothing is written yet.` | `needs a reply, {stamp}: {title}`; action: `go to it` |
-| row, an owed block | `¶ {product} · {operation, _ as space}: {its needs-you words}`: `¶ calendar · update event: google’s question expired before you answered` | `needs a reply, {stamp}: {title}`; action: `go to it` |
-| row, a live round's block | none: while the consent line shows, the round's own `consent_required` block is not an owed row, here or on hours; the line is the round (spec §3, foot 4), and while it shows an owed row whose message is not yet read is not drawn. when the line goes, the block is listed only while it still needs you: expired, `¶ calendar · create event: google’s question expired before you answered` | |
 | row, an owed row not yet read | `¶ a reply` until its message is read (`GET /api/messages/{id}`), then as above; a failed or 404 read keeps `a reply` (the title's read, above) | `needs a reply`; action: `go to it` |
 | row, several off screen | the next one a tap reaches, newest first | `needs a reply, {i} of {N}, {stamp}: {title}` |
 
-### consent
+### owner control
 
-the round always has a block in the stream beside it (`calendar · create
-event`, `google needs a choice before this can continue`, `¶` in its
-gutter, no sort). the line is where the choice is made; the block is its
-record, no row of the docket or of hours while the line shows (docket), and
-moves on when the round ends.
+integration puts the control in the field's reserved leading gutter, with
+a 48dp hit box centred at x=24dp in the common layout. it is reachable on
+every leaf, including with the keyboard up. a plate covers the foot. the
+control is separate from sending the draft. only pressing the target
+submits. a retry keeps its original id and intent after activity recreation.
 
 | where | words | spoken |
 |---|---|---|
-| line | `¶ google is waiting` | `google is waiting`; state `collapsed`; action: `show google’s question` |
-| line, open | `¶ google is waiting` | state `expanded`; action: `hide google’s question` |
-| heading | `{product} · {operation, _ as space}`: `calendar · create event` | |
-| expiry | `expires {at}` | |
-| prompt | google's text, literal, newlines kept | |
-| a choice | google's label, literal: `Allow once`, `Don’t allow`, resting on a hairline that thickens to a stem under the finger | the label; action: `answer google` |
-| posting | `recording your choice…` | |
-| 204 | `choice recorded`, until the next read finds no round | |
-| 409 | `this question was already answered or replaced` | |
-| 410, or expired before posting | `google’s question expired` | |
-| other | `your choice is unconfirmed` | |
+| fresh presence, unpaused | — pause sort | `pause` |
+| fresh presence, paused | — resume sort | `resume` |
+| receipt unavailable, including after recreation | — `again` | `retry pause` or `retry resume`, for the pending intent |
+| in flight | — pending control, disabled; `sending pause…` or `sending resume…` | the control's label; disabled |
+| unknown or stale presence, with no pending intent | — reserved gutter; no action | |
+| ambiguous receipt status | `pause receipt unavailable.` or `resume receipt unavailable.` | |
+| definitive refusal (409 or 422; also pre-ingress 400 or 413 on the original request) | `pause was refused.` or `resume was refused.` | |
+| a retry hits pre-ingress 400 or 413 after an ambiguous submission | the same receipt-unavailable status; the pending control keeps its original id and intent | |
+| accepted receipt or same-id replay | `pause received.` or `resume received.`; presence reports the resulting state on its next read | |
+
+status words carry no action. fresh presence, recreation, back and plate
+dismissal send nothing. the draft, reference, slips and send receipt are
+independent.
 
 ### status words
 
@@ -307,8 +306,7 @@ moves on when the round ends.
 
 1. `retry` (word) is the held `send`, spoken `send again`. the held words
    stay Drafts.kt's `no receipt yet. retry is safe: it cannot arrive twice.`:
-   Drafts.kt is untouched (§6), and `retry` there is a verb in prose that
-   names no sort.
+   `retry` there is a verb in prose that names no sort.
 2. `discard` (word) is the held `remove`, spoken `discard these words`. the
    question keeps 0127's second sentence: 0127 records that the question must
    say a send that did arrive stays.
@@ -330,36 +328,18 @@ moves on when the round ends.
    boundary's `clear` word is the `clear` sort. never `seen` (0125:41).
 8. the stamp row (`you` / `jarvis`, `needs a reply` in rubric small caps,
    the time) is gone. speaker, `new`, time and `needs a reply` are the
-   spoken prefix; the time ends the last line; owed is the `¶` in the gutter.
-   `needs a reply` is 0125's standing word for every owed row, block or
-   reply, in the entry, the live region and the docket.
+   spoken prefix; the time ends the last line of a reply or a notice, a
+   turn's stands in its margin (ruling 13), a trace draws none; owed is the
+   `¶` in the gutter.
+   `needs a reply` is 0125's standing wording for an owed reply in the entry,
+   the live region and the docket.
 9. the hollow lozenge is not spoken. the sorts board calls it `seen`; that
    name is for designers and never reaches the owner.
-10. the google dialog's title `google needs your choice` is the line `¶
-    google is waiting`; `expires at HH:mm:ss z` is `expires {at}`;
-    `create_event` is shown as `create event`; `cancel request` and
-    `cancellation recorded` are deleted, since deny is one of google's own
-    choices (ruling 12, 0118 as amended).
-11. workspace blocks: the 12-hour `retrying 3:05 pm` is `next try {at}`,
-    matching 0126's `next try`; `retrying when google is available` is `next
-    try when google is available`; `update the android app to continue` is
-    `update jarvis to continue` (the spec deletes the second wording);
-    `couldn’t complete this after retrying` is `could not complete this after
-    trying again`; the word buttons `resume {product}`, `check connection`,
-    `verify result` become one sort, §8's `again`, so `google’s choice expired.
-    resume to ask again`, `reconnect {product} to jarvis, then retry` and
-    `remove jarvis’s pending label from the affected message in gmail, then
-    verify` (Workspace.kt:193-198) say the fact first and name no control:
-    `google’s question expired before you answered`, `{product} is not
-    connected to jarvis`, `jarvis’s label is still on the message. take it
-    off in gmail`; `the original result still needs verification` is `the
-    original change still needs checking`; a `consent_required` block loses
-    its `resume {product}` button, since only the live round answers it;
-    `answer google’s open request if shown` (the 409) is gone, since no
-    reachable resume meets a live round, and a 409 reads `{product} is still
-    not connected to jarvis` on a reconnect block, else `this request has
-    changed`; the remedy's `sign in to continue` goes, since sign-in starts
-    by itself (ruling 12).
+10. the 2026-11-28 redesign first moved 0118's google dialog to the foot.
+    the owner retired the entire round on 2026-11-29, after adr 0134 landed.
+11. the lead had proposed the `again` sort for block remedies on
+    2026-11-28. the 2026-11-29 ruling supersedes it. old blocks keep the
+    server's dated history; the only typed pause and resume live in the foot.
 12. `open cited email` / `open cited event` (word buttons) are an apparatus
     row `source · cited email`; 0127's apparatus has no verbs.
 13. the toasts `browser unavailable` and `could not open this draft in a
@@ -392,17 +372,13 @@ moves on when the round ends.
     projection never emits.
 19. spoken labels join with commas, not ` · `, which a screen reader may
     read aloud as a symbol.
-20. `another google choice is open. this will retry after it closes` is
-    `another google question is open. this will try again after it closes`,
-    and the expired block's `google’s request expired` is `google’s question
-    expired`: one noun for google's round everywhere.
-21. block words lose their final stop, as every other interface line this
-    unit writes has none; a docket row quoting them then ends the same way
-    each time. the foot's `could not check whether your message arrived`
-    loses its stop for the same reason. Drafts.kt's words keep theirs.
+20. adr 0134's history copy supersedes the former round and remedy wording.
+21. the foot's `could not check whether your message arrived` loses its
+    final stop. Drafts.kt's words keep theirs; dated block history is kept
+    as projected by the server.
 22. every `HH:mm` is one of the shell's forms: `{clock}` under a day head
     (stamps), `{at}` for `new since` and for an instant a claim rests on (`next
-    try`, `reset reported`, `expires`, `last heard`, `checked`, a message
+    try`, `reset reported`, `last heard`, `checked`, a message
     plate's entry), `{stamp}` on the docket, which has no day head above it.
 23. the index's actions `go to the latest` / `go to the next new reply` are
     `latest` / `next new reply`.

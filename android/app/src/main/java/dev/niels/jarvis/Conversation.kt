@@ -1,31 +1,27 @@
 package dev.niels.jarvis
 
 import android.animation.ValueAnimator
-import android.os.SystemClock
 import android.os.SystemClock.elapsedRealtime
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,14 +30,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -55,51 +49,45 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import java.io.IOException
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 private sealed interface ConversationEnd {
     data class Waiting(val tail: PresenceTail) : ConversationEnd
-    data class Reply(val message: ChatMessage) : ConversationEnd
+    data class Reply(val id: String) : ConversationEnd
 }
 
 @Composable
 internal fun Conversation(
-    history: ChatHistory, readPage: suspend (String?) -> ChatPage, signIn: () -> Unit,
-    navigate: (Route) -> Unit, discuss: (DiscussionRef?) -> Unit, presence: Presence,
-    refresh: () -> Unit, dock: @Composable (() -> Unit) -> Unit, approvals: @Composable () -> Unit,
+    nav: Nav, history: ChatHistory, presence: Presence, readPage: suspend (String?) -> ChatPage,
+    talk: Talk, uncovered: Boolean, sampling: Boolean,
 ) {
     val list = rememberLazyListState()
     val viewport = remember { ChatViewport() }
@@ -112,10 +100,10 @@ internal fun Conversation(
     val tail = presence.tail
     // A backdated reply keeps its chronological row while the provisional tail fades.
     val final = messages.lastOrNull()?.takeIf { tail == null && it.id == presence.handoff }
-    val end = tail?.let(ConversationEnd::Waiting) ?: final?.let(ConversationEnd::Reply)
+    val end = tail?.let(ConversationEnd::Waiting) ?: final?.let { ConversationEnd.Reply(it.id) }
     val transition = rememberPresenceTransition(end, "reply handoff")
     val showTail = final == null && (tail != null || transition.currentState is ConversationEnd.Waiting)
-    val reduced = !android.animation.ValueAnimator.areAnimatorsEnabled()
+    val reduced = !ValueAnimator.areAnimatorsEnabled()
     val loaded = history.latest.received || messages.isNotEmpty()
     val through = messages.lastOrNull { it.tracked }?.stamp
     val zone = ZoneId.systemDefault()
@@ -140,34 +128,39 @@ internal fun Conversation(
     var anchor by rememberSaveable { mutableStateOf<String?>(null) }
     var offset by rememberSaveable { mutableIntStateOf(0) }
     var pinned by rememberSaveable { mutableStateOf(true) }
+    var atEdge by rememberSaveable { mutableStateOf(true) }
     var appliedVisit by rememberSaveable { mutableIntStateOf(-1) }
     var previousHead by rememberSaveable { mutableStateOf<String?>(null) }
     var held by rememberSaveable { mutableStateOf<String?>(null) }
     var restored by remember(history.authorizationEpoch) { mutableStateOf(false) }
     var restoreSearchFailed by remember(history.authorizationEpoch) { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
-    var press by remember { mutableIntStateOf(0) }
-    var appliedPress by remember { mutableIntStateOf(0) }
-    var appliedCrossing by rememberSaveable { mutableIntStateOf(history.crossing) }
+    var appliedNext by remember { mutableIntStateOf(talk.nextNew) }
+    var appliedCrossing by remember { mutableIntStateOf(history.crossing) }
     var height by remember { mutableIntStateOf(0) }
     var placedHeight by remember { mutableIntStateOf(0) }
-    var owedCycle by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingJump by remember { mutableStateOf<String?>(null) }
     var announcement by remember { mutableStateOf("") }
     var announcedAt by remember { mutableStateOf<Long?>(null) }
-    val line = with(LocalDensity.current) { ChatBodySize.toPx() * 1.5f }
+    val line = with(LocalDensity.current) { type.body.fontSize.toPx() * 1.5f }
     val inset = (line * 4.5f).toInt()
-
-    suspend fun bottom() {
-        list.scrollToItem(keys.lastIndex)
-        list.layoutInfo.visibleItemsInfo.find { it.index == keys.lastIndex }?.let { list.scrollBy(it.size.toFloat()) }
+    val entryCrossing = remember { history.crossing }
+    val crossing = remember(history.crossing) {
+        if (!reduced && history.crossing != entryCrossing && sampling) Animatable(1f) else null
     }
+    LaunchedEffect(crossing) { crossing?.animateTo(0f, tween(240)) }
 
-    val fetchingAnchor = !restored && !restoreSearchFailed &&
+    val fetchingAnchor = !restored && talk.goTo == null && !restoreSearchFailed &&
         anchor?.let { it !in indexes } == true && history.before != null
-    LaunchedEffect(keys, history.placedVisit, history.crossing, press, height, fetchingAnchor, loaded, tail?.words, history.authorizationEpoch) {
+    LaunchedEffect(keys, history.placedVisit, history.crossing, talk.sent, talk.nextNew, talk.goTo, height,
+        fetchingAnchor, loaded, tail?.words, history.authorizationEpoch) {
         if (!loaded) {
             restored = false
+            return@LaunchedEffect
+        }
+        val destination = talk.goTo
+        if (destination != null && destination !in byId && destination != talk.bracketed) {
+            talk.goTo = null
+            nav.follow(Route.Message(destination))
             return@LaunchedEffect
         }
         if (keys.isEmpty()) return@LaunchedEffect
@@ -184,7 +177,42 @@ internal fun Conversation(
         moving = true
         try {
             when {
-                pinned && (press != appliedPress || history.crossing != appliedCrossing) -> bottom()
+                destination != null && destination in indexes -> {
+                    list.scrollToItem(indexes.getValue(destination), -inset)
+                    pinned = false
+                    atEdge = false
+                    talk.goTo = null
+                }
+                talk.sent > 0 || pinned && history.crossing != appliedCrossing -> {
+                    pinned = true
+                    atEdge = true
+                    held = null
+                    list.scrollToItem(keys.size)
+                }
+                talk.nextNew != appliedNext -> {
+                    val visible = list.layoutInfo.visibleItemsInfo
+                    val last = visible.lastOrNull()?.index ?: -1
+                    val next = messages.firstOrNull { indexes.getValue(it.id) > last && history.isNew(it) }
+                        ?: messages.lastOrNull { indexes.getValue(it.id) < list.firstVisibleItemIndex && history.isNew(it) }
+                    when {
+                        next != null -> talk.goTo = next.id
+                        history.newAbove > 0 -> {
+                            while (history.before != null && talk.goTo == null) {
+                                val cursor = history.before
+                                talk.goTo = history.earlier(readPage)
+                                if (history.before == cursor) break
+                            }
+                        }
+                        history.newTotal > 0 -> talk.goTo = messages.firstOrNull(history::isNew)?.id
+                        else -> {
+                            pinned = true
+                            atEdge = true
+                            held = null
+                            list.scrollToItem(keys.size)
+                        }
+                    }
+                    appliedNext = talk.nextNew
+                }
                 !restored && oldAnchor != null -> list.scrollToItem(oldAnchor, offset)
                 !restored || (pinned && appliedVisit != history.placedVisit) -> {
                     val oldest = messages.firstOrNull()?.id
@@ -194,10 +222,11 @@ internal fun Conversation(
                         else -> messages.firstOrNull(history::isNew)?.id
                     }
                     val index = indexes[target]
-                    if (index == null) bottom() else list.scrollToItem(index, -inset)
+                    if (index == null) list.scrollToItem(keys.size) else list.scrollToItem(index, -inset)
+                    // An opening boundary can be close enough to the end that its inset clamps at the bottom.
+                    atEdge = !list.canScrollForward
                     held = null
                 }
-                pinned && height != placedHeight -> bottom()
                 pinned && history.attending && oldHead >= 0 && arrivals.isNotEmpty() -> {
                     val layout = list.layoutInfo
                     val first = layout.visibleItemsInfo.firstNotNullOfOrNull { item ->
@@ -210,12 +239,13 @@ internal fun Conversation(
                     } else if (index != null && first?.id != held && index > (layout.visibleItemsInfo.lastOrNull()?.index ?: -1)) {
                         list.scrollToItem(index, -inset)
                     }
+                    atEdge = !list.canScrollForward
                 }
-                pinned && history.attending && showTail && held == null &&
-                    arrivals.isEmpty() && messages.none(history::isNew) -> bottom()
+                pinned && atEdge && (height != placedHeight ||
+                    history.attending && showTail && held == null && messages.none(history::isNew)) -> list.scrollToItem(keys.size)
             }
             if (oldHead >= 0 && arrivals.isNotEmpty()) {
-                val now = SystemClock.elapsedRealtime()
+                val now = elapsedRealtime()
                 if (announcedAt?.let { now - it >= 10_000 } != false) {
                     val owe = arrivals.count { it.id in history.owed }
                     val suffix = when (owe) {
@@ -230,7 +260,7 @@ internal fun Conversation(
             restored = true
             previousHead = messages.lastOrNull()?.id
             appliedVisit = history.placedVisit
-            appliedPress = press
+            talk.sent = 0
             appliedCrossing = history.crossing
             placedHeight = height
         } finally {
@@ -242,8 +272,10 @@ internal fun Conversation(
         list.interactionSource.interactions.collect {
             if (it is DragInteraction.Start) {
                 pinned = false
+                atEdge = false
                 held = null
-                pendingJump = null
+                talk.entered = null
+                talk.goTo = null
             }
         }
     }
@@ -265,89 +297,100 @@ internal fun Conversation(
                 } else if (userScroll) {
                     userScroll = false
                     pinned = !list.canScrollForward
+                    atEdge = pinned
                 }
             }
         }
     }
-
+    val crossingAtRest by remember(crossing) { derivedStateOf { crossing == null || crossing.value == 0f } }
     val entering = final?.id?.takeIf { transition.currentState is ConversationEnd.Waiting }
-    viewport.Observe(history, line, loaded && restored && history.newTotal > history.newAbove, entering)
-    val visible = list.layoutInfo.visibleItemsInfo
-    val onScreen = visible.mapTo(mutableSetOf()) { it.key }
-    val firstIndex = visible.firstOrNull()?.index ?: 0
-    val lastIndex = visible.lastOrNull()?.index ?: -1
-    val above = messages.filter { history.isNew(it) && indexes.getValue(it.id) < firstIndex }
-    val below = messages.filter { history.isNew(it) && indexes.getValue(it.id) > lastIndex }
-    val newAbove = above.size + history.newAbove
-    val newBelow = below.size
-    LaunchedEffect(pendingJump, keys) {
-        val target = pendingJump ?: return@LaunchedEffect
-        val position = indexes[target] ?: return@LaunchedEffect
-        pinned = false
-        moving = true
-        try { list.scrollToItem(position, -inset) } finally { moving = false }
-        pendingJump = null
-    }
-    var seekingOlder by remember { mutableStateOf(false) }
-    val jump: (String) -> Unit = { id ->
-        val position = indexes[id]
-        if (position == null) navigate(Route.Message(id))
-        else scope.launch {
-            pinned = false
-            moving = true
-            try { list.scrollToItem(position, -inset) } finally { moving = false }
+    val canSample = sampling && crossingAtRest && loaded && restored
+    DisposableEffect(talk, canSample, entering) {
+        talk.recordShownOnSend = {
+            if (canSample) viewport.recordWhole(history, excludedId = entering, onlyId = talk.entered)
         }
+        onDispose { talk.recordShownOnSend = {} }
     }
+    viewport.Observe(history, line, history.newTotal > history.newAbove,
+        canSample, excludedId = entering, onlyId = talk.entered)
 
     val top: (String) -> Int = { id ->
-        val previous = keys.getOrNull(indexes.getValue(id) - 1)
+        val index = indexes.getValue(id)
+        val adjacent = keys.getOrNull(index - 1)
+        val previous = if (adjacent == "boundary") keys.getOrNull(index - 2) else adjacent
+        val prior = byId[previous]
         when {
-            previous == null -> 0
-            previous in heads || previous == "boundary" -> 6
-            byId[id]?.owner == true -> 30
-            byId[previous]?.owner == true -> 6
-            else -> 24
+            adjacent in heads -> 6
+            prior == null -> 0
+            prior.owner -> 12
+            prior.json.string("source") == "native_progress" ->
+                if (byId[id]?.json?.string("source") == "native_progress") 0 else if (byId[id]?.owner == true) 42 else 12
+            else -> 42
         }
     }
     val density = LocalDensity.current
+    // Observe only the keys that actually intersect the viewport. A visible inter-entry gap does
+    // not put the message below that gap on screen. Read the layout after measurement.
+    LaunchedEffect(list, talk, keys) {
+        snapshotFlow {
+            val layout = list.layoutInfo
+            layout.visibleItemsInfo.mapNotNullTo(mutableSetOf()) { item ->
+                val id = item.key as? String ?: return@mapNotNullTo null
+                if (id !in byId) return@mapNotNullTo null
+                val rowTop = item.offset + with(density) { top(id).dp.roundToPx() }
+                id.takeIf { rowTop < layout.viewportEndOffset && item.offset + item.size > layout.viewportStartOffset }
+            }
+        }.collect { talk.onScreen = it }
+    }
+    DisposableEffect(talk) { onDispose { talk.onScreen = emptySet() } }
     val showMessage: @Composable (ChatMessage) -> Unit = { message ->
-        ChatCard(
-            message, history, viewport,
+        ChatCard(message, history, viewport, selected = message.id == talk.bracketed,
             hiddenTop = {
                 val layout = list.layoutInfo
                 val item = layout.visibleItemsInfo.firstOrNull { it.key == message.id }
                 if (item == null) 0f else (layout.viewportStartOffset - item.offset) - with(density) { top(message.id).dp.toPx() }
             },
-            navigate = navigate, discuss = discuss, deliveries = deliveries.getValue(message.id), editions = editions,
+            navigate = nav::follow, deliveries = deliveries.getValue(message.id), editions = editions,
         )
     }
     val showEnd: @Composable () -> Unit = {
         transition.AnimatedContent(
             transitionSpec = {
-                (fadeIn(tween(if (reduced) 120 else 280)) togetherWith
-                    fadeOut(tween(if (reduced) 120 else if (targetState == null) 200 else 160)))
+                (fadeIn(tween(if (reduced) 0 else 280)) togetherWith
+                    fadeOut(tween(if (reduced) 0 else if (targetState == null) 200 else 160)))
                     .using(SizeTransform(clip = false) { _, _ -> snap() })
             },
-            contentKey = { if (it is ConversationEnd.Reply) it.message.id else it?.javaClass },
+            contentKey = { if (it is ConversationEnd.Reply) it.id else it?.javaClass },
         ) { content ->
             when (content) {
                 is ConversationEnd.Waiting -> ProvisionalReply(content.tail, presence.beat)
-                is ConversationEnd.Reply -> if (content.message.id == final?.id) {
-                    Column { showMessage(content.message) }
-                }
+                is ConversationEnd.Reply -> if (final != null && content.id == final.id) showMessage(final)
                 null -> Unit
             }
         }
     }
 
     Column(Modifier.fillMaxSize()) {
-        history.latest.status(signIn, retry = refresh, opening = "opening conversation")
-        history.writeProblem?.let { BodyStatus(it) }
-        if (!loaded || fetchingAnchor) {
-            Box(Modifier.weight(1f)) {
-                if (fetchingAnchor) Text("opening conversation", Modifier.padding(24.dp), style = ChatMurmur)
+        if (uncovered && history.agyQueued) BasicText("queued for agy", Modifier.padding(horizontal = 24.dp), style = type.murmur)
+        if (uncovered) history.permission?.let { request ->
+            var problem by remember(request) { mutableStateOf<String?>(null) }
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp)) {
+                BasicText(listOfNotNull(request.action, request.target).joinToString(" "), style = type.murmur)
+                for ((option, label) in request.options) WordButton(label, {
+                    scope.launch {
+                        problem = null
+                        try {
+                            history.choosePermission(request, option)
+                        } catch (_: IOException) {
+                            problem = "could not send your choice"
+                        }
+                    }
+                }, enabled = history.answering != request)
+                problem?.let { BasicText(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, type.murmur) }
             }
-        } else LazyColumn(
+        }
+        if (!loaded) history.latest.status("opening the conversation", polled = true)
+        if (loaded) LazyColumn(
             state = list,
             modifier = Modifier.weight(1f).onGloballyPositioned { viewport.viewport = it }
                 .onSizeChanged { height = it.height },
@@ -355,74 +398,50 @@ internal fun Conversation(
         ) {
             items(keys, key = { it }) { id ->
                 when (id) {
-                    "earlier" -> ChatWord("earlier messages", { scope.launch { history.earlier(readPage) } })
+                    "earlier" -> {
+                        val cursor = history.before
+                        val inView by remember(list) { derivedStateOf { list.firstVisibleItemIndex == 0 } }
+                        LaunchedEffect(cursor, restored, inView, talk.entered) {
+                            if (inView && restored && talk.entered == null && cursor != null && history.earlierRead.error == null)
+                                history.earlier(readPage)
+                        }
+                        val earlier = history.earlierRead
+                        BasicText(earlier.error ?: "opening earlier messages", style = type.murmur)
+                        if (earlier.retryable) SortButton(Sort.Again, "try again", { scope.launch { history.earlier(readPage) } })
+                    }
                     "boundary" -> {
                         val preceding = messages.getOrNull(messages.indexOfFirst { it.id == boundary } - 1)
-                        val label = preceding?.let { "new since ${shortTime(it.stamp.at)}" } ?: "new messages"
-                        val color = if (history.newTotal > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        val label = preceding?.let { "new since ${at(it.stamp.at)}" } ?: "new messages"
+                        val count = history.newTotal
+                        val pending = history.pendingClear?.takeUnless { it.sending }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            HorizontalDivider(Modifier.weight(1f), color = color)
-                            Text(label, Modifier.padding(start = 8.dp).semantics { heading() }, style = ChatMurmur, color = color)
-                            ChatWord("clear", { if (through != null) history.clear(through) },
-                                enabled = through != null && history.pendingClear == null && history.newTotal > 0)
+                            Line(Modifier.weight(1f))
+                            BasicText(pending?.let { "${it.count} cleared" } ?: label,
+                                Modifier.padding(start = 8.dp).semantics { heading() }, style = type.murmur)
+                            if (pending != null) SortButton(Sort.Undo, "undo the clear", history::undo)
+                            else if (through != null && count > 0) SortButton(Sort.Clear,
+                                if (count == 1) "clear 1 new reply" else "clear $count new replies", { history.clear(through) })
                         }
                     }
                     "tail", final?.id -> Box(Modifier.padding(top = top(id).dp)) { showEnd() }
                     else -> {
                         val day = heads[id]
                         if (day != null) {
-                            val words = day.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH)).lowercase(Locale.ROOT)
-                            val title = if (day.year == LocalDate.now(zone).year) words else "$words ${day.year}"
-                            Text(title, Modifier.padding(top = if (indexes.getValue(id) == 0) 0.dp else 48.dp)
-                                .semantics { heading() }, style = ChatMurmur.copy(
-                                    fontStyle = FontStyle.Normal, fontSize = 22.sp,
-                                ))
+                            BasicText(dayHead(day), Modifier.padding(top = if (indexes.getValue(id) == 0) 0.dp else 48.dp)
+                                .semantics { heading() }, style = type.head)
                         } else byId[id]?.let { message ->
-                            Box(Modifier.padding(top = top(id).dp)) { showMessage(message) }
+                            val movingRow = if (crossing != null && message.id == history.crossingId) {
+                                Modifier.offset { IntOffset(0, (28.dp.toPx() * crossing.value).roundToInt()) }
+                            } else Modifier
+                            Box(Modifier.padding(top = top(id).dp).then(movingRow)) { showMessage(message) }
                         }
                     }
                 }
             }
-        }
-        if (loaded && messages.isEmpty() && !showTail) Text("no messages here", Modifier.padding(20.dp), style = ChatMurmur)
-        val pending = history.pendingClear?.takeUnless { it.sending }
-        if (pending != null || newAbove + newBelow > 0 || history.owed.isNotEmpty()) {
-            HorizontalDivider()
-            FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                if (pending != null) {
-                    TextButton(onClick = history::undo) { Text("${pending.count} cleared · undo", style = ChatMurmur) }
-                } else if (newAbove + newBelow > 0) {
-                    val text = when {
-                        newAbove == 0 -> "$newBelow new below"
-                        newBelow == 0 -> "$newAbove new above"
-                        else -> "${newAbove + newBelow} new, above and below"
-                    }
-                    TextButton(enabled = !seekingOlder, onClick = {
-                        val target = below.firstOrNull()?.id ?: above.lastOrNull()?.id
-                        if (target != null) jump(target)
-                        else scope.launch {
-                            seekingOlder = true
-                            try {
-                                while (history.before != null && pendingJump == null) {
-                                    val cursor = history.before
-                                    pendingJump = history.earlier(readPage)
-                                    if (history.before == cursor) break
-                                }
-                            } finally {
-                                seekingOlder = false
-                            }
-                        }
-                    }) { Text("◇ $text", style = ChatMurmur) }
-                }
-                if (history.owed.isNotEmpty()) {
-                    val count = history.owed.size
-                    val candidates = history.owed.filter { it !in onScreen }
-                    TextButton(enabled = candidates.isNotEmpty(), onClick = {
-                        val candidate = candidates[(candidates.indexOf(owedCycle) + 1) % candidates.size]
-                        owedCycle = candidate
-                        jump(candidate)
-                    }) { Text(if (count == 1) "1 needs a reply" else "$count need a reply", color = rubric(), style = ChatCaps) }
-                }
+            // A single placement here reaches the end even when the final message exceeds the viewport.
+            item(key = "edge") {
+                if (messages.isEmpty() && !showTail) BasicText("no messages here", style = type.murmur)
+                if (history.latest.error != null) history.latest.status("opening the conversation", polled = true)
             }
         }
         if (announcement.isNotEmpty()) {
@@ -431,64 +450,40 @@ internal fun Conversation(
                 contentDescription = announcement
             })
         }
-        approvals()
-        dock {
-            pinned = true
-            held = null
-            pendingJump = null
-            press++
-        }
     }
 }
 
 @Composable
-internal fun MessageDetail(
-    route: Route.Message, api: HomeApi, reload: Pair<Int, Int>, signIn: () -> Unit,
-    navigate: (Route) -> Unit, discuss: (DiscussionRef?) -> Unit, history: ChatHistory,
-    sending: Boolean, confirmReceipt: suspend () -> Boolean,
-    conversation: () -> Unit,
+internal fun MessagePlate(
+    route: Route.Message, nav: Nav, api: HomeApi, reload: Pair<Int, Int>, history: ChatHistory, confirmReceipt: suspend () -> Boolean,
+    sending: Boolean,
 ) {
-    val scroll = rememberScrollState()
-    if (history.latest.authorityLost) {
-        history.latest.status(signIn, signInLabel = "sign in to open this reply")
-        return
-    }
+    val read = remember(route) { ReadState<ChatMessage>() }
     val path = "/api/messages/${route.id}"
-    Read(path to sending, reload, signIn, {
+    read.load(route to sending, reload) {
         val epoch = history.authorizationEpoch
-        try {
-            val row = api.read(path)?.also {
-                if (it.optString("id") != route.id) throw IOException("invalid message response")
+        val row = api.read(path)?.let {
+            if (it.optString("id") != route.id) throw org.json.JSONException("invalid message response")
+            ChatMessage(it)
+        }
+        if (!confirmReceipt() || epoch != history.authorizationEpoch) throw ChatPageDeferred()
+        row
+    }
+    val row = read.data
+    val speaker = if (row?.owner == true) "you" else "jarvis"
+    Plate("message", row?.let { "$speaker, ${at(it.stamp.at, spoken = true)}" }, LocalDismissPlate.current, keys = {}) {
+        read.status("opening this message")
+        if (read.received && row == null) BasicText("this message is no longer available", style = type.murmur)
+        if (row != null) {
+            val viewport = remember { ChatViewport() }
+            val scroll = rememberScrollState()
+            viewport.Observe(history, with(LocalDensity.current) { type.body.fontSize.toPx() * 1.5f },
+                history.canObserve(row, detached = true), sampling = history.attending, detached = true)
+            Column(Modifier.weight(1f, fill = false).onGloballyPositioned { viewport.viewport = it }
+                .verticalScroll(scroll).padding(start = 24.dp, end = 16.dp)) {
+                ChatCard(row, history, viewport, selected = true, detached = true,
+                    hiddenTop = { scroll.value.toFloat() }, navigate = nav::follow)
             }
-            if (!confirmReceipt() || epoch != history.authorizationEpoch) throw ChatPageDeferred()
-            row
-        } catch (lost: SignInRequired) {
-            history.rejectAccess(lost)
-            throw lost
-        } catch (stale: ViewerUpdateRequired) {
-            history.rejectAccess(stale)
-            throw stale
-        }
-    }, signInLabel = "sign in to open this reply") { message ->
-        if (message == null) {
-            Pane { BodyStatus("this message is no longer available") }
-            return@Read
-        }
-        val row = remember(message) { ChatMessage(message) }
-        val viewport = remember { ChatViewport() }
-        val headingInset = with(LocalDensity.current) { 64.dp.roundToPx() }
-        viewport.Observe(history, with(LocalDensity.current) { ChatBodySize.toPx() * 1.5f },
-            history.canObserve(row, detached = true), detached = true)
-        Column(
-            Modifier.fillMaxSize().onGloballyPositioned { viewport.viewport = it }.verticalScroll(scroll).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Heading("message")
-            ChatCard(row, history, viewport, selected = true,
-                hiddenTop = { (scroll.value - headingInset).coerceAtLeast(0).toFloat() },
-                navigate = navigate, discuss = discuss,
-            )
-            TextButton(onClick = conversation) { Text("all conversation") }
         }
     }
 }
@@ -496,53 +491,108 @@ internal fun MessageDetail(
 @Composable
 private fun ChatCard(
     row: ChatMessage, history: ChatHistory, viewport: ChatViewport, selected: Boolean = false,
-    hiddenTop: () -> Float, navigate: (Route) -> Unit, discuss: (DiscussionRef?) -> Unit,
+    detached: Boolean = false, hiddenTop: () -> Float, navigate: (Route, String?) -> Unit,
     deliveries: List<DiscussionRef> = row.json.deliveries(),
     editions: List<DiscussionRef.Artifact> = deliveries.filterIsInstance<DiscussionRef.Artifact>(),
 ) {
     val fresh = history.isNew(row)
     LaunchedEffect(row.id, history.visit, fresh) {
         if (fresh) {
-            delay((history.learnedAt(row.id) + 1_500 - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+            delay((history.learnedAt(row.id) + 1_500 - elapsedRealtime()).coerceAtLeast(0))
             if (history.isNew(row)) history.marked[row.id] = Unit
         }
     }
     DisposableEffect(row.id, viewport) { onDispose { viewport.cards.remove(row.id) } }
-    val firstLine = with(LocalDensity.current) { 12.sp.toPx() * 1.4f + ChatBodySize.toPx() * .75f + 2.dp.toPx() }
-    val ink = MaterialTheme.colorScheme.onSurface
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val selection = MaterialTheme.colorScheme.primary
+    val message = row.json
+    val source = message.getString("source")
+    val trace = source == "native_progress"
+    val notice = source in setOf("native_control", "native_failure", "workspace_block") && !row.owner
+    val owed = row.id in history.owed
     val carried = row.id in history.marked
-    val dry = if (fresh) snap() else tween<Color>(700, easing = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f))
-    val fill by animateColorAsState(if (fresh || !carried) ink else Color.Transparent, dry, label = "lozenge fill")
-    val stroke by animateColorAsState(if (fresh || !carried) ink else muted, dry, label = "lozenge border")
-    val direct = { history.record(listOf(row), detached = selected) }
-    Column(Modifier.fillMaxWidth().onGloballyPositioned { viewport.cards[row.id] = row to it }.semantics {
-        if (selected) this.selected = true
-    }.drawBehind {
-        if (selected) drawLine(selection, Offset(-23.dp.toPx(), 0f),
-            Offset(-23.dp.toPx(), size.height), 2.dp.toPx())
-        if (row.owner) drawLine(muted, Offset(-18.dp.toPx(), firstLine), Offset(-9.dp.toPx(), firstLine), 1.5.dp.toPx())
-        if (!row.owner && carried) {
-            val radius = 5.dp.toPx()
-            val x = -13.dp.toPx()
-            val y = maxOf(firstLine, hiddenTop() + 16.dp.toPx())
-                .coerceAtMost((size.height - radius).coerceAtLeast(radius))
-            val diamond = Path().apply {
-                moveTo(x, y - radius)
-                lineTo(x + radius, y)
-                lineTo(x, y + radius)
-                lineTo(x - radius, y)
-                close()
-            }
-            drawPath(diamond, fill)
-            drawPath(diamond, stroke, style = Stroke(1.5.dp.toPx()))
+    val ink = inks.ink
+    val time = if (detached) at(row.stamp.at) else clock(row.stamp.at)
+    val speaker = if (row.owner) "you" else "jarvis"
+    val prefix = listOfNotNull("new".takeIf { fresh && carried }, speaker, if (detached) at(row.stamp.at, spoken = true) else time, "needs a reply".takeIf { owed }).joinToString(", ")
+    val style = when {
+        row.owner -> type.owner
+        trace -> type.row.copy(color = inks.faded)
+        notice -> type.row
+        else -> type.body
+    }
+    val direct = { history.record(listOf(row), detached = detached) }
+    val follow: (Route, String?) -> Unit = { route, name -> direct(); navigate(route, name) }
+    val markdown = remember(message.getString("text")) { MessageDocument(message.getString("text")) }
+    val rows = remember(message, deliveries, editions, markdown) { message.apparatus(deliveries, editions, markdown) }
+    val proposals = message.objects("proposals")
+    val block = row.block
+    val things = rows.isNotEmpty() || proposals.isNotEmpty() || block != null
+    val closingTime = time.takeUnless { row.owner || trace }
+    val axis = if (row.owner) ownerAxis() else 0.dp
+    var cardHeight by remember { mutableIntStateOf(0) }
+    val card = Modifier.fillMaxWidth().onSizeChanged { cardHeight = it.height }
+        .onGloballyPositioned { viewport.cards[row.id] = row to it }
+        .semantics(mergeDescendants = selected) {
+            contentDescription = prefix
+            if (selected) this.selected = true
+        }.then(if (notice) Modifier.stock(inks.stock, 24.dp) else Modifier)
+        .drawBehind {
+            if (selected) drawLine(ink, Offset(-23.dp.toPx(), 0f), Offset(-23.dp.toPx(), size.height), 2.dp.toPx())
         }
-    }) {
-        MessageEntry(
-            row.json, { direct(); navigate(it) }, { direct(); discuss(it) }, deliveries, editions,
-            owed = row.id in history.owed, fresh = fresh && carried, onExternal = direct,
-        )
+
+    Box(card) {
+        if (carried && !row.owner) {
+            val wet by animateFloatAsState(if (fresh) 1f else 0f,
+                if (fresh || !ValueAnimator.areAnimatorsEnabled()) snap() else tween(700), label = "drying lozenge")
+            MarkGlyph(Mark.New(wet), style, Modifier.offset(x = if (owed) (-24).dp else (-18).dp).graphicsLayer {
+                translationY = (hiddenTop() + 8.dp.toPx()).coerceIn(0f, (cardHeight - size.height).coerceAtLeast(0f))
+            })
+        }
+        if (owed) MarkGlyph(Mark.Owed, type.body, Modifier.offset(x = (-15).dp))
+        Row(Modifier.fillMaxWidth().padding(vertical = if (notice) 6.dp else 0.dp)) {
+            if (row.owner) Box(Modifier.width(axis).alignByBaseline().clearAndSetSemantics {}) {
+                if (time.contains(' ')) BasicText(time, style = type.caps) else Time(time)
+            }
+            Column(Modifier.weight(1f).alignByBaseline()) {
+                if (markdown.root.firstChild != null || !things) {
+                    MessageMarkdown(message, markdown, { follow(it, null) }, direct, style, closingTime.takeUnless { things })
+                }
+                if (things) {
+                    val last = markdown.root.lastChild
+                    val seam = when {
+                        last == null -> 0.dp
+                        notice -> 3.dp
+                        last is org.commonmark.node.FencedCodeBlock || last is org.commonmark.node.IndentedCodeBlock ||
+                            last is org.commonmark.ext.gfm.tables.TableBlock -> 2.dp
+                        row.owner -> 6.dp
+                        else -> 12.dp
+                    }
+                    Column(Modifier.fillMaxWidth().padding(top = seam)
+                        .then(if (notice) Modifier else Modifier.stock(inks.stock, if (row.owner) 0.dp else 24.dp))
+                        .padding(vertical = if (notice) 0.dp else 6.dp)) {
+                        Apparatus(rows, follow)
+                        if (block != null) {
+                            BasicText(block.heading, style = type.row)
+                            BasicText(block.history, style = type.row.copy(color = inks.faded))
+                        }
+                        for (proposal in proposals) {
+                            val status = proposal.string("status_label") ?: proposal.getString("status").replace('_', ' ')
+                            LeaderRow(title = { BasicText(proposal.getString("title"), style = type.row) },
+                                end = { BasicText(status, style = type.caps) })
+                            BasicText(proposal.getString("detail"), style = type.row.copy(color = inks.faded))
+                            Apparatus(buildList {
+                                proposal.string("draft_revision_id")?.let {
+                                    add(ApparatusEntry("revision", "draft revision", Route.Mail(row.id, it, historical = true)))
+                                }
+                                proposal.string("owner_message_id")?.let {
+                                    add(ApparatusEntry("you", if (proposal.string("decision") == "approve") "approved" else "denied", Route.Message(it)))
+                                }
+                            }, follow)
+                        }
+                    }
+                    if (closingTime != null) SilentTime(closingTime)
+                }
+            }
+        }
     }
 }
 
@@ -554,17 +604,13 @@ private fun JSONObject.deliveries(): List<DiscussionRef> {
 
 private data class ApparatusEntry(val kind: String, val text: String, val route: Route? = null, val note: String? = null)
 
-private fun JSONObject.apparatus(deliveries: List<DiscussionRef>, editions: List<DiscussionRef.Artifact>): List<ApparatusEntry> = buildList {
+private fun JSONObject.apparatus(deliveries: List<DiscussionRef>, editions: List<DiscussionRef.Artifact>, markdown: MessageDocument): List<ApparatusEntry> = buildList {
     val id = getString("id")
     val reference = DiscussionRef.parse(optJSONObject("ref"))
     if (reference != null) add(ApparatusEntry("about", reference.label, reference.route()))
     val files = objects("files")
     for (file in files) {
-        val note = when {
-            file.optBoolean("unavailable") -> "file unavailable"
-            file.string("state") == "filed" -> "filed"
-            else -> originStatus(file)
-        }
+        val note = originStatus(file)
         add(ApparatusEntry("file", file.string("name") ?: "unnamed file", Route.File(file.getString("id"), null), note))
     }
     val drafts = objects("drafts")
@@ -592,168 +638,88 @@ private fun JSONObject.apparatus(deliveries: List<DiscussionRef>, editions: List
     for (ref in deliveries) {
         if (ref == reference || (ref is DiscussionRef.File && ref.page == null && files.any { it.string("id") == ref.id })) continue
         add(when (ref) {
-            is DiscussionRef.Artifact -> ApparatusEntry("artifact", ref.labelAmong(editions), ref.route())
+            is DiscussionRef.Artifact -> ApparatusEntry("work", ref.labelAmong(editions), ref.route())
             is DiscussionRef.File -> ApparatusEntry("file", "original file", ref.route(), ref.page?.let { "page $it" })
             is DiscussionRef.DriveFile -> ApparatusEntry("file", "drive file", ref.route(), ref.page?.let { "page $it" })
             is DiscussionRef.Todo -> ApparatusEntry("todo", ref.label, ref.route())
             is DiscussionRef.Proposal -> continue
         })
     }
+    val present = optJSONObject("present")?.optJSONObject("ref")
+    if (present?.string("kind") == "source") {
+        val slot = present.optInt("slot")
+        val meta = objects("sources").find { it.optInt("slot") == slot }
+        if (slot !in markdown.markers && meta != null) {
+            if (meta.string("state") == "available") add(ApparatusEntry("source",
+                if (meta.string("kind") == "event") "cited event" else "cited email", Route.Source(id, slot)))
+            else add(ApparatusEntry("source", "unavailable"))
+        }
+    }
+}
+
+// Name and ending share their first baseline when both fit. Otherwise the ending wraps as a unit.
+@Composable
+private fun LeaderRow(title: @Composable () -> Unit, end: @Composable () -> Unit) {
+    val dots = inks.faded
+    Layout({
+        Box { title() }
+        Box { end() }
+        Spacer(Modifier.drawBehind {
+            var x = .5.dp.toPx()
+            while (x < size.width) {
+                drawCircle(dots, .5.dp.toPx(), Offset(x, size.height / 2))
+                x += 4.dp.toPx()
+            }
+        })
+    }, Modifier.fillMaxWidth()) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val name = children[0].measure(loose)
+        val tail = children[1].measure(loose)
+        val gap = 4.dp.roundToPx()
+        val wrap = name.width + 2 * gap + 12.dp.roundToPx() + tail.width > constraints.maxWidth
+        val left = if (wrap) 0 else name.width + gap
+        val right = constraints.maxWidth - tail.width
+        val rule = children[2].measure(Constraints.fixed((right - left - gap).coerceAtLeast(0), 1.dp.roundToPx()))
+        val nameBase = name[FirstBaseline].takeUnless { it == AlignmentLine.Unspecified } ?: (name.height / 2)
+        val tailBase = tail[FirstBaseline].takeUnless { it == AlignmentLine.Unspecified } ?: (tail.height / 2)
+        val baseline = maxOf(nameBase, tailBase)
+        val titleY = if (wrap) 0 else baseline - nameBase
+        val tailY = if (wrap) name.height else baseline - tailBase
+        layout(constraints.maxWidth, maxOf(titleY + name.height, tailY + tail.height),
+            mapOf(FirstBaseline to titleY + nameBase)) {
+            name.placeRelative(0, titleY)
+            tail.placeRelative(right, tailY)
+            rule.placeRelative(left, tailY + tailBase - 1.dp.roundToPx())
+        }
+    }
 }
 
 @Composable
-private fun Apparatus(rows: List<ApparatusEntry>, navigate: (Route) -> Unit) {
-    if (rows.isEmpty()) return
-    val colors = MaterialTheme.colorScheme
-    val measure = rememberTextMeasurer()
-    val width = with(LocalDensity.current) {
-        rows.maxOf { measure.measure(it.kind, ChatCaps, softWrap = false).size.width }.toDp()
-    }
-    var previous: String? = null
+private fun Apparatus(rows: List<ApparatusEntry>, navigate: (Route, String?) -> Unit) {
+    val context = LocalContext.current
     for (entry in rows) {
-        val first = entry.kind != previous
-        previous = entry.kind
-        val name = listOfNotNull(entry.kind, entry.text, entry.note).joinToString(" · ")
-        val row = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-        Row(if (entry.route == null) row else row.clickable(role = Role.Button) { navigate(entry.route) }
-            .semantics { contentDescription = name }, horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(if (first) entry.kind else "", Modifier.width(width), color = colors.onSurfaceVariant, style = ChatCaps,
-                softWrap = false)
-            Column(Modifier.weight(1f).then(if (entry.route == null) Modifier else Modifier.clearAndSetSemantics {})) {
-                Text(entry.text, style = ChatApparatus.copy(
-                    textDecoration = if (entry.route != null) TextDecoration.Underline else null,
-                ))
-                entry.note?.let { Text(it, style = ChatMurmur, color = colors.onSurfaceVariant) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MessageEntry(
-    message: JSONObject, navigate: (Route) -> Unit, discuss: (DiscussionRef?) -> Unit,
-    deliveries: List<DiscussionRef>, editions: List<DiscussionRef.Artifact>,
-    owed: Boolean, fresh: Boolean, onExternal: () -> Unit,
-) {
-    val id = message.getString("id")
-    MessageStamp(if (message.getString("role") == "owner") "you" else "jarvis", shortTime(Instant.parse(message.getString("at"))),
-        owed, fresh)
-    Spacer(Modifier.height(2.dp))
-    MessageMarkdown(message, navigate, onExternal)
-    val rows = remember(message, deliveries, editions) { message.apparatus(deliveries, editions) }
-    Apparatus(rows, navigate)
-    message.optJSONObject("workspace_block")?.let { WorkspaceBlockEntry(it) }
-    for (proposal in message.objects("proposals")) {
-        val status = proposal.getString("status")
-        Box(Modifier.fillMaxWidth().padding(top = 10.dp, start = 18.dp)) {
-            if (owed && status == "awaiting_approval") {
-                Text("¶", Modifier.offset(x = (-18).dp).clearAndSetSemantics {}, color = rubric(), style = ChatMurmur)
-            }
-            Column {
-                Text(proposal.getString("title"), style = chatBody())
-                Text(proposal.getString("detail"), style = ChatApparatus)
-                Apparatus(buildList {
-                    proposal.string("draft_revision_id")?.let {
-                        add(ApparatusEntry("revision", "draft revision", Route.Mail(id, it, historical = true)))
-                    }
-                    proposal.string("owner_message_id")?.let {
-                        add(ApparatusEntry("you", if (proposal.string("decision") == "approve") "approved" else "denied", Route.Message(it)))
-                    }
-                }, navigate)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(proposal.string("status_label") ?: status.replace('_', ' '),
-                        Modifier.weight(1f).padding(start = 12.dp), style = ChatCaps.copy(textAlign = androidx.compose.ui.text.style.TextAlign.End),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val route = entry.route
+        val outside = route is Route.Mail
+        val title = if (route is Route.Todo) LocalTodoReads.current.title(route.id) ?: "a todo" else entry.text
+        val name = listOfNotNull(entry.kind, title, entry.note, "opens in the browser".takeIf { outside }).joinToString(", ")
+        val contents = @Composable { pressed: Boolean ->
+            LeaderRow(title = {
+                val style = if (entry.kind == "you") type.owner else type.row
+                BasicText(title, style = if (pressed) style.copy(textDecoration = TextDecoration.Underline) else style)
+            }, end = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val kind = listOfNotNull(entry.kind, entry.note).joinToString(" · ")
+                    BasicText(kind, Modifier.weight(1f, fill = false), style = if (entry.kind == "you") type.owner else type.caps)
+                    if (outside) SortGlyph(Sort.Exit, inks.ink, size = SortSize.InRow)
                 }
-            }
+            })
         }
+        if (route == null) contents(false)
+        else Pressable(name, { navigate(route, title) }, Modifier.fillMaxWidth(),
+            copyLink = if (route is Route.Todo || route is Route.Artifact || route is Route.File || route is Route.DriveFile)
+                ({ copyLink(context, route) }) else null,
+        ) { pressed -> contents(pressed) }
     }
-}
-
-@Composable
-internal fun WorkspaceBlockEntry(block: JSONObject) {
-    val id = block.getString("id")
-    val revision = block.getLong("revision")
-    val product = block.getString("product")
-    val operation = block.getString("operation").replace('_', ' ')
-    val state = block.getString("state")
-    val reason = block.getString("reason")
-    val remedy = block.getString("remedy")
-    val retryAt = if (block.isNull("retry_at")) null else block.optString("retry_at")
-    val api = HomeApi(LocalContext.current)
-    val scope = rememberCoroutineScope()
-    val submission = rememberSaveable(id, revision) { UUID.randomUUID().toString() }
-    var busy by remember(id, revision) { mutableStateOf(false) }
-    var feedback by remember(id, revision) { mutableStateOf<String?>(null) }
-    Text("$product · $operation", style = ChatApparatus)
-    Text(feedback ?: when (state) {
-        "resolved" -> if (reason == "target_observed") "google verified the change" else "resolved"
-        "checking" -> "checking with google"
-        "waiting" -> if (reason == "approval_busy") "another google choice is open. this will retry after it closes"
-            else retryAt?.let { "retrying " + DateTimeFormatter.ofPattern("h:mm a").withZone(ZoneId.systemDefault()).format(Instant.parse(it)) }
-                ?: "retrying when google is available"
-        "superseded" -> when (reason) {
-            "consent_expired" -> "google’s request expired"
-            "source_changed" -> "the workspace connection changed. start a fresh request"
-            "uncertain" -> "the original change is still unconfirmed"
-            "target_observed" -> "the intended state is visible now. the original change is still unconfirmed"
-            "target_differs" -> "the current state differs. the original change is still unconfirmed"
-            else -> "this request is no longer current"
-        }
-        "denied" -> when (reason) {
-            "denied" -> "request denied"
-            "policy_block" -> "google blocked this under its policy"
-            "screened", "withheld" -> "some content was withheld"
-            "partial" -> "some results were unavailable"
-            "not_found" -> "google could not confirm that this item is available"
-            "exhausted" -> "couldn’t complete this after retrying"
-            else -> "this operation is unavailable"
-        }
-        "needs_owner" -> when (remedy) {
-            "answer_google" -> if (reason == "consent_expired") "google’s choice expired. resume to ask again"
-                else "google needs a choice before this can continue"
-            "reconnect" -> "reconnect $product to jarvis, then retry"
-            "verify" -> if (reason == "label_still_present")
-                "remove jarvis’s pending label from the affected message in gmail, then verify"
-                else "the original result still needs verification"
-            else -> "this operation is unavailable"
-        }
-        else -> "this operation is unavailable"
-    }, style = ChatMurmur)
-    if (state != "needs_owner") return
-    val label = when (remedy) {
-        "reconnect" -> "check connection"
-        "answer_google" -> "resume $product"
-        "verify" -> "verify result"
-        else -> return
-    }
-    TextButton(enabled = !busy, onClick = {
-        busy = true
-        scope.launch {
-            val body = JSONObject().put("revision", revision).put("submission_id", submission)
-                .toString().toRequestBody(jsonMedia)
-            try {
-                api.request("/api/workspace/blocks/$id/resume", "POST", body).use { response ->
-                    feedback = when (response.code) {
-                        202 -> "checking with google"
-                        409 -> if (remedy == "answer_google") "answer google’s open request if shown" else "this request has changed"
-                        410 -> "this request is no longer current"
-                        426 -> "update the android app to continue"
-                        else -> "couldn’t confirm this request"
-                    }
-                    busy = response.code == 202
-                }
-            } catch (_: SignInRequired) {
-                feedback = "sign in to continue"
-                busy = false
-            } catch (_: IOException) {
-                feedback = "couldn’t confirm this request"
-                busy = false
-            }
-        }
-    }) { Text(label) }
 }
 
 @Composable
@@ -769,23 +735,15 @@ internal fun ProvisionalReply(tail: PresenceTail, beat: Long) {
         }
     }
     val seconds = tail.started?.let { ((tail.frozen ?: now) - it) / 1000 }
-    val reduced = !ValueAnimator.areAnimatorsEnabled()
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        val digits = if (seconds != null && seconds >= 20) "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}" else ""
-        MessageStamp("jarvis", digits, timeAlpha = if (tail.lastHeard != null) .55f else 1f)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (tail.mark == PresenceMark.NONE) Spacer(Modifier.size(24.dp))
-            else PresencePoint(tail.mark, beat)
-            rememberPresenceTransition(tail.words, "presence words").AnimatedContent(transitionSpec = {
-                (fadeIn(tween(if (reduced) 120 else 220, delayMillis = if (reduced) 0 else 140)) togetherWith
-                    fadeOut(tween(if (reduced) 120 else 140))).using(null)
-            }) {
-                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = ChatMurmur)
-            }
+    val digits = seconds?.takeIf { it >= 20 }?.let(::elapsed)
+    Column {
+        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+            contentDescription = listOfNotNull("jarvis", tail.words, digits).joinToString(", ")
+        }, verticalAlignment = Alignment.CenterVertically) {
+            if (tail.mark != PresenceMark.NONE) PresencePoint(tail.mark, beat)
+            BasicText(tail.words, Modifier.weight(1f), style = type.murmur)
+            if (digits != null) Time(digits)
         }
-        tail.lastHeard?.let {
-            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-        }
+        tail.lastHeard?.let { BasicText(it, style = type.murmur) }
     }
 }

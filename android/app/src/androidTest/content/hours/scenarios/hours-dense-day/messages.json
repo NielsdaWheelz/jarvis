@@ -902,13 +902,15 @@
       "text": "gmail hit a problem checking for new mail.",
       "workspace_block": {
         "id": "c7b1cd4d-6e1f-4fee-bcb0-4342699b13cb",
-        "state": "needs_owner",
+        "state": "superseded",
         "reason": "label_still_present",
-        "remedy": "verify",
+        "remedy": "none",
         "product": "gmail",
         "retry_at": null,
         "revision": 1,
-        "operation": "unlabel_message"
+        "operation": "unlabel_message",
+        "recorded_state": "needs_owner",
+        "history": "the pending label was still present"
       },
       "ref": null,
       "present": null,
@@ -1030,10 +1032,11 @@
   "owed": [
     "0a685639-b4ad-4fa7-842c-4d526571a4e3",
     "4995fa43-60e4-4526-b529-4432bd4287a5",
-    "c7b1cd4d-6e1f-4fee-bcb0-4342699b13cb",
     "e8a1ec0b-1d94-490f-86f5-4f6b3bf0813c",
     "1bdf0b1b-bf11-4b24-9816-1d0798aa97a4",
     "ddf10941-7936-407d-8ed2-8cf399ce4e3e"
   ],
-  "owed_total": 6
+  "owed_total": 5,
+  "agy_queued": false,
+  "permission": null
 }

@@ -1,6 +1,5 @@
 package dev.niels.jarvis.rig
 
-import android.content.Intent
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
@@ -55,7 +54,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
-import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
@@ -146,7 +144,7 @@ class WholeTest(private val name: String, private val surface: String, private v
         station("hours under the longest legend, the index counting 11 new", plate = false)
     }
 
-    // hours scenarios.md: every section, six owed rows, three todos unfolded (one paging its results) and the alerts
+    // hours scenarios.md: every section, five owed rows, three todos unfolded (one paging its results) and the alerts
     // line unfolded, scrolled through; then the 22 oct owed row's message, a plate over the conversation.
     private fun hours() {
         start("hours/hours-dense-day")
@@ -167,9 +165,6 @@ class WholeTest(private val name: String, private val surface: String, private v
         walkPlate("the 22 oct message's plate")
     }
 
-    // conversation scenarios.md, 17: the round's consent line, the docket, § renew passport, two shared files and a
-    // six-line draft, read with the keyboard up, down and with google's question open, then the conversation
-    // scrolled through. the round expires 107 s after launch, so its stations come first.
     private fun conversation() {
         rig.after("POST /api/shown", "conversation/full-foot-shown")
         start("conversation/full-foot")
@@ -178,7 +173,7 @@ class WholeTest(private val name: String, private val surface: String, private v
         unfold("renew passport")
         press(hasContentDescription("write to jarvis about renew passport"))
         await("the foot to read § renew passport") { exists(hasContentDescription("about renew passport")) }
-        share("passport-photo.jpg", "referee-report-draft.pdf")
+        rig.share("passport-photo.jpg", "referee-report-draft.pdf")
         // a slip is read, not pressed: found by its words, or by its spoken `{name}, {size}` where they are cleared.
         // the share lands with the field focused (spec §6), so the keyboard may rise, and §3 hides the index under
         // it: the leaf it landed on is read below, once the keyboard is down.
@@ -187,18 +182,11 @@ class WholeTest(private val name: String, private val surface: String, private v
         rig.tap(field)
         rig.type(field, asset("conversation/scenarios/full-foot/typed.txt"))
         await("the keyboard to rise") { rig.keyboardUp() }
-        val consent = hasContentDescription("google is waiting")
-        await("google's question to wait in the foot") { exists(consent) }
         station("the foot full, keyboard up", plate = false)
         rig.keyboardDown()
         await("the share to have landed on the conversation") { shownLeaf() == "conversation" }
         await("the docket to show") { exists(labelled("needs a reply")) }
         station("the foot full, keyboard down", plate = false)
-        press(consent)
-        await("google's question to open") { exists(consent and stated("expanded")) }
-        station("the foot full, google's question open", plate = false)
-        press(consent)
-        await("google's question to close") { exists(consent and stated("collapsed")) }
         walkLeaf("the conversation")
     }
 
@@ -342,23 +330,6 @@ class WholeTest(private val name: String, private val surface: String, private v
     // the index's one selected tab names the leaf shown: `hours`, `conversation` (with its count), `shelf`.
     private fun shownLeaf(): String? = rig.look {
         rig.nodes(isTab and isSelected()).singleOrNull()?.config?.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()?.substringBefore(',')
-    }
-
-    // a share from another app: the files, from the test apk's assets, through the app's own provider (the cache's
-    // verified/ folder), so ShareActivity reads them as content the app can read. the rig has no share of its own.
-    private fun share(vararg files: String) {
-        val app = instrumentation.targetContext
-        val folder = app.cacheDir.resolve("verified").apply { mkdirs() }
-        val streams = ArrayList(files.map { file ->
-            val copy = folder.resolve(file)
-            instrumentation.context.assets.open("conversation/files/$file").use { from -> copy.outputStream().use { from.copyTo(it) } }
-            FileProvider.getUriForFile(app, "dev.niels.jarvis.files", copy)
-        })
-        app.startActivity(
-            Intent(Intent.ACTION_SEND_MULTIPLE).setClassName(app, "dev.niels.jarvis.ShareActivity").setType("*/*")
-                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, streams)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
-        )
     }
 
     private fun asset(path: String) = instrumentation.context.assets.open(path).use { it.readBytes().decodeToString() }
@@ -632,13 +603,22 @@ private fun buried(nodes: List<SemanticsNode>, above: Int): List<Offence> {
     return listOf(Offence("${describe(last)}, the leaf's last, ends under the foot", "at %.0f px, the foot from %.0f".format(last.boundsInWindow.bottom, floor)))
 }
 
-private fun small(shown: Shown, density: Float): List<Offence> = shown.merged.filter(::pressable).mapNotNull { node ->
+// Android exposes these inline actions as ClickableSpans with the words in the paragraph.
+private fun namedInlineLink(node: SemanticsNode): Boolean {
+    if (SemanticsProperties.LinkTestMarker !in node.config) return false
+    return node.parent?.config?.getOrNull(SemanticsProperties.Text).orEmpty().any { text ->
+        val links = text.getLinkAnnotations(0, text.length)
+        links.isNotEmpty() && links.all { text.subSequence(it.start, it.end).isNotBlank() }
+    }
+}
+
+private fun small(shown: Shown, density: Float): List<Offence> = shown.merged.filter(::pressable).filterNot(::namedInlineLink).mapNotNull { node ->
     val least = 48 * density - 1
     if (node.size.width >= least && node.size.height >= least) return@mapNotNull null
     Offence("${describe(node)} is %.1f × %.1f dp".format(node.size.width / density, node.size.height / density), "at ${node.boundsInWindow}")
 }
 
-private fun unlabelled(shown: Shown): List<Offence> = shown.merged.filter(::pressable)
+private fun unlabelled(shown: Shown): List<Offence> = shown.merged.filter(::pressable).filterNot(::namedInlineLink)
     .filter { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().all(String::isBlank) }
     .map { Offence("${describe(it)} has no spoken label", "at ${it.boundsInWindow}") }
 

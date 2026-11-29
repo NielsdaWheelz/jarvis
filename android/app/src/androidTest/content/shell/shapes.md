@@ -20,7 +20,6 @@ annotated list holding strings, and a `JSONResponse`.
 | `GET /api/messages` | each item's `at` | `Z` | the handler is annotated `-> dict[str, Any]` (home_http.py:292), so fastapi takes it as the response model and pydantic's json mode writes the row's datetime (home_reads.py:85, `_CHAT_TIME`) |
 | `GET /api/messages` | `next_before` | `+00:00` | a string built with `isoformat()` (home_reads.py:337); null in every scenario here |
 | `GET /api/messages/{id}` | `at` | `Z` | `-> dict[str, Any]` (home_http.py:340) over the same row |
-| `GET /api/workspace/approvals` | `expires_at` | `+00:00` | `display()` writes the string itself (workspace_mcp.py:479); the handler's `-> list[dict[str, object]]` (home_http.py:239) passes a string through |
 | presence's `chat` token | hashed `at` | `+00:00` | hashed over the row datetime's `isoformat()` (home_reads.py:258), so it is computed from `+00:00` while the same row's `at` is served `Z` |
 
 both forms carry microseconds unless the value has none, which python and
@@ -66,9 +65,7 @@ rig's image is built from, `Instant.parse` ends its pattern with
   overall state (`paused`, `standby`, `retrying`, `queued`). `ahead` is its
   index in `pending_input_order` (`messages.py:38-43`, owner first).
 - `queued`: `presence.py:241, 260`. `workers`: queued delegations (193-200).
-- `owed`: `presence.py:201-206`: `owed_messages`, then `{"kind": "google",
-  "href": null}` while a consent round is pending (94, 205-206; checked
-  against the scenario's approvals).
+- `owed` lists unanswered owner-input finals from `home_reads.owed_messages`.
 - `chat`: `home_reads.py:248-259`: sha256 hex of `"{at}~{id}~{count}"` over
   the newest chat row by `(at, id)` and the count of chat rows; the empty
   conversation hashes the empty string (checked).
@@ -80,10 +77,7 @@ rig's image is built from, `Instant.parse` ends its pattern with
 
 - `home_reads.py:150-179`: only `owner_input`. a final is owed when its
   `trace.native_attempt_id` is that of a request waiting on `owner_input`,
-  and no owner reply dated after it is still pending; a `needs_owner`
-  workspace block is owed. newest first (checked). the `approval` kind is
-  declared but no longer produced: the approval branch was removed in
-  `82e8bb8` (adr 0132).
+  and no newer owner reply is pending. newest first.
 - an owed final asks. an `owner_input` wait requires a `needs_input` or
   `partial` response with a question (terminal.py:204-207), and
   `render_terminal` stores `needs_input` as `{context}\n\ni need one detail:
@@ -134,7 +128,7 @@ rig's image is built from, `Instant.parse` ends its pattern with
   `uuid5(attempt, "product-conclusion")` (`native_journal.py:1835`), a
   progress row `uuid5(attempt, provider item id)` (1423), a control reply
   `uuid5(command, "control-conclusion")` (`messages.py:667`); attempts,
-  actions and consent rounds are uuid4 (`native_runtime.py:468`,
+  actions are uuid4 (`native_runtime.py:468`,
   `actions.py:377`, `workspace_mcp.py:605`). the generator derives every
   reply from an invented attempt id, so no attempt id appears in a body.
 - `sources`: only for `native_final` (95-96), as `{slot, kind, state}` for
@@ -157,23 +151,6 @@ rig's image is built from, `Instant.parse` ends its pattern with
   (`messages.py:654`) with id `uuid5(command, "control-conclusion")` (667)
   and time `max(now, command + 1 µs)` (619-621).
 
-## consent, `GET /api/workspace/approvals`
-
-- route: `home_http.py:239-240, 549` → `WorkspaceApprovals.pending`
-  (`workspace_mcp.py:520-530`): at most one round.
-- fields: `workspace_mcp.py:470-480`: `id, product, operation, prompt,
-  choices [{value, label}], expires_at` (checked). `product` is one of gmail,
-  calendar, drive, docs (45); `operation` is the google tool name, e.g.
-  `create_event` (74); `prompt` is google's message, a blank line, and its
-  question (439-448); values come from a closed set and always include
-  `ALLOW_ONCE` and `DENY_ONCE` (148-157, 436); a round lives at most 120 s
-  (51, 597, 612).
-- the client drops a round whose `expires_at` the device clock has passed
-  (`Workspace.kt:66-67`). the rig sets that clock to the scenario's now just
-  before each launch (rig `Rig.kt:158-165`), so a round's window is
-  `expires_at` less now (checked: 60 to 120 s).
-- client parser: `Workspace.kt:55-71`.
-
 ## failures
 
 - 503: `home_http.py:184`, `{"detail": "unavailable"}` (checked).
@@ -183,7 +160,7 @@ rig's image is built from, `Instant.parse` ends its pattern with
   `/api/shown/clear` and the prefixes `/api/messages/`, `/api/submissions/`,
   `/api/artifacts/`. client: `HomeApi.kt:105-114`.
 - the server sends that 426 only when a request's `X-Jarvis-Viewer-Contract`
-  is not exactly `one-main-v1` (`home_http.py:167`). the app sends that
+  is not exactly `one-main-v2` (`home_http.py:167`). the app sends that
   header on every request (`HomeApi.kt:60`), and the rig refuses a gated
   request without it (rig `Fixtures.kt:142-149`). so this server never
   answers the app with a 426; `update-required` stands for a later server
@@ -197,11 +174,6 @@ rig's image is built from, `Instant.parse` ends its pattern with
 
 ## guessed, not derived
 
-- consent labels and prompt text: google writes them (`enumNames`, the
-  form's `message` and `title`, `workspace_mcp.py:428-448`). the shape is the
-  server's; the words are invented in sentence case, which google's own
-  strings likely use (unverified: no captured round exists in the repo), not
-  the night board's lowercase.
 - etag labels: the rig serves a bare label quoted (rig `Fixtures.kt:122`)
   and answers 304 to a matching `If-None-Match` on presence alone
   (101-103); the server's real tag is a quoted hash. only equality and

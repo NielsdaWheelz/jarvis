@@ -1,0 +1,20 @@
+{
+  "subject": "109876543210987654321",
+  "items": [
+    {
+      "id": "abc-entry-1",
+      "name": "same report.pdf",
+      "parent": "abc-parent",
+      "mime": "application/pdf"
+    },
+    {
+      "id": "abc-entry-2",
+      "name": "same report.pdf",
+      "parent": null,
+      "mime": "application/pdf"
+    }
+  ],
+  "next": null,
+  "coverage": "complete",
+  "observed_at": "2026-11-28T14:30:00Z"
+}

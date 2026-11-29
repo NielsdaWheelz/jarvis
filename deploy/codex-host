@@ -12,9 +12,11 @@ import os
 import platform
 import pwd
 import re
+import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -44,6 +46,10 @@ def host_home(host: StockHost) -> str:
     return host.account_home if isinstance(host, CodexAccount) else host.host_home
 
 
+def stock_profile(account: StockHost) -> Path:
+    return Path("/var/lib") / f"{account.socket.parent.name}-profile"
+
+
 def _host_identity(config: CodexHostConfig, account: StockHost) -> None:
     if (
         os.geteuid() != pwd.getpwnam(account.host_user).pw_uid
@@ -54,7 +60,7 @@ def _host_identity(config: CodexHostConfig, account: StockHost) -> None:
 
 def host_environment(account: StockHost) -> dict[str, str]:
     return {
-        "CODEX_HOME": host_home(account),
+        "CODEX_HOME": str(stock_profile(account)),
         "HOME": pwd.getpwuid(os.geteuid()).pw_dir,
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "LANG": "C.UTF-8",
@@ -235,7 +241,6 @@ def start(config: CodexHostConfig, account: StockHost) -> None:
     overrides: list[str] = []
     if isinstance(account, NeonHost):
         from provider_runtime.agent_runtime.neon_config import (
-            NEON_STOCK_BEARER_ENV,
             materialize_neon_catalog,
             neon_stock_overrides,
         )
@@ -243,8 +248,24 @@ def start(config: CodexHostConfig, account: StockHost) -> None:
         catalog = materialize_neon_catalog(directory)
         for setting in neon_stock_overrides(account.adapter_origin):
             overrides.extend(("-c", setting))
-        key_path = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "neon-stock-bearer"
-        # Exercise the exact installed Linux sandbox before giving stock its bearer.
+        protected = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "neon-stock-bearer"
+    else:
+        catalog = materialize_codex_containment_catalog(directory)
+        enrollment = Path(host_home(account)) / "auth.json"
+        protected = stock_profile(account) / "auth.json"
+        if not protected.is_symlink():
+            protected.symlink_to(enrollment)
+        if protected.readlink() != enrollment:
+            raise RuntimeError("stock profile points to a different enrollment")
+    if not os.access(protected, os.R_OK):
+        raise RuntimeError("stock host credential is unavailable")
+    with (
+        tempfile.TemporaryDirectory(dir=directory) as canary,
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener,
+    ):
+        control = str(Path(canary) / "probe.sock")
+        listener.bind(control)
+        listener.listen(1)
         subprocess.run(
             [
                 config.binary,
@@ -257,25 +278,31 @@ def start(config: CodexHostConfig, account: StockHost) -> None:
                 sys.executable,
                 "-c",
                 (
-                    "import os,sys; "
+                    "import errno,os,socket,sys; "
                     "fresh = (os.readlink('/proc/self/ns/pid') != sys.argv[1] "
                     "and os.readlink('/proc/self') == str(os.getpid())); "
-                    "raise SystemExit(not fresh or os.access(sys.argv[2], os.R_OK))"
+                    "sock = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); "
+                    "blocked = sock.connect_ex(sys.argv[3]) in "
+                    "(errno.ENOENT, errno.EACCES, errno.EPERM, errno.ENOTDIR); "
+                    "readable = os.access(sys.argv[2], os.R_OK); "
+                    "raise SystemExit(not fresh or not blocked or readable)"
                 ),
                 os.readlink("/proc/self/ns/pid"),
-                str(key_path),
+                str(protected),
+                control,
             ],
             cwd=config.notes_repository,
             env=environment,
             check=True,
             timeout=10,
         )
-        token = key_path.read_text(encoding="ascii").strip()
+    if isinstance(account, NeonHost):
+        from provider_runtime.agent_runtime.neon_config import NEON_STOCK_BEARER_ENV
+
+        token = protected.read_text(encoding="ascii").strip()
         if not re.fullmatch(r"[a-f0-9]{64}", token):
             raise RuntimeError("invalid stock adapter credential")
         environment[NEON_STOCK_BEARER_ENV] = f"Bearer {token}"
-    else:
-        catalog = materialize_codex_containment_catalog(directory)
     version = subprocess.run(
         [config.binary, "--version"],
         env=environment,
@@ -306,6 +333,9 @@ def start(config: CodexHostConfig, account: StockHost) -> None:
             f"model_catalog_json={json.dumps(str(catalog))}",
             "-c",
             'service_tier="default"',
+            # Stock adds codex_apps independently of the declared MCP servers.
+            "-c",
+            "features.apps=false",
             *overrides,
             "app-server",
             "--listen",
@@ -559,6 +589,39 @@ def verify_agy_host(config: CodexHostConfig, release: Path) -> None:
         raise RuntimeError("Antigravity Linux wheel digest differs from its pin")
 
 
+def stock_git_files(account: StockHost) -> tuple[Path, ...]:
+    login_home = Path(pwd.getpwnam(account.host_user).pw_dir)
+    git_key = "id_ed25519" if isinstance(account, NeonHost) else "id_ed25519_github"
+    return (
+        login_home / ".gitconfig",
+        login_home / ".ssh/config",
+        login_home / ".ssh/known_hosts",
+        login_home / ".ssh" / git_key,
+        login_home / ".ssh" / (git_key + ".pub"),
+    )
+
+
+def stock_requirements(account: StockHost) -> str:
+    key = "google_neon" if isinstance(account, NeonHost) else "personal"
+    home = host_home(account)
+    user = pwd.getpwnam(account.host_user)
+    # Stock refreshes its login by replacing the file. Mask its stable parent.
+    # The service's own profile holds the executable shim and a login symlink.
+    deny = [
+        home,
+        f"/run/credentials/{stock_unit(key)}",
+        str(account.socket.parent),
+        str(NEON_CONTROL_SOCKET.parent),
+        f"/tmp/codex-daemon-{user.pw_uid}",
+    ]
+    return (
+        'allowed_sandbox_modes = ["read-only", "workspace-write"]\n'
+        "mcp_servers = {}\n[features]\napps = false\n"
+        "[permissions.filesystem]\n"
+        f"deny_read = {json.dumps(deny)}\n"
+    )
+
+
 def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
     release = Path(__file__).resolve().parent.parent
     primary = config.personal
@@ -665,25 +728,19 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
             if isinstance(account, NeonHost)
             else ""
         )
-        credential = ""
-        kernel_protection = "ProtectKernelLogs=true\nProtectKernelTunables=true"
+        profile = "neon" if isinstance(account, NeonHost) else "personal"
+        requirements_file = f"codex-{profile}-requirements.toml"
+        requirements = output / requirements_file
+        requirements.write_text(stock_requirements(account))
+        requirements.chmod(0o644)
+        credential = (
+            f"BindReadOnlyPaths=/etc/jarvis/{requirements_file}:"
+            "/etc/codex/requirements.toml"
+        )
         if isinstance(account, NeonHost):
-            kernel_protection = "BindReadOnlyPaths=/sys\nSystemCallFilter=~syslog:EPERM"
-            credential = (
-                "LoadCredential=neon-stock-bearer:/etc/jarvis/credentials/neon-stock-bearer\n"
-                "BindReadOnlyPaths=/etc/jarvis/codex-neon-requirements.toml:"
-                "/etc/codex/requirements.toml"
-            )
-            deny = (
-                f"/run/credentials/{stock_unit(key)}",
-                str(directory),
-                str(NEON_CONTROL_SOCKET.parent),
-                f"/tmp/codex-daemon-{pwd.getpwnam(account.host_user).pw_uid}",
-            )
-            (output / "codex-neon-requirements.toml").write_text(
-                'allowed_sandbox_modes = ["read-only", "workspace-write"]\n'
-                "[permissions.filesystem]\n"
-                f"deny_read = {json.dumps(deny)}\n"
+            credential += (
+                "\nLoadCredential=neon-stock-bearer:"
+                "/etc/jarvis/credentials/neon-stock-bearer"
             )
         unit = template
         for marker, value in {
@@ -691,13 +748,12 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
             "@HOST_USER@": account.host_user,
             "@RELEASE@": str(release),
             "@ACCOUNT_HOME@": quote(home),
+            "@GIT_FILES@": " ".join(
+                quote(f"-{path}") for path in stock_git_files(account)
+            ),
             "@INACCESSIBLE@": " ".join(inaccessible),
             "@COUPLING@": paid_dependency,
             "@CREDENTIAL@": credential,
-            "@KERNEL_PROTECTION@": kernel_protection,
-            "@EXTRA_ADDRESS_FAMILY@": " AF_NETLINK"
-            if isinstance(account, NeonHost)
-            else "",
             "@SOCKET_ROOT@": str(directory),
             "@SOCKET_DIRECTORY@": directory.name,
         }.items():
@@ -716,6 +772,10 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
                 (
                     "BindReadOnlyPaths=/etc/jarvis/codex-host.json:",
                     f"BindReadOnlyPaths={mapping}:",
+                ),
+                (
+                    f"BindReadOnlyPaths=/etc/jarvis/{requirements_file}:",
+                    f"BindReadOnlyPaths={output / requirements_file}:",
                 ),
             ):
                 if bootstrap.count(source) != 1:

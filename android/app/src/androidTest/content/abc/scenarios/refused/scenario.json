@@ -1,0 +1,22 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/drive/files?folder=root",
+      "then": [
+        {
+          "status": 200,
+          "body": "files.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/109876543210987654321/abc-parent",
+      "then": [
+        {
+          "status": 426
+        }
+      ]
+    }
+  ]
+}

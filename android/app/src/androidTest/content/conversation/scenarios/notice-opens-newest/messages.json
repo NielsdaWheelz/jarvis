@@ -147,5 +147,7 @@
   ],
   "new_total": 4,
   "owed": [],
-  "owed_total": 0
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
 }

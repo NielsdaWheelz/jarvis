@@ -39,8 +39,10 @@ each rule is checked by eye or by arithmetic. values: sorts.md, face.md.
 
 - **one red.** rubric is owed and nothing else. good: `¶` beside "which
   flight, 07:10 or 09:40?". bad: rubric on "could not save shown messages".
+- **one blue.** the owner’s words and recorded decision use hand. the
+  placeholder and a draft in flight use faded. a held draft returns to hand.
 - **faded is the second voice:** kinds, times, murmurs, notes, inert sorts,
-  leaves not shown, words in flight. bad: a consent choice in faded.
+  leaves not shown, words in flight.
 - **words pass 4.5:1 on their own ground, in both schemes, measured.** good:
   faded on paper, 5.34, for words in flight. bad: 58% ink in flight, 4.10.
 - **rule ink is decoration.** at 1.3:1 it is never the only cue. a word
@@ -55,8 +57,11 @@ each rule is checked by eye or by arithmetic. values: sorts.md, face.md.
 
 - **literata alone**, each role at its own optical size; code is the one
   mono. bad: an opsz-17 family scaled down to 12.
-- **the hands.** jarvis roman, the owner italic, the interface faded italic.
-  bad: a reply in italic.
+- **the hands.** jarvis roman in ink, the owner italic in hand, on his own
+  axis, the interface faded italic. bad: a reply in italic; hand on anything
+  but the owner.
+- **the axis.** the turn and the field start at the same inset. at larger
+  type, the measured clock plus 12dp can exceed the 56dp minimum.
 - **the scale and nothing else**, line heights in em. bad: a 14sp line
   needed once; leading in sp.
 - **real small caps** (`smcp, c2sc`), for single words. bad: a sentence in

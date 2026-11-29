@@ -921,8 +921,9 @@
   ],
   "new_total": 3,
   "owed": [
-    "da9b5286-06f1-5874-9d60-5c12cedeafa7",
-    "e49a6460-3165-5f39-aa43-44356dcec979"
+    "da9b5286-06f1-5874-9d60-5c12cedeafa7"
   ],
-  "owed_total": 2
+  "owed_total": 1,
+  "agy_queued": false,
+  "permission": null
 }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from hashlib import sha256
 from json import JSONDecodeError
 from pathlib import Path
@@ -22,10 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
 
+from jarvis.antigravity_personal import PermissionChoiceConflict, Permissions
 from jarvis.attachments import AttachmentStore, SpoolFull, WebUpload
 from jarvis.citation_sources import MAX_SOURCES, read_source, source_is_available
 from jarvis.connectors import GoogleCredentialDefect
-from jarvis.db import message
+from jarvis.db import agy_chat_turn, message
 from jarvis.home_drive import DriveReader, mount_drive
 from jarvis.home_pages import (
     HOME_ORIGIN,
@@ -53,6 +54,7 @@ from jarvis.mail_editor_http import build_mail_editor_router
 from jarvis.messages import (
     IngressUnavailable,
     InvalidReference,
+    OwnerControl,
     SubmissionConflict,
 )
 from jarvis.ownership import Database, DeploymentOwnershipDefect
@@ -66,13 +68,10 @@ from jarvis.phone import (
 )
 from jarvis.presence import Presence
 from jarvis.work import WorkStore
-from jarvis.workspace_blocks import WorkspaceBlocks
 from jarvis.workspace_enrollment import WorkspaceEnrollment
-from jarvis.workspace_mcp import WorkspaceApprovals
 
 _STATIC = Path(__file__).parent / "static" / "home"
 _PHONE_ROUTE = "/api/push/phone"
-_WORKSPACE_APPROVALS = "/api/workspace/approvals"
 _SHELL_CSP = (
     "default-src 'self'; object-src 'none'; base-uri 'none'; "
     "frame-ancestors 'none'; form-action 'self'; img-src 'self' blob:"
@@ -86,20 +85,9 @@ class Submit(Protocol):
         text: str,
         ref: object,
         uploads: tuple[WebUpload, ...],
+        *,
+        control: OwnerControl | None = None,
     ) -> tuple[UUID, bool]: ...
-
-
-class WorkspaceChoice(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
-
-    choice: str | None = Field(max_length=256)
-
-
-class WorkspaceResume(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
-
-    revision: int = Field(ge=1)
-    submission_id: CanonicalUUID
 
 
 class _ShownReport(BaseModel):
@@ -114,6 +102,12 @@ class _ShownClear(BaseModel):
     through: CanonicalUUID
 
 
+class _NativePermissionChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    option_id: str
+
+
 def create_home_app(
     *,
     database: Database,
@@ -125,11 +119,11 @@ def create_home_app(
     pages: Path,
     phone: PhoneSlot,
     presence: Presence,
-    workspace_approvals: WorkspaceApprovals | None = None,
-    workspace_blocks: WorkspaceBlocks | None = None,
     drive_reader: DriveReader | None = None,
     mail_editor: MailEditor | None = None,
     source_enrollment: Callable[[], WorkspaceEnrollment | None] | None = None,
+    observe_chat: Callable[[], Awaitable[None]] | None = None,
+    permissions: Permissions | None = None,
 ) -> FastAPI:
     app = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
@@ -164,7 +158,7 @@ def create_home_app(
             or request.url.path.startswith(
                 ("/api/messages/", "/api/submissions/", "/api/artifacts/")
             )
-        ) and request.headers.getlist("x-jarvis-viewer-contract") != ["one-main-v1"]:
+        ) and request.headers.getlist("x-jarvis-viewer-contract") != ["one-main-v2"]:
             response = JSONResponse(
                 {"detail": "reload the jarvis viewer or update the android app"},
                 status_code=426,
@@ -205,9 +199,10 @@ def create_home_app(
                 body,
                 raw_ref,
                 uploads,
+                control,
             ):
                 identifier, created = await submit(
-                    submission_id, body, raw_ref, uploads
+                    submission_id, body, raw_ref, uploads, control=control
                 )
         except IngressUnavailable as exc:
             raise HTTPException(503, "jarvis is offline") from exc
@@ -234,15 +229,29 @@ def create_home_app(
             )
             if identifier is None:
                 raise HTTPException(404)
-            return await receipt(conn, identifier)
+            result = await receipt(conn, identifier)
+        result["permission"] = (
+            None if permissions is None else permissions.view(str(submission_id))
+        )
+        return result
 
-    async def approvals() -> list[dict[str, object]]:
-        return [] if workspace_approvals is None else workspace_approvals.pending()
+    async def choose_native_permission(
+        submission_id: UUID,
+        permission_id: str,
+        body: _NativePermissionChoice,
+    ) -> dict[str, str]:
+        try:
+            if permissions is None:
+                raise PermissionChoiceConflict("permission stream is closed")
+            await permissions.answer(str(submission_id), permission_id, body.option_id)
+        except PermissionChoiceConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"option_id": body.option_id}
 
     async def read_presence(request: Request) -> Response:
         if request.query_params:
             raise HTTPException(422, "presence takes no query")
-        as_of, state = await presence.read(workspace_approvals)
+        as_of, state = await presence.read()
         tag = '"' + sha256(canonical_json_bytes(state)).hexdigest() + '"'
         headers = {"ETag": tag}
         if any(
@@ -252,24 +261,6 @@ def create_home_app(
         ):
             return Response(status_code=304, headers=headers)
         return JSONResponse({"as_of": as_of, **state}, headers=headers)
-
-    async def choose(identifier: UUID, body: WorkspaceChoice) -> Response:
-        if workspace_approvals is None:
-            return Response(status_code=409)
-        return Response(
-            status_code=await workspace_approvals.respond(
-                identifier, body.choice, scope
-            )
-        )
-
-    async def resume_block(identifier: UUID, body: WorkspaceResume) -> Response:
-        if workspace_blocks is None:
-            raise HTTPException(410, "workspace recovery unavailable")
-        return Response(
-            status_code=await workspace_blocks.resume(
-                identifier, body.revision, body.submission_id
-            )
-        )
 
     async def occurrence(
         occurrence_id: UUID, identifier: UUID | None = None
@@ -290,12 +281,14 @@ def create_home_app(
             return None
 
     async def history(before: str | None = None) -> dict[str, Any]:
+        if before is None and observe_chat is not None:
+            await observe_chat()
         async with database.connect() as conn:
             await conn.execute(
                 text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             )
             try:
-                return await conversation(
+                result = await conversation(
                     conn,
                     scope,
                     before,
@@ -304,6 +297,20 @@ def create_home_app(
                 )
             except ValueError as exc:
                 raise HTTPException(422, "invalid cursor") from exc
+        if before is None:
+            async with database.connect() as conn:
+                result["agy_queued"] = (
+                    await conn.scalar(
+                        select(agy_chat_turn.c.app_turn_id)
+                        .where(
+                            agy_chat_turn.c.conversation_id == scope,
+                            agy_chat_turn.c.state == "queued",
+                        )
+                        .limit(1)
+                    )
+                ) is not None
+        result["permission"] = None if permissions is None else permissions.view()
+        return result
 
     async def message_row(
         conn: AsyncConnection, identifier: UUID
@@ -517,6 +524,11 @@ def create_home_app(
     app.middleware("http")(private)
     app.add_api_route("/api/messages/{submission_id}", put, methods=["PUT"])
     app.add_api_route("/api/submissions/{submission_id}", submission, methods=["GET"])
+    app.add_api_route(
+        "/api/submissions/{submission_id}/permissions/{permission_id}",
+        choose_native_permission,
+        methods=["POST"],
+    )
     app.add_api_route("/api/messages", history, methods=["GET"])
     app.add_api_route("/api/messages/{identifier}", one_message, methods=["GET"])
     app.add_api_route("/api/shown", shown, methods=["GET"])
@@ -545,11 +557,6 @@ def create_home_app(
     app.add_api_route(_PHONE_ROUTE, phone_registration, methods=["GET", "PUT"])
     app.add_api_route(
         "/api/workspace/occurrences/{occurrence_id}", occurrence, methods=["GET"]
-    )
-    app.add_api_route(_WORKSPACE_APPROVALS, approvals, methods=["GET"])
-    app.add_api_route(_WORKSPACE_APPROVALS + "/{identifier}", choose, methods=["POST"])
-    app.add_api_route(
-        "/api/workspace/blocks/{identifier}/resume", resume_block, methods=["POST"]
     )
     app.add_api_route("/api/artifacts", artifacts, methods=["GET"])
     app.add_api_route("/api/artifacts/{slug}", artifact, methods=["GET"])

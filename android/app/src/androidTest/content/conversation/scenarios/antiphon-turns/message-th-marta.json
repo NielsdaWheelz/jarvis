@@ -1,0 +1,28 @@
+{
+  "id": "61c8171a-d853-561f-bd29-e6d1986408ab",
+  "role": "assistant",
+  "source": "native_final",
+  "at": "2026-11-26T09:04:10.633581Z",
+  "text": "drafted. it asks which rooms are free on thursday afternoons and whether their projectors take hdmi. send it?",
+  "workspace_block": null,
+  "ref": null,
+  "present": null,
+  "sources": [],
+  "artifact_links": [],
+  "drafts": [],
+  "draft_revision_id": null,
+  "draft_revision_error": null,
+  "files": [],
+  "proposals": [
+    {
+      "action_id": "022e537c-09b0-56a5-8865-f3c66812a7c9",
+      "status": "succeeded",
+      "decision": "approve",
+      "owner_message_id": "aab1e0a3-bfdc-5077-999c-ef3d2a01b579",
+      "title": "send draft · Re: seminar room",
+      "detail": "to · marta.ruiz@example.org\ncc · none\nbcc · none\nattachments total · 0 bytes\ngmail message id · 18d2f41c9e0a7b55",
+      "status_label": "sent",
+      "draft_revision_id": "022e537c-09b0-56a5-8865-f3c66812a7c9"
+    }
+  ]
+}

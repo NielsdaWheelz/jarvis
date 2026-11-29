@@ -13,32 +13,11 @@ and rerun both, never a body by hand.
 
 ## owed, as the server can send it
 
-every opening batch carries the waiting inputs after the pending ones
-(messages.py:38-43, 687-729), settlement rewrites `native_attempt_id` only on
-the inputs its final names (native_journal.py:1861, 2018), and `_OWED`
-matches a final to a waiting input's current attempt (home_reads.py:150-165).
-so a later final that names a wait takes the label or ends it (0125:92-94),
-and one that omits it leaves the earlier final owed beside its own (hours
-serves two). here at most one reply is owed, the newest final. an owner-input wait needs a
-`needs_input` or `partial` question (terminal.py:202-205), which the server
-renders as `{context}`, a blank line, `i need one detail: {question}`
-(terminal.py:276-279). every other owed row is a `needs_owner` block
-(home_reads.py:166-169), whatever else runs. a reply that asks and was
-completed is not owed (0125): `sa-plumber` asks and carries no `¶`.
-
-a live google round always has an owed block beside it. before the round
-shows, the server records it as `calendar operation blocked.`, `{revision 1,
-reason consent_required, state needs_owner, remedy answer_google}`, created
-as the round opens, new and owed (workspace_mcp.py:617-623,
-workspace_consent.py:58-69, workspace_blocks.py:92-93, 439-456). presence
-lists it as `owner_input` ahead of `google`. a choice moves it to
-`checking`, revision + 1, out of owed; deny to `denied`; the expiry to
-`consent_expired`, revision + 1, still owed (workspace_consent.py:70-104).
-the progress note before a round is commentary, recorded before the tool
-call that opens the round (native_journal.py:1421-1447), so it cannot say
-google will ask; nothing follows the block while the model waits in that
-call. a round asks for one call, and an attempt has at most three rounds
-(workspace_mcp.py:51-52): the four december seminars are one weekly event.
+the server joins unanswered owner-input waits to their native final.
+each waiting reply renders the question as `i need one detail: …`.
+an unrelated later attempt can leave an earlier wait untouched. the docket
+scenario spaces three such replies across the stream. dated workspace
+blocks show the history that the server provides.
 
 ## todo results
 
@@ -68,10 +47,10 @@ route across a test.
 
 | scenario | turns to | what it shows | test |
 |---|---|---|---|
-| `board-main` | | friday's open google block above saturday; the owner's 13:58 question; `new since 13:58`; the 14:05 reply (bound citation, draft row) and the 14:11 reply new; the 14:11 reply owed, in the server's question form; the docket on the friday block; head `¶`; the conversation sort `2` | Main board |
+| `board-main` | | the unanswered supervision question above saturday's replies; the owner's 13:58 question; `new since 13:58`; the 14:05 reply (bound citation, draft row) and the 14:11 reply new; the 14:11 reply owed, in the server's question form; the docket on friday's reply; head `¶`; the conversation sort `2` | Main board |
 | `board-writing` | | the 11:19/11:20 passport exchange; three todos to bind `§ renew passport`; the shared photo; the owner's words with the keyboard up | Writing board |
-| `board-night` | `-shown` | the owner's 14:29 request, jarvis's progress note, the round's block (`calendar · create event`), new and owed; google's round (one weekly event, three choices, `expires 14:31`); the tail `updating the calendar`; head `¶`; captured dark once the block is reported | Night board |
-| `board-play` | | the owner's 14:28 request, the 14:29 reply new with a draft row, a progress note, the round's block new and owed, google's round waiting (`update event`), the tail; head `¶`; the conversation sort `2` | Play board, first state |
+| `board-night` | | paused conversation following the request to add the seminars; resume in the foot | night board |
+| `board-play` | | seminar moved, draft note for marta, two new replies | play board |
 | `notice-opens-newest` | `-followed`, `-shown` | four new replies (12:05, 12:47, 13:31, 14:12), short enough to share the screen | 4, what posts |
 | `notice-opens-tall-newest` | | `clear-and-undo`'s three new replies, each taller than the stream; the notice names the newest, 14:06 | 4, the scroll |
 | `sampling-waits-for-the-page` | `-shown` | one new reply with a bound citation, its source for the plate | 5 |
@@ -79,13 +58,13 @@ route across a test.
 | `send-crosses-at-receipt` | `-sent` | a send whose PUT is held 2 s; then the owner's row and `received` | 7 |
 | `held-send-and-discard` | | a PUT held past the client's timeout, a failed then a 404 receipt check, discard | 8 |
 | `about-binds-a-todo` | | `board-main`'s rows with nothing new, three todos with details and results | 9 |
-| `docket-cycles-owed` | | the owed 14:11 reply on screen; two owed blocks above it (saturday's gmail label, friday's google question); the plumber's reply asks and is not owed; the 13:07 reply, a result of `summary of the three papers` | 10 |
-| `google-asks-on-every-leaf` | `-shown`, `-answered` | `board-night`'s content; after `Allow once`, the round gone and its block `checking` | 11 |
-| `presence-rereads-older-page` | `-superseded` | 71 rows over thursday to saturday in two pages; friday's google block on page two, and by id while it is owed, since its title can be read before page two loads; then closed when the grant is replaced on the laptop, which also makes the head page's three sources unavailable; presence answers a new 200 with the chat token unchanged | 12, presence half |
+| `docket-cycles-owed` | | the referee question is on screen; the plumber and supervision questions are earlier | 10 |
+| `presence-rereads-older-page` | `-superseded` | two retained pages; a new worker changes presence while the latest id and row count stay fixed. the older block now carries resolved history. | 12, presence half |
 | `tail-says-owner-work` | | the owner's request pending; presence moves received, reading mail, updating the calendar | 14, tail half |
 | `clear-and-undo` | `-cleared` | three new replies, each taller than the screen, so none is shown before the press | 15 |
-| `full-foot` | `-shown` | `board-main`'s rows (the docket), then mail work's round and its block, the newest row, new and the third owed (the consent line), todos for `§`, a six-line draft, two shared files | 17 |
+| `full-foot` | `-shown` | two unanswered replies, reference, six-line draft and two shared files | 17 |
 | `placement-arrival-send` | `-shown`, `-arrived`, `-sent`, `-settled` | a boundary before a reply far taller than the screen; another as tall lands below it; then a send | 19 |
+| `antiphon` | | one message of each class on saturday morning, each its own minute: the owner's 09:10 question, the 09:11 trace, the 09:12 failure notice, his 09:14 retry, the 09:15 reply; his 09:20 turn with two files, the 09:21 reply ending in a code block | 24 |
 
 a turn is named `<scenario>-<state>`; the rig loads it as
 `conversation/<scenario>-<state>`.
@@ -147,29 +126,9 @@ batching.
   timeout the draft is held: the first receipt check answers 503 after 1.5 s
   (`send` stays disabled), the next 404 (`send` enables). then `remove`, keep,
   `remove`, discard. the test takes about a minute.
-- 11 `google-asks-on-every-leaf`: before launch, `after("POST /api/shown",
-  "conversation/google-asks-on-every-leaf-shown")`. launch on the
-  conversation and wait until the journal shows that report carrying the
-  block `3da08999-…`; only then `after("POST
-  /api/workspace/approvals/badcddd1-5f99-5df9-b9ad-e94c12adbcbe",
-  "conversation/google-asks-on-every-leaf-answered")`, so the turns land in
-  that order. walk the leaves; back collapses the panel with no post; choose
-  `Allow once`, which posts `ALLOW_ONCE`. the turn removes the round and both
-  presence entries and leaves the block `checking` at revision 2. the turn is
-  `Allow once`'s: `Don’t allow` would leave the block `denied`.
-- 12 `presence-rereads-older-page`: wait until both pages are read and a
-  presence 304 has passed; `serve("conversation/presence-rereads-older-page-superseded")`.
-  the next presence read is a 200 with the same `chat`: the owed list lost the
-  block, the newest row and the count did not move (home_reads.py:248-259, the
-  defect of `chat-token-row-changes.md`). assert a GET of the older page after
-  that 200, and the block's words move from `google’s question expired before
-  you answered` to `the workspace connection changed. start a fresh request`.
-  the server closes a replaced grant's blocks in its block runner
-  (workspace_blocks.py:581-603, 936-944): no attempt arms, no row is added.
-  the same replacement fences the head page's three sources (5698d8cf,
-  1ccea449, c16d4021), which then read `{label} (source unavailable)`
-  (citation_sources.py:602-609). the head page is re-read on every poll
-  anyway, so the test's discriminating assertion is the older page's block.
+- 11 uses the rig's control scenarios to hold a control receipt and replay its id.
+- 12 changes the presence worker count and an older block's recorded history
+  while leaving the chat token constant. both retained pages must re-read.
 - 14 `tail-says-owner-work`: presence `received, mail, mail, calendar`, by
   count; no turn, since nothing the client does moves it. read 1 is
   `received`; the attempt arms after it (14:30:01.9), so read 2 is `reading
@@ -182,11 +141,8 @@ batching.
   and the next read is cleared.
 - 17 `full-foot`: each configuration is its own launch, each with
   `after("POST /api/shown", "conversation/full-foot-shown")` before `start`:
-  the round's block is the newest row and is reported once the conversation
-  shows it. bind `§ renew passport` on hours, share both files, type
-  `typed.txt`. the docket shows only with the keyboard down, so measure the
-  foot both ways: keyboard up (field, slips, `§`, the consent line) and down
-  (with the index and the docket).
+  bind renew passport on hours, share both files, and type `typed.txt`.
+  measure the foot with the keyboard up, then down with the docket and index.
 - 19 `placement-arrival-send`: before launch, `after("POST /api/shown",
   "conversation/placement-arrival-send-shown")`. the tall reply opens at the
   boundary's inset with its end off screen (clause 1). wait a second, drag to
@@ -213,13 +169,7 @@ only grow.
 
 ## the clock
 
-the rig sets the device clock to `now` at every launch (Rig.kt `start`, `cmd
-alarm set-time`). a google round expires at most 120 s after it opens
-(workspace_mcp.py:51), and the content never stretches that. so a test must
-reach its round within: 118 s of launch for `board-night` and test 11
-(expires 14:31:58.4), 116 s for `board-play` (14:31:56.9), 107 s for
-`full-foot` (14:31:47.6). each of test 17's configurations needs its own
-launch.
+the rig sets the device clock to each scenario's `now` before launch.
 
 ## what tests type and share
 
@@ -242,15 +192,13 @@ launch.
 | 11:20 reply with source 1 | `5698d8cf-f850-509b-b0e3-48303cfa7d74` |
 | 14:05 reply: the seminar, a draft row, source 1 | `c16d4021-5fb6-5536-ad05-784c6c442e46` |
 | 14:11 reply, the owed final | `da9b5286-06f1-5874-9d60-5c12cedeafa7` |
-| friday's google block, owed (closed in `-superseded`) | `e49a6460-3165-5f39-aa43-44356dcec979` |
-| a live round's block: night and test 11 / play / full foot | `3da08999-169a-5be9-ace6-79479806d52d` / `7054ebd9-a573-5a1a-98cf-dc9465cf9866` / `d9c04b0f-5d57-5055-b08d-8edc0c1d74b7` |
+| friday's dated block, with revised history in `-superseded` | `e49a6460-3165-5f39-aa43-44356dcec979` |
 | the head page's sourced replies, fenced in `-superseded` | `5698d8cf-f850-509b-b0e3-48303cfa7d74`, `1ccea449-95d7-5bc6-b459-c9d45e87a968`, `c16d4021-5fb6-5536-ad05-784c6c442e46` |
-| saturday's gmail label block, owed (`docket-cycles-owed`) | `06399933-67bc-53d0-9b7e-2ff259936226` |
+| saturday's plumber question, owed (`docket-cycles-owed`) | `73cbbaf5-f2dc-5aa4-85ae-f0335f296bbd` |
 | the plumber's reply, which asks and is not owed | `73cbbaf5-f2dc-5aa4-85ae-f0335f296bbd` |
 | `through` for `clear-and-undo` (newest tracked, 14:06) | `77e8817c-de2c-5414-b870-da5d6da45b29` |
 | tall reply / arrival in `placement-arrival-send` | `b7774950-0a5d-59b0-8ec0-3ed35ec6946b` / `0696ad4d-1f16-5ce8-ab45-6d3cd68a8fda` |
 | the owner's sent row: test 7 / test 19 (the submission id is the client's) | `5b4cee78-0c54-5124-9cde-c0b902fd1ace` / `1b286b6d-e84c-5043-90b8-5fa2f740eac2` |
-| google rounds: night and test 11 / play / full foot | `badcddd1-5f99-5df9-b9ad-e94c12adbcbe` / `1b51b2a9-2114-5bbf-a05d-f37dee305666` / `428241f3-c36f-5594-a390-d55d437a12be` |
 | todos: renew passport, reply to the referee, summary of the three papers | `ecb53fad-4170-5164-bdac-b2cf8d3cf5fe`, `4ac8c5ca-46ee-52e2-b2d9-dd79f00269b6`, `8d3be741-3e25-5be4-80a0-46f31a35f770` |
 
 ## reaching the board states
@@ -268,19 +216,13 @@ is read and learned but nothing is sampled.
   they dry over 700 ms).
 - `board-writing`: `start(link = "/t/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe")`
   (hours, renew passport unfolded and in view, its one result labelled with
-  the 11:20 reply's first line, cut at 120); `about`; share the photo (it
-  lands on the conversation with the keyboard up); type `typed.txt`. by then
-  the reply's mark was drawn and has dried: hollow, as the board draws it.
-- `board-night`: dark; `after("POST /api/shown",
-  "conversation/board-night-shown")`; `start(link = "/todos")`; wait until
-  the journal shows `GET /api/messages` answered, then 1.5 s; leaf to the
-  conversation. the block's mark draws filled, its report turns the server,
-  and it dries over 700 ms to the hollow mark the board draws beside
-  jarvis's line. then open `¶ google is waiting` and capture, within 118 s
-  of launch.
-- `board-play`: `start(link = "/todos")`; wait until the journal shows `GET
-  /api/messages` answered, then 1.5 s; leaf to the conversation; capture
-  within a second of settling, consent line closed, within 116 s of launch.
+  the 11:20 reply's first line, cut at 120). learn the head page there for
+  1.5 s. press `about`, share the photo and type `typed.txt` on the
+  conversation. bring the passport reply into view by its list key with the
+  keyboard up, then wait for its shown receipt and the 700 ms drying animation.
+- `board-night`: start on hours, wait for the passport title, then leaf to the paused conversation and wait for resume.
+- `board-play`: read the head page on hours, then leaf to conversation and
+  capture within a second of settling.
 
 ## where the text overrules a board
 
@@ -288,9 +230,7 @@ is read and learned but nothing is sampled.
   - the board's docket owes `which flight, 07:10 or 09:40?` (09:12) under two
     later replies. the server could, had both later attempts left that wait
     alone, but its title would be the reply's first line (R1), not its
-    question; this content owes no flight. the docket shows friday's open
-    block: `¶ calendar · update event: google’s question expired before you
-    answered`
+    question. here the docket names the supervision reply.
   - the board's `¶ send the note to marta?` card is an approval card,
     historical since 0132. the 14:05 reply ends with the room and keeps its
     draft row; the owed question is the 14:11 reply's, in the server's form
@@ -312,21 +252,8 @@ is read and learned but nothing is sampled.
   the 11:19 question and the 11:20 reply each carry an `about · renew
   passport` row: the question's typed ref, and the reply's as a result of
   that todo (home_reads.py:91-93).
-- night: times are 14:29, not 21:14; jarvis's line is a progress note with no
-  lozenge, since a final cannot land while google's question is open; below
-  it sits the round's own block, `calendar · create event` and `google needs
-  a choice before this can continue`, with `¶` in its gutter and the hollow
-  mark the board gives jarvis's line; the tail says `updating the calendar`
-  (owed is not a tail state); google's choices include `Don’t allow`; no
-  `cancel request`, no ticks. google's prompt asks for one weekly event, not
-  four: one call, one round.
-- play: the second jarvis line is a progress note for the same reason, and
-  the round's block follows it with the second lozenge, so the sort shows
-  `2`, as the board does; times are 14:28 to 14:29.
-- every consent board: the board's jarvis line comes after google asks and
-  says google wants leave. on the server the commentary is recorded before
-  the call that opens the round, so it says only what jarvis is doing:
-  `adding them as one weekly event.`, `now moving the event itself.`
+- night shows resume on the paused conversation. play shows the confirmed
+  move after the draft note for marta.
 
 ## what this content relies on in the rig
 
@@ -350,9 +277,7 @@ change, these files follow.
    number; a held answer is the server taking its time, and a turn on it
    lands as it is sent.
 5. POST bodies reach the journal: `{"ids": [...]}` to `/api/shown`,
-   `{"through": "<id>"}` to `/api/shown/clear`, `{"choice": "ALLOW_ONCE"}` to
-   a round.
-6. the base answers presence, the head page, both shown routes, approvals
-   (`[]`), the phone slot, todos (none), home, artifacts and drive. a
+   `{"through": "<id>"}` to `/api/shown/clear`.
+6. the base answers presence, the head page, both shown routes (204), the phone slot, todos (none), home, artifacts and drive. a
    scenario lists a base route only where a test asserts it or its answer
    differs; the todos always differ.

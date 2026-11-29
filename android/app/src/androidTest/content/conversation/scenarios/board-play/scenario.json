@@ -15,34 +15,8 @@
       "then": [
         {
           "status": 200,
-          "etag": "6b91e56e11cb53e932d5ae1bad0dd391518b0a9bcde7884647c1f4e5c1b33525",
+          "etag": "bf738024c17e4efb06b4db18c15cf0f3a0da8c9ea18dd680f01ddac5530989f0",
           "body": "presence.json"
-        }
-      ]
-    },
-    {
-      "on": "GET /api/workspace/approvals",
-      "then": [
-        {
-          "status": 200,
-          "body": "approvals.json"
-        }
-      ]
-    },
-    {
-      "on": "POST /api/workspace/approvals/1b51b2a9-2114-5bbf-a05d-f37dee305666",
-      "then": [
-        {
-          "status": 204
-        }
-      ]
-    },
-    {
-      "on": "GET /api/messages/7054ebd9-a573-5a1a-98cf-dc9465cf9866",
-      "then": [
-        {
-          "status": 200,
-          "body": "message-play-block.json"
         }
       ]
     },

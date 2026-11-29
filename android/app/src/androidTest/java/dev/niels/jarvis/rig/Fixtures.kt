@@ -90,6 +90,15 @@ internal class Fixtures(private val bearer: String) : Closeable {
                 val body = request.body.readByteString()
                 val arrived = SystemClock.elapsedRealtime()
                 val refusal = refusal(origin, method, path, request.headers)
+                if (refusal == null && needsViewer(method, path.substringBefore('?')) &&
+                    request.headers.values("X-Jarvis-Viewer-Contract") != listOf("one-main-v2")
+                ) {
+                    synchronized(lock) {
+                        requests += Request(method, path, request.headers, body, arrived, Served("rig/edge", "$method $path", 0, 426, "update.json"))
+                    }
+                    return MockResponse().setResponseCode(426).setHeader("Content-Type", "application/json")
+                        .setBody(Buffer().write(asset("shell/scenarios/update-required/update.json")))
+                }
                 val pick = synchronized(lock) {
                     val found = if (refusal != null) null else listOfNotNull(own, base).firstNotNullOfOrNull { scenario ->
                         scenario.route(method, path)?.let { scenario to it }
@@ -139,17 +148,18 @@ internal class Fixtures(private val bearer: String) : Closeable {
     private fun refusal(origin: String, method: String, target: String, headers: Headers): String? {
         val path = target.substringBefore('?')
         val write = method != "GET" && method != "HEAD"
-        val contract = (write && path.startsWith("/api/")) ||
-            path in setOf("/api/messages", "/api/home", "/api/artifacts", "/api/shown", "/api/shown/clear") ||
-            listOf("/api/messages/", "/api/submissions/", "/api/artifacts/").any(path::startsWith)
         return when {
             headers.values("Authorization") != listOf("Bearer $bearer") -> "the edge refuses it without the session's bearer"
             path.startsWith("/api/mail/") -> "the server keeps /api/mail/ for the browser"
             write && headers["Origin"] != origin -> "the server refuses a write from another origin"
-            contract && headers.values("X-Jarvis-Viewer-Contract") != listOf("one-main-v1") -> "the server answers 426 without the viewer contract"
             else -> null
         }
     }
+
+    private fun needsViewer(method: String, path: String) =
+        (method != "GET" && method != "HEAD" && path.startsWith("/api/")) ||
+            path in setOf("/api/messages", "/api/home", "/api/artifacts", "/api/shown", "/api/shown/clear") ||
+            listOf("/api/messages/", "/api/submissions/", "/api/artifacts/").any(path::startsWith)
 
     // [name] is `unit/scenario`, read from the test apk's assets at `unit/scenarios/scenario/`.
     private fun load(name: String): Scenario {

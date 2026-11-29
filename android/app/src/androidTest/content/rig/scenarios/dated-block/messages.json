@@ -1,0 +1,39 @@
+{
+  "items": [
+    {
+      "id": "c379ce58-a397-4c09-9ad4-067dca178d63",
+      "role": "assistant",
+      "source": "workspace_block",
+      "at": "2026-11-28T14:21:07.318204+00:00",
+      "text": "calendar operation blocked.",
+      "workspace_block": {
+        "id": "c379ce58-a397-4c09-9ad4-067dca178d63",
+        "revision": 3,
+        "product": "calendar",
+        "operation": "update_event",
+        "reason": "target_observed",
+        "recorded_state": "superseded",
+        "state": "superseded",
+        "remedy": "none",
+        "retry_at": null,
+        "history": "the intended state was visible. the original change was unconfirmed"
+      },
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    }
+  ],
+  "next_before": null,
+  "new": [],
+  "new_total": 0,
+  "owed": [],
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
+}

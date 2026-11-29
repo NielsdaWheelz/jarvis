@@ -10,7 +10,7 @@
     "you": 0,
     "other": 0
   },
-  "workers": 0,
+  "workers": 1,
   "owed": [
     {
       "kind": "owner_input",

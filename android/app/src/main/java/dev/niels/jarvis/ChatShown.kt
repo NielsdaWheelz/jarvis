@@ -18,7 +18,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.platform.LocalView
 import java.io.IOException
 import java.time.Instant
@@ -39,7 +39,12 @@ internal data class ChatStamp(val id: String, val at: Instant) : Comparable<Chat
     override fun compareTo(other: ChatStamp) = compareValuesBy(this, other, ChatStamp::at, ChatStamp::id)
 }
 
+internal data class DatedBlock(val heading: String, val history: String)
+
 internal class ChatMessage(val json: JSONObject) {
+    val block = json.optJSONObject("workspace_block")?.let {
+        DatedBlock("${it.getString("product")} · ${it.getString("operation").replace('_', ' ')}", it.getString("history"))
+    }
     val stamp = ChatStamp(json.getString("id"), Instant.parse(json.getString("at")))
     val id get() = stamp.id
     private val source = json.getString("source")
@@ -65,14 +70,14 @@ internal class ShownReports private constructor(context: Context) {
         (reports[id] == State.PENDING && problem == null)
     fun contains(id: String) = id in reports
 
-    fun record(id: String) {
+    fun record(id: String, flushPending: suspend () -> Boolean) {
         if (id in reports) return
         reports[id] = State.PENDING
         if (retry?.isActive == true) return
         retry = scope.launch {
             do {
                 delay(1_000)
-                flush()
+                if (!flushPending()) break
             } while (State.PENDING in reports.values)
         }
     }
@@ -105,8 +110,9 @@ internal class ShownReports private constructor(context: Context) {
                 } catch (_: SignInRequired) {
                     // The API already refreshed once. Reports must not prompt sign-in.
                     false
-                } catch (_: ViewerUpdateRequired) {
-                    false
+                } catch (update: ViewerUpdateRequired) {
+                    if (writingUnder != authority) return@withLock
+                    throw update
                 } catch (_: IOException) {
                     if (writingUnder == authority) problem = "could not save shown messages"
                     return@withLock
@@ -130,7 +136,18 @@ internal class ShownReports private constructor(context: Context) {
     }
 }
 
+internal data class NativePermission(
+    val submission: String, val id: String, val action: String, val target: String?, val options: List<Pair<String, String>>,
+) {
+    constructor(value: JSONObject) : this(
+        value.getString("submission_id"), value.getString("id"), value.getString("action"), value.string("target"),
+        value.getJSONArray("options").objects().map { it.getString("id") to it.getString("label") },
+    )
+}
+
 internal class ChatPage(page: JSONObject) {
+    val permission = page.optJSONObject("permission")?.let(::NativePermission)
+    val agyQueued = page.optBoolean("agy_queued")
     val messages = page.objects("items").map(::ChatMessage)
     val before = page.string("next_before")
     val new = page.ids("new").toSet()
@@ -140,17 +157,17 @@ internal class ChatPage(page: JSONObject) {
     init {
         if (new.size > newTotal || !messages.filter { it.tracked }.map { it.id }.containsAll(new) ||
             owed.size != page.count("owed_total")
-        ) throw IOException("invalid shown state")
+        ) throw JSONException("invalid shown state")
     }
 
     private fun JSONObject.ids(key: String): List<String> = getJSONArray(key).let { array ->
         List(array.length(), array::getString).also { ids ->
-            if (!ids.all(::canonicalUuid) || ids.toSet().size != ids.size) throw IOException("invalid message ids")
+            if (!ids.all(::canonicalUuid) || ids.toSet().size != ids.size) throw JSONException("invalid message ids")
         }
     }
 
     private fun JSONObject.count(key: String): Int =
-        (get(key) as? Int)?.takeIf { it >= 0 } ?: throw IOException("invalid message count")
+        (get(key) as? Int)?.takeIf { it >= 0 } ?: throw JSONException("invalid message count")
 }
 
 internal suspend fun readChatPage(
@@ -159,7 +176,7 @@ internal suspend fun readChatPage(
 ): ChatPage {
     val active = notices.snapshot()
     val path = "/api/messages" + (before?.let { "?before=${Uri.encode(it)}" } ?: "")
-    return ChatPage(api.read(path, timeoutMillis) ?: throw IOException("conversation unavailable")).also {
+    return ChatPage(api.read(path, timeoutMillis) ?: throw HttpFailure(404)).also {
         if (!confirm()) throw ChatPageDeferred()
         notices.sweep(active, it)
     }
@@ -183,6 +200,14 @@ internal class ChatHistory(
     private val learned = mutableMapOf<String, Long>()
     private val timings = mutableMapOf<String, Dwell>()
     val latest = ReadState<ChatRead>()
+    var permission by mutableStateOf<NativePermission?>(null)
+        private set
+    var answering by mutableStateOf<NativePermission?>(null)
+        private set
+    var agyQueued by mutableStateOf(false)
+        private set
+    var earlierRead by mutableStateOf(ReadState<ChatRead>())
+        private set
     var authorizationEpoch by mutableIntStateOf(0)
         private set
     private var clearProblem by mutableStateOf<String?>(null)
@@ -194,6 +219,8 @@ internal class ChatHistory(
     private var awayThrough: Instant? = null
 
     var rows by mutableStateOf(emptyList<ChatMessage>())
+        private set
+    var crossingId by mutableStateOf<String?>(null)
         private set
     var crossing by mutableIntStateOf(0)
         private set
@@ -235,6 +262,7 @@ internal class ChatHistory(
 
     fun accept(row: ChatMessage) {
         rows = mergeRows(rows, listOf(row))
+        crossingId = row.id
         crossing++
     }
 
@@ -281,7 +309,7 @@ internal class ChatHistory(
         !attending || (awayFrom?.let { message.stamp.at >= it } == true &&
             awayThrough?.let { message.stamp.at <= it } == true)
 
-    suspend fun refresh(revisit: Boolean, recheckRetained: Boolean, page: suspend (String?) -> ChatPage) = reads.withLock {
+    suspend fun refresh(revisit: Boolean, page: suspend (String?) -> ChatPage) = reads.withLock {
         applyRead {
             val knownProjection = received
             val initial = !knownProjection || rows.isEmpty()
@@ -289,7 +317,7 @@ internal class ChatHistory(
             val retainedEdge = previous.firstOrNull()?.stamp
             val head = page(null)
             val headIds = head.messages.map { it.id }
-            val reloadRetained = revisit || recheckRetained ||
+            val reloadRetained = revisit ||
                 head.newTotal < (newIds - headIds.toSet() + head.new).size
             val scanEdge = if (reloadRetained) retainedEdge else previous.lastOrNull()?.stamp
             val retained = mutableListOf(head)
@@ -297,7 +325,7 @@ internal class ChatHistory(
             var loadedNew = head.new.size
             while (true) {
                 val cursor = current.before ?: break
-                val first = current.messages.firstOrNull() ?: throw IOException("invalid message page")
+                val first = current.messages.firstOrNull() ?: throw JSONException("invalid message page")
                 val keep = if (initial) {
                     retained.size < 3 &&
                         (current.newTotal > loadedNew || first.id in current.new)
@@ -319,6 +347,8 @@ internal class ChatHistory(
             val accepted = rows.mapTo(mutableSetOf()) { it.id }
             newIds = ((newIds - updated.map { it.id }.toSet()) + retained.flatMap { it.new }).intersect(accepted)
             rows.forEach { learnedAt(it.id) }
+            permission = head.permission
+            agyQueued = head.agyQueued
             acceptPage(current, retained)
             if (placedVisit != visit) {
                 boundary = rows.firstOrNull(::isNew)?.id
@@ -334,6 +364,22 @@ internal class ChatHistory(
         }
     }
 
+    suspend fun choosePermission(request: NativePermission, option: String) {
+        if (permission != request || answering == request) return
+        val epoch = authorizationEpoch
+        answering = request
+        try {
+            api.choosePermission(request, option)
+            // A head read already in progress can still contain the just-answered question.
+            reads.withLock { if (permission == request && authorizationEpoch == epoch) permission = null }
+        } catch (error: IOException) {
+            if (error !is SignInRequired && error !is ViewerUpdateRequired) throw error
+            reads.withLock { if (authorizationEpoch == epoch) loseAuthority(error) }
+        } finally {
+            if (answering == request) answering = null
+        }
+    }
+
     suspend fun rejectAccess(error: IOException) = reads.withLock {
         loseAuthority(error)
     }
@@ -341,7 +387,7 @@ internal class ChatHistory(
     suspend fun earlier(page: suspend (String?) -> ChatPage): String? = reads.withLock {
         val cursor = before ?: return@withLock null
         var nearest: String? = null
-        applyRead {
+        applyRead(earlierRead) {
             val older = page(cursor)
             rows = mergeRows(older.messages, rows)
             newIds = newIds + older.new
@@ -363,26 +409,20 @@ internal class ChatHistory(
         })
     }
 
-    private suspend fun applyRead(read: suspend () -> ChatRead?): Boolean = try {
-        val result = read()
-        latest.refresh { result }
-    } catch (error: SignInRequired) {
-        loseAuthority(error)
-    } catch (error: ViewerUpdateRequired) {
-        loseAuthority(error)
-    } catch (error: IOException) {
-        latest.refresh { throw error }
-    } catch (error: JSONException) {
-        latest.refresh { throw error }
-    }
+    private suspend fun applyRead(state: ReadState<ChatRead> = latest, read: suspend () -> ChatRead?): Boolean =
+        state.refresh(read) { loseAuthority(it) }
 
     private suspend fun loseAuthority(error: IOException): Boolean = receiptAuthority.withLock {
         val newLoss = !latest.authorityLost || received || rows.isNotEmpty()
-        latest.refresh { throw error }
+        latest.reject(error)
+        permission = null
+        agyQueued = false
         authorizationEpoch++
         reports.reset()
         if (newLoss) {
             rows = emptyList()
+            crossingId = null
+            earlierRead = ReadState()
             owed = emptyList()
             newIds = emptySet()
             serverTotal = 0
@@ -433,6 +473,8 @@ internal class ChatHistory(
                     clearProblem = null
                 }
             }
+        } catch (update: ViewerUpdateRequired) {
+            rejectAccess(update)
         } catch (_: IOException) {
             clearProblem = "could not save shown messages"
         } finally {
@@ -445,15 +487,25 @@ internal class ChatHistory(
         reports.launch {
             try {
                 if (pausing) finishClear()
-                reports.flush()
+                flushShown()
             } finally {
                 clearing.withLock { notices.releaseHeld(departure) }
             }
         }
     }
 
+    suspend fun flushShown(): Boolean {
+        try {
+            reports.flush()
+        } catch (update: ViewerUpdateRequired) {
+            rejectAccess(update)
+            return false
+        }
+        return !latest.authorityLost
+    }
+
     fun record(messages: List<ChatMessage>, detached: Boolean = false) {
-        if (attending) messages.filter { canObserve(it, detached) }.forEach { reports.record(it.id) }
+        if (attending) messages.filter { canObserve(it, detached) }.forEach { reports.record(it.id, ::flushShown) }
     }
 
     private data class Dwell(var head: Long = 0, var tail: Long = 0, var accessible: Long = 0, var last: Int = 0)
@@ -494,18 +546,32 @@ internal class ChatViewport {
     var viewport: LayoutCoordinates? = null
     val cards = mutableMapOf<String, Pair<ChatMessage, LayoutCoordinates>>()
 
+    private fun candidates(history: ChatHistory, excludedId: String?, onlyId: String?, detached: Boolean) =
+        cards.values.filter { (row, _) ->
+            row.id != excludedId && (onlyId == null || row.id == onlyId) && history.canObserve(row, detached)
+        }
+
+    fun recordWhole(history: ChatHistory, excludedId: String?, onlyId: String?) {
+        val inner = viewport?.screenRect() ?: return
+        history.record(candidates(history, excludedId, onlyId, detached = false).mapNotNull { (row, coordinates) ->
+            val box = coordinates.screenRect() ?: return@mapNotNull null
+            row.takeIf { !box.isEmpty && box.intersect(inner) == box }
+        })
+    }
+
     @Composable
-    fun Observe(history: ChatHistory, line: Float, hasNew: Boolean, excludedId: String? = null, detached: Boolean = false) {
+    fun Observe(
+        history: ChatHistory, line: Float, hasNew: Boolean, sampling: Boolean,
+        excludedId: String? = null, onlyId: String? = null, detached: Boolean = false,
+    ) {
         val view = LocalView.current
         val accessibility = view.context.getSystemService(AccessibilityManager::class.java)
-        LaunchedEffect(this, history.attending, hasNew, line, excludedId, detached) {
-            if (!history.attending || !hasNew) return@LaunchedEffect
+        LaunchedEffect(this, history.attending, hasNew, sampling, line, excludedId, onlyId, detached) {
+            if (!sampling || !history.attending || !hasNew) return@LaunchedEffect
             try {
                 while (true) withFrameMillis { now ->
                     val inner = viewport?.screenRect()
-                    val candidates = if (inner == null) emptyList() else cards.values.filter {
-                        it.first.id != excludedId && history.canObserve(it.first, detached)
-                    }
+                    val candidates = if (inner == null) emptyList() else candidates(history, excludedId, onlyId, detached)
                     val focus = if (candidates.isEmpty() || !accessibility.isEnabled) null else {
                         view.accessibilityNodeProvider?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)?.let { node ->
                             Rect().also(node::getBoundsInScreen)
@@ -533,8 +599,9 @@ internal class ChatViewport {
 
     private fun LayoutCoordinates.screenRect(): ComposeRect? {
         if (!isAttached) return null
-        val start = positionOnScreen()
-        if (!start.isSpecified) return null
-        return ComposeRect(start.x, start.y, start.x + size.width, start.y + size.height)
+        val root = findRootCoordinates()
+        val origin = root.localToScreen(Offset.Zero)
+        if (!origin.isSpecified) return null
+        return root.localBoundingBoxOf(this, clipBounds = false).translate(origin)
     }
 }

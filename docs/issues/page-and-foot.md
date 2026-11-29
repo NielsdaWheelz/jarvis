@@ -1,19 +1,18 @@
 # the page and the foot: android redesign
 
-spec and plan. no code until the owner starts the build. boards:
-https://claude.ai/artifact/U9jKtvSDZKuRWgRCUjFEi9 (private). where a board and
-this text differ, this text wins; known differences: the boards still draw
-"cancel request", a tick beside each consent choice, and no `again` sort.
+spec and plan. the owner started the build. boards:
+https://claude.ai/artifact/U9jKtvSDZKuRWgRCUjFEi9 (private). this text governs
+where the boards differ. the boards predate antiphon and still draw google
+choices, the retired "cancel request", and the old sort inventory.
 
 close this file when the cut is installed on the handset and §10 has passed.
 
-## 1. rulings (owner, 2026-11-28)
+## 1. owner rulings (2026-11-28, amended 2026-11-29)
 
 1. conversation is the default leaf.
 2. literata in every pane. cormorant and the sage green are deleted.
-3. controls are icons ("sorts"). words remain only as content: the server's
-   consent choices, and the two answers to a costly confirmation (keep /
-   discard; move / keep for alerts).
+3. controls are icons ("sorts"). the two answers to a costly confirmation
+   still use words (keep / discard; move / keep for alerts).
 4. haptics: 0127's list, plus one tick when a leaf settles.
 5. the crossing: at a receipt the owner's row moves from foot to page.
 6. a published home is a line on hours. it never opens a browser by itself.
@@ -27,6 +26,15 @@ close this file when the cut is installed on the handset and §10 has passed.
 12. no word-controls for rare acts. sign-in starts by itself. alert setup
     starts by itself. "cancel request" is deleted. "stop waiting" becomes the
     `remove` sort.
+13. (owner, 2026-11-29) antiphon (`docs/issues/antiphon.md` §2, §7): the
+    owner's hand gains an ink, `hand`, and an axis; everything that is not
+    said sits on `stock`. the stroke goes, from the page and the foot.
+14. (owner, 2026-11-29, main `42c1956`) keep explicit pause and resume.
+    retire google consent and block remedies, including their tests. old
+    blocks stay in their dated place as history. [adr 0134][0134] owns the
+    wire and the retained owner actions for mail and shared calendar.
+
+[0134]: ../decisions/0134-google-workspace-catchup.md
 
 ### 1b. what these amend in the record
 
@@ -36,22 +44,33 @@ close this file when the cut is installed on the handset and §10 has passed.
   row; cormorant as the interface's hand (now literata italic, faded).
 - 0126: the mark as a button and the legend reveal (76, 99, 152, 443): the
   head is read-only, owner-work words live only in the tail, owed is reached
-  by the docket, hours and the consent line. green as "for you" (85):
+  by the docket and hours. green as "for you" (85):
   owner work is full ink, quiet work faded and smaller.
 - 0125:55-63: the ledge's "N new above / below" words: the counts move to the
   conversation sort and its spoken label; the walk to older new replies stays.
 - 0122:45, 59-64 and 0105:52: the alert offer on home only; a tap before the
   permission prompt and before claiming an empty slot; chat kept free of
   setup prompts. replacing another phone still needs the owner's word.
-- 0118: dismissing the question no longer cancels; "cancel request" goes
-  (it posts the same denial as the server's own "deny" choice,
-  `workspace_mcp.py:1983`).
+- 0118: ruling 12 first retired "cancel request" (the predecessor posted
+  the server's denial choice). ruling 14 and adr 0134 supersede that
+  question, its answers, its polling and the block remedy. the separate
+  owner mail viewer still owns sending under 0133.
 - Artifacts.kt:149: an opened artifact no longer launches a browser.
+- ruling 13 amends this spec's own ruling 2 (one hue joins, with one
+  meaning), §3 "conversation" and foot item 2, §4 "one red", and 0127's
+  marginal stroke, "a kind is printed once", the ruled code block and table
+  (antiphon §2b).
+- ruling 14 keeps adr 0134's typed ingress from main. it supersedes the
+  consent portions of the 2026-11-28 lead rulings and the 2026-11-29
+  test-writing rulings recorded in §11. the foot placement was chosen
+  during integration.
 
 ## 2. goal and non-goals
 
-goal: one hard cut of the android view layer. no api change, no
-viewer-contract bump, no server release.
+goal: one hard cut of the android view layer. main `42c1956` establishes
+the adr 0134 baseline. the viewer consumes main `67d56a3`'s
+`X-Jarvis-Viewer-Contract: one-main-v2` wire. provider activation is a
+separate operation.
 
 non-goals: web; the mail viewer and artifact pages (browser tabs still);
 todo editing; native artifact rendering; assist-role capture, notification
@@ -71,18 +90,51 @@ announcer are 0126's. nothing here is pressable.
 **leaves.** hours · conversation · shelf, by swipe or by the index sorts.
 leafing makes no history.
 
-- hours: owed rows (presence's `owed`; each follows to its message; its
+- hours: the date as a masthead, weekday above day and month. then owed
+  rows (presence's `owed`; each follows to its message; its
   title as for the docket, from `history.rows` when loaded, else one
   `GET /api/messages/{id}` cached by id, "a reply" until it answers); the
   published home as one line with `exit`; todos by the server's sections, a
   row unfolding in place (0117); colophon: "checked HH:mm" and the alert
   line, when there is one (below).
-- conversation: the stream as now. no stamp row: time ends the last line;
-  "new", speaker and time are the entry's spoken prefix; owed is the rubric
-  `¶` in the gutter. when the keyboard shrinks the page, a pinned stream
-  holds its bottom and a placed one does not move (0127:336, standing).
+- conversation: four classes, read from role and source (antiphon §7.2).
+  a turn's faded caps time sits at the left text edge on its first
+  baseline. its words start on the shared `ownerAxis()` in italic hand:
+  max(56dp, measured width of `00:00` in caps plus 12dp). a turn with no
+  text starts its things on the time's row. a reply's time ends its last
+  line; a trace (`native_progress`) uses the row role, faded, with time only
+  in speech. a notice (`native_failure`, `native_control`, `workspace_block`)
+  uses the row role in ink on stock drawn past the list's 24dp and 16dp
+  insets to the window edges. its time ends the last line. a dated workspace
+  block's heading is product · operation, with the server's history below
+  in faded row type. it has no action, leader to a remedy or owed mark.
+  things sit on stock. each handle has a name in the row role, a faded
+  baseline leader (1dp dots at 4dp pitch), kind in caps and its note; every
+  row states its kind, has a 48dp target and keeps its `exit` mark where
+  applicable. a historical proposal reads title · leader · status, with
+  detail below; only the decision row is in hand. code blocks and tables
+  sit on stock without outer rules. inside a turn, list or quote the band
+  starts at that text edge. quoted and pasted blocks inside a turn use
+  ordinary ink. the gap above an entry is 12dp after an owner turn and
+  42dp after a reply or notice. after a trace it is 0dp before another
+  trace, 12dp before a reply or notice, and 42dp before a turn. the same
+  rule applies across the new-reply boundary. the spoken
+  prefix keeps "new", speaker, time and "needs a reply" as applicable; owed
+  is rubric `¶` in the gutter. shown samples the card's box. when the
+  keyboard shrinks the page, a pinned stream holds its bottom and a placed
+  one does not move (0127:336).
 - shelf: works (catalog; editions unfold), then files: pending uploads and
   one listing (my drive, recent, or a find).
+
+**native agy status and permission.** the conversation's head-page read
+can carry `agy_queued` and a current `permission` with `id`,
+`submission_id`, `action`, optional `target`, and options with `id` and
+`label`. show the queue status as words and each pending option by its
+label while the conversation is uncovered. other leaves and plates hide
+both. only pressing an offered option sends
+`POST /api/submissions/{submission_id}/permissions/{id}` with
+`{"option_id":"…"}`. a 200 or 409 retires that displayed request. this
+permission belongs to the active native turn.
 
 **plates.** a sheet inside the app window over the current leaf: source,
 table, a drive item or upload (a folder's plate is its listing, ancestors as
@@ -93,9 +145,10 @@ the leaf it covers is not offered to a screen reader. whoever calls `Plate`
 names its kind; the shell's host does so from the route until a unit's own
 plate knows better (a drive item is a file until it reads as a folder).
 
-**back**, in order: a foot question answers "keep"; an open consent panel
-collapses; the trail pops (§5.2); a side leaf returns to conversation; the
-system leaves the app. predictive back scrubs only a plate.
+**back**, in order: a visible foot question answers "keep"; the trail pops
+(§5.2); a side leaf returns to conversation; the system leaves the app.
+predictive back scrubs only a plate. dismissing or going back never submits
+an owner control.
 
 **foot**, bottom up:
 
@@ -106,29 +159,45 @@ system leaves the app. predictive back scrubs only a plate.
    goes to the next new reply (paging older as today), else to the live edge,
    and the same act is a custom accessibility action (a selected tab has no
    click for a screen reader).
-2. composer: the dash, the field, `add`, `send`. sending: field read-only in
-   faded ink; after 10s `remove` appears, spoken "stop waiting". held: the
-   status words, `send` (enabled only when the receipt check says missing),
-   `remove`, then the question "discard these words?" with keep / discard.
-   protocol unchanged.
+2. composer: the field, `add`, `send`, and owner control in the field's
+   reserved leading gutter. the field starts on the shared axis, with typed
+   and held words in hand and a faded placeholder. the crossing is a
+   straight lift. sending makes the field read-only in faded ink. after
+   10s `remove` appears, spoken "stop waiting". a held send shows its status,
+   `send` (enabled only when the receipt check says missing) and `remove`
+   (asks "discard these words?" with keep / discard). the draft protocol
+   stays as in 0127.
 3. slips, and one "§ title" row with `remove`.
 4. docket, on the conversation leaf only, when an owed row is wholly off
-   screen and the keyboard is down: "¶ title". tap goes to it; taps cycle. title: a
-   reply's first line; a workspace block's "product · operation: words";
+   screen and the keyboard is down: "¶ title". taps go to replies and cycle
+   through them. the title is the reply's first line as plain text, or
    "a reply" until it is read. spoken "needs a reply, {stamp}: {title}".
-   while the consent line shows, the round's own block is not an owed row,
-   here or on hours: the line is the round.
-5. consent, on every leaf: "¶ google is waiting". open shows product ·
-   operation, "expires HH:mm", the prompt and the server's choices as rows.
-   keyboard-up or back collapses it. nothing but a choice posts.
-6. status words: "could not save shown messages", a failed hand-off outside.
+5. status words: "could not save shown messages", a failed hand-off outside,
+   or an owner control's outcome. status words are read-only.
+
+**owner control.** integration puts the 24dp icon in the field's reserved
+leading gutter, in a 48dp hit box centred 24dp from the leading edge in
+the common layout. it is reachable on each leaf, including with the
+keyboard up. a plate covers the entire foot, including its semantics.
+fresh presence offers `pause` when unpaused or `resume` when paused. an
+unresolved control offers `retry pause` or `retry resume` by its saved intent,
+including without fresh presence. the head stays
+read-only. only an explicit press sends `PUT /api/messages/{submission_id}`
+with exactly `{"control":"pause"}` or `{"control":"resume"}`. while in
+flight the target cannot submit again. receipt 201 or same-intent replay
+200 settles the control. main's 409 and 422 settle it as refused. an
+original request rejected before ingress with 400 or 413 is likewise
+definite. those two statuses on a retry cannot settle an earlier ambiguous
+submission. keep the original id and body through activity recreation and
+offer the same explicit retry until it settles. a presence update can change the legend; it cannot
+settle or replay that intent. the control leaves the chat draft, files,
+reference, send receipt and field focus alone. no approval poll, answer or
+workspace block-resume endpoint belongs to this cut.
 
 the foot never exceeds 40% of the window above the keyboard. slips share one
 row and scroll sideways. the field takes what the rows leave, between one
 line and six, and then scrolls; only when the rows and one line of the field
-already pass 40% (large type) is the bound passed. an open consent panel is
-the owner's act and outside the bound: it shows whole, and scrolls within
-itself only if it would pass the window.
+already pass 40% (large type) is the bound passed.
 
 **reference.** set only by `about` (§) on an unfolded todo, a work plate, a
 file plate or a pdf page. never by leafing, unfolding, opening or the docket.
@@ -141,8 +210,16 @@ as now.
 login activity starts once for the current `Access.revision`, and never while
 it is already in front. finishing it without a new revision is "abandoned"
 (saveable): the page reads "signed out" with one `exit` sort, spoken "sign
-in". only a new revision resets this. a 426 shows "update jarvis to continue"
-and nothing pressable. the foot stays in both.
+in". only a new revision resets this. signed out still has the local draft
+and its sign-in path.
+
+any 426, including an ordinary draft put, enters the same "update jarvis
+to continue" state. nothing in the page or foot is pressable. the foot keeps
+the draft, slips, reference and receipt state visible under their existing
+identity. editing, attachment changes, submission, retry and owner control
+are inert, including via ctrl-enter. the state holds until a successful
+authorized reread. a subsequent 503 or other unsuccessful read leaves it
+in place.
 
 **alerts.** on a signed-in resume with this phone not enrolled and the slot
 empty or already this installation's, enrolment runs by itself: android's
@@ -155,15 +232,20 @@ move / keep.
 **freshness.** no refresh control. §5.4. stale is 0126's: wordmark at 65%,
 "last heard HH:mm"; the poll is the retry. a failed read that is not polled
 shows its words with the `again` sort; for a stale drive cursor `again`
-restarts the listing with no cursor. `again` is offered only where a retry
-can succeed (no answer, a 5xx, a stale cursor), never on a definitive answer.
+restarts the listing with no cursor. `again` is offered when retry can
+succeed after no answer, a 5xx, an expired cursor, a changed drive version
+or a temporary drive rate limit. a definitive answer has no retry.
 
 **links.** a long-press on a todo, edition, file or page title copies its
 link; the title carries the long-click label "copy link". `exit` opens
 gmail, calendar, drive or a browser tab.
 
-**receipts.** §5.3. a followed message is the only row sampled until the
-first drag (0125 acceptance 6).
+**receipts.** §5.3. until the first drag, a followed message is the only
+row eligible for sampling or direct evidence from a send (0125 acceptance
+6). an accepted ordinary send records wholly visible eligible rows before
+they finish dwelling (0125's direct evidence). the draft flushes those
+reports before its put. a refused flush or lost authority prevents the
+put. typed owner controls and native permission answers are separate.
 
 **clear.** the boundary row ends in `clear`; then "N cleared" and `undo` for
 the existing 5s. never "seen" (0125:41). no cascade.
@@ -192,13 +274,18 @@ dismissal is spoken "close {kind}". no toast.
   urls; bearer only to the jarvis origin; no webview.
 - "no client composes a row" (0127): in-flight words stay in the foot until
   the receipt; never in both places or neither.
-- one red: rubric means owed. state is shape and words, never colour alone.
+- one red: rubric means owed. one blue: hand means the owner. state is shape
+  and words, never colour alone.
 - every pressable thing is ≥48dp and has a spoken label. a link inside
   running prose (a citation, a url) is exempt from the size, as in wcag
   2.5.8, and is labelled by its words. body 17sp/1.5.
   layouts hold at font scale 1.0, 1.3, 2.0, light and dark. faded ink ≥4.5:1,
-  measured on both grounds.
+  measured on all three grounds (paper, stock and plate leaf).
 - one sort, one meaning (§8). no sort is added without a row there.
+- at merge: main's typed owner control is the foot's only pause/resume
+  mechanism. retire the google approval and block remedy paths across view
+  code, copy, fixtures and tests. keep the dated projection and existing
+  owner mail viewer.
 - at merge: no material3; none of `TextButton`, `AlertDialog`,
   `CircularProgressIndicator`, `OutlinedTextField`, `Toast`; no cormorant; no
   flag, fallback or legacy composable. inside the branch every commit builds
@@ -251,27 +338,36 @@ the trail is the existing saveable list of urls.
 - roots: Home; Todos; Artifacts. unfolding is local state, not a place.
 
 saved state: one `SaveableStateProvider` per page, keyed by the page; one per
-plate, keyed by depth and url, removed when the trail drops it.
+plate, keyed by depth and url, removed when the trail drops it. hours keeps
+only its scroll anchor and placement state by reachable trail prefix.
+back restores the prior visit, including after two pushes of the same todo
+url. todo reads and unfolded rows belong to hours as a whole.
 
 `Talk` (Shell owns; conversation, foot and hours share):
 `onScreen: Set<String>` (conversation writes) · `goTo: String?` ·
 `nextNew: Int` · `sent: Int` (requests; conversation consumes) ·
 `entered: String?` (set after an appended `follow(Message)`, cleared by the
-first drag or the next trail change; saveable).
+first drag or the next trail change; saveable) ·
+`recordShownOnSend: () -> Unit` (conversation supplies it while composed.
+the accepted ordinary send invokes it).
 
-### 5.3 three predicates
+### 5.3 visibility and sampling predicates
 
 - settled, for a leaf = resumed ∧ pager at rest on that leaf ∧ top is not a
   plate. it is what `Hours` and `Shelf` are passed, and what §5.4 polls by.
 - attend = resumed ∧ window focused. unchanged; it drives visits.
-- foreground = resumed ∧ page is conversation ∧ top is not a plate. passed to
-  `PhoneNotices.foreground` (today: resumed ∧ chat).
+- uncovered = the trail names conversation ∧ top is not a plate. the
+  conversation uses it to show native agy queue and permission content.
+- foreground = resumed ∧ uncovered. passed to `PhoneNotices.foreground`.
 - sampling = attend ∧ pager settled on conversation and at rest ∧ top is not
   a plate (Shell computes these and passes them) ∧ no crossing in flight
   (the conversation adds this). a new parameter of `ChatViewport.Observe`.
   the pager composes no off-screen page.
 
-a message plate samples its one row in the existing detached mode.
+the viewport and card bounds use physical screen coordinates for both
+dwell and direct evidence. direct evidence from send requires the whole card
+inside the viewport and the same sampling gate. a message plate samples
+its one row in the existing detached mode.
 
 ### 5.4 reading
 
@@ -283,7 +379,6 @@ a message plate samples its one row in the existing detached mode.
   drive listings, finds, previews, sources.
 - a refused read reports to `ChatHistory.rejectAccess`, the one source of
   "signed out" and "update".
-- consent: the existing 1.5s loop, mounted in the foot.
 - a plate keeps its downloaded preview across resume.
 
 ## 6. files (final, `android/app/src/main/java/dev/niels/jarvis/`)
@@ -294,7 +389,7 @@ a message plate samples its one row in the existing detached mode.
 | Sorts.kt | `Sort`, its drawing, `SortButton` |
 | Shell.kt | `Shell`, `Talk`, head, `PresencePoint`, `rememberPresenceTransition`, `PresenceMotionTime`, pager, plate host, back, predicates, sign-in and alert starts |
 | Reads.kt | `ReadState`, `Read`, every time format, `copyLink`, `openOutside` (the one `ACTION_VIEW` helper; `Routes.openInBrowser` stays for jarvis's own pages) |
-| Foot.kt | composer, slips, reference, docket, consent, status, index |
+| Foot.kt | composer, slips, reference, docket, owner control and its outcome, status, index |
 | Conversation.kt | stream, entry, apparatus, tail, block entry, message plate, the scroll effect |
 | MessageMarkdown.kt | markdown; `MarkdownTable` internal |
 | Hours.kt | owed, home line, todos, colophon, `TodoReads` |
@@ -302,37 +397,50 @@ a message plate samples its one row in the existing detached mode.
 | Plates.kt | source, table, work, drive item, upload; `VerifiedFileProvider`, `folderMime`, `originStatus`, `driveProblem`, previews |
 | MainActivity.kt, Routes.kt | wiring, trail rules |
 | AccessLoginActivity.kt, ShareActivity.kt | restyled; a share lands on the conversation with the field focused |
-| ChatShown.kt, Presence.kt, Push.kt, Workspace.kt | model |
-| Access.kt, Drafts.kt, HomeApi.kt, MessageDocument.kt | untouched |
+| ChatShown.kt, Presence.kt, Push.kt | model |
+| HomeApi.kt | main's typed-control transport and existing reads and draft transport |
+| Drafts.kt | existing draft contract, direct shown preflush for ordinary sends, and shared 426 reporting with retained draft and receipt identity |
+| Access.kt, MessageDocument.kt | untouched |
 
 deleted: Home.kt, Composer.kt, TodoViewer.kt, Artifacts.kt, DriveList.kt,
-FilePane.kt, SourcePane.kt; `MessageDetail`, `Pane`, `Section`,
+FilePane.kt, SourcePane.kt, Workspace.kt; `MessageDetail`, `Pane`, `Section`,
 `MessageStamp`, `ChatWord`, `Heading`, `BodyStatus`, `PresenceDivider`,
 `PresenceWordmark`, `PhoneSetupAction`, `WorkspaceApprovalDialog`,
 `DriveRetry`; the `Route.Mail` pane branch; `WorkspaceTapActivity`, its
 manifest entry, `retireUnsupportedChecks`, the `workspace_check` channel and
-the occurrence read; every `signIn` parameter; the per-entry `HomeApi` in the
-block entry; the second "update" wording; the 12-hour formatter; cormorant's
+the occurrence read; every `signIn` parameter; approval polling, choices
+and stale block remedies; the per-entry `HomeApi` in the block entry;
+the second "update" wording; the 12-hour formatter; cormorant's
 fonts and licence; the material3 dependency.
 
 ## 7. contracts (unit 2 fixes these in its first commit; then only the lead
 edits a signature)
 
 ```kotlin
-class Nav(val follow: (Route) -> Unit, val resolve: (Route) -> Unit, val about: (DiscussionRef) -> Unit)
+class Nav(open: (Route, String?) -> Unit, val resolve: (Route) -> Unit, val about: (DiscussionRef) -> Unit) {
+    fun follow(route: Route, name: String? = null)
+}
 
-@Composable fun Conversation(nav, api, reload, history, presence, readPage, confirmReceipt, talk, sampling: Boolean)
-@Composable fun MessagePlate(route: Route.Message, nav, api, reload, history, confirmReceipt)
-@Composable fun Hours(nav, api, reload, settled: Boolean, todo: String?, reads: TodoReads, presence, history,
+@Composable fun Conversation(nav, history, presence, readPage, talk, uncovered: Boolean, sampling: Boolean)
+@Composable fun MessagePlate(route: Route.Message, nav, api, reload, history, confirmReceipt, sending: Boolean)
+@Composable fun Hours(nav, api, reload, settled: Boolean, visit: List<Route>, reads: TodoReads, presence, history,
                       alerts: PhoneSetup?, moveAlerts: () -> Unit)
 @Composable fun Shelf(nav, api, reload, settled: Boolean, section: Route)
 @Composable fun PlateFor(route: Route, nav, api, reload)        // every plate but a message
 @Composable fun Plate(kind: String, name: String?, onDismiss: () -> Unit, keys: @Composable RowScope.() -> Unit,
                       content: @Composable ColumnScope.() -> Unit)   // pane title "{kind}, {name}"; dismissal "close {kind}"
-@Composable fun Foot(drafts, history, presence, api, authRevision, page: Page, onPage: (Page) -> Unit, talk,
+@Composable fun Foot(drafts, history, presence, api, reload: Pair<Int, Int>, page: Page, onPage: (Page) -> Unit, talk,
                      pendingRef: DiscussionRef?, closeRef: () -> Unit, problem: String?, focus: Boolean,
                      focused: () -> Unit, keyboardUp: Boolean, plateOpen: Boolean)
 ```
+
+`Conversation` reads earlier pages through `readPage`. it uses `uncovered`
+for the native agy status and permission rows and `sampling` for the shown
+rules in §5.3. `MessagePlate` loads a detached
+message itself and keeps the reload and draft-receipt/authorization fences.
+`Foot` uses the api for the separate draft and control submits and for
+reference title reads. its reload pair carries the resume epoch and
+authorization revision.
 
 ## 8. schemas
 
@@ -345,7 +453,8 @@ class Nav(val follow: (Route) -> Unit, val resolve: (Route) -> Unit, val about: 
 | remove | take a local thing away: a slip, the reference, a held draft; stop waiting |
 | clear, undo | clear the new replies; take the clear back |
 | exit | open outside the app |
-| again | try again: re-read after a failed read; retry a blocked google step |
+| again | try again: repeat a read or retry an ambiguous owner control with the same intent and id |
+| pause, resume | pause; resume |
 | find | search the listing |
 | save | keep a copy on the phone |
 | before, after | pdf page |
@@ -369,14 +478,15 @@ invented content.
 roles per unit: a designer first (the unit's copy rows, its fixtures, and a
 half-page `good.md` on what good content is there; all under
 `src/androidTest/content/<unit>/`, deleted with the rig), a builder, an
-adversarial reviewer (opus). the lead integrates.
+adversarial reviewer. the owner also authorized codex astra and sol for
+the handoff. the lead integrates.
 
 | unit | owns | after |
 |---|---|---|
 | 0 rig | `src/androidTest`, `src/debug`, the debug block of `build.gradle.kts`, the emulator script, every test in §10 | none |
 | 1 paper | Paper.kt (new parts), Sorts.kt | none |
 | 2 shell | Shell.kt, Reads.kt, MainActivity.kt, Routes.kt, the manifest, the login and share activities; every move of an existing declaration to its §6 file, verbatim, and any visibility change a move needs (`MarkdownTable`); the §5 edits in ChatShown.kt, Presence.kt, Push.kt | 1 |
-| A conversation and foot | Conversation.kt, Foot.kt, MessageMarkdown.kt, Workspace.kt | 2 |
+| A conversation and foot | Conversation.kt, Foot.kt, MessageMarkdown.kt, removal of Workspace.kt | 2 |
 | B hours | Hours.kt | 2 |
 | C shelf and plates | Shelf.kt, Plates.kt | 2 |
 
@@ -421,17 +531,39 @@ emulator, fixtures (units in brackets):
 7. [A] send with the PUT held 2s: the words stay in the field, read-only, and
    no owner row exists; at the receipt one row exists, placed by one
    translation, and the field is empty. with animator scale 0, no translation.
+   an eligible card wholly in the viewport can be recorded before its
+   dwell completes on an accepted ordinary send. the journal orders that
+   report before the put. a send on another leaf adds no direct evidence
+   for conversation rows.
 8. [A] an io failure holds the draft; `send` enables only after a 404 receipt
    check; `remove` asks keep / discard. a send held 10s shows `remove`.
 9. [A B] `about` on an unfolded todo binds it; leafing, unfolding another and
    the docket leave it; a second `about` with words present asks.
 10. [A] the docket shows only an owed row off screen, goes to it, cycles, is
     absent with the keyboard up and absent on hours and shelf.
-11. [A] consent is one line on each leaf; a choice posts its value; back
-    collapses and the journal shows no post; no node says cancel.
+11. [A] pause and resume (ruling 14). with fresh unpaused presence, the
+    leading gutter offers `pause`; fresh paused presence offers `resume`.
+    a pending intent offers `retry pause` or `retry resume`. the accessible
+    target is at least 48dp on each leaf with the ime
+    shown as well as hidden. its explicit press sends exactly the typed
+    payload to `PUT /api/messages/{submission_id}`. hold or lose a
+    receipt, recreate the activity, then press retry. the journal shows
+    exactly the same id and body, even if presence has changed. the
+    replay settles on 200; a separate explicit resume gets its own id.
+    a pre-ingress 400 or 413 ends an original attempt and leaves an earlier
+    ambiguous intent retryable with its original id. verify the draft
+    text, slips and reference survive both actions.
+    presence, status, recreation, plate dismissal and back alone send no
+    control. the plate covers the foot and excludes its controls from
+    accessibility. unknown or stale presence offers no fresh act.
+    a dated block shows product, operation and history; it stays outside
+    owed and offers no remedy. the journal has no requests to the retired
+    approval, answer or block-resume endpoints.
 12. [B C] hours and shelf re-read every 3s only while settled; no drive
     listing is requested twice without a user act. [A] a presence 200 re-reads
-    every retained page and a changed older row updates.
+    every retained page and a changed older row updates. after an unchanged
+    presence read, the visible conversation draws nothing for one continuous
+    second within five seconds, with the same reply still in view.
 13. [2] three failed presence reads show "last heard"; a success clears it.
 14. [2 A] each 0126 mark and legend renders from its fixture; idle shows no
     mark; owner-work words appear only in the tail.
@@ -440,7 +572,8 @@ emulator, fixtures (units in brackets):
     back; an artifact launches no browser until `exit`; a folder's plate
     lists; a published home is a line on hours [B].
 17. [all] at font scale 1.0, 1.3, 2.0, light and dark: nothing clipped, every
-    pressable node ≥48dp and labelled, the foot ≤40% above the keyboard.
+    pressable node ≥48dp and labelled (the running-prose exception in §4),
+    the foot ≤40% above the keyboard except for the one-line floor in §3.
 18. [2] recreation restores page, trail, scroll anchor, draft, unfolded todo
     and plate page; a saved page never disagrees with the trail.
 19. [A] first placement at the boundary inset; an arrival while pinned moves
@@ -448,15 +581,43 @@ emulator, fixtures (units in brackets):
 20. [2] with no session, one intent for the login activity is recorded
     without a tap (the activity itself is stubbed; it would call the real
     issuer). returned without a session, the page says "signed out" with
-    `exit`, and resuming records no second intent; `exit` records one. a 426
-    shows the update words and no control.
+    `exit`, and resuming records no second intent; `exit` records one. its
+    local draft stays available. for a 426, seed a visible draft and held
+    receipt state: the page shows the update words, and the page and foot
+    offer no pressable or editable node. tapping and ctrl-enter send no
+    request. the draft, slips, reference, receipt state and submission
+    identity survive. exercise a 426 from an ordinary draft put as well
+    as a read. a subsequent 503 leaves the foot inert. a successful
+    authorized reread restores interaction. the old assertion covered
+    only above the composer. the rig's signed-out case seeds an absent
+    session, without a real 401.
 21. [2 B] not enrolled, slot empty: `GET /api/push/phone` is journalled
     without a tap and no setup control exists (the debug build has no
     firebase, so the PUT cannot be reached). slot held elsewhere: hours shows
     the row, and nothing is PUT until "move".
 22. [2] a failed drive read shows its words and `again`; `again` re-reads.
 23. [all, at integrate] source gates: §4's names do not occur in `src/main`;
-    cormorant and `WorkspaceTapActivity` are gone; every `Sort` has a §8 row.
+    cormorant, `Workspace.kt` and `WorkspaceTapActivity` are gone; every
+    `Sort` has a §8 row; former consent and block remedy tests are gone.
+24. [A paper] antiphon (ruling 13), at font scales 1.0, 1.3 and 2.0:
+    the turn, field and held draft use hand on the same measured axis;
+    the placeholder and in-flight draft are faded. the turn's time is
+    on the first baseline in the margin, and a textless turn starts its
+    handles there. reply and notice end with time; a trace draws no time
+    and keeps it in speech. stock backs the entire notice out to both
+    edges, handles, code and tables. pasted or quoted blocks in a turn
+    use ink; only a proposal's actual decision row uses hand. the owner
+    inspects the drawn kind on consecutive handles and the three grounds
+    in light and dark. spoken kind and draw bounds alone cannot establish
+    what is printed.
+
+25. [A] with the v2 header and a native agy fixture, the conversation shows
+    the queue status and the current action, target and option labels.
+    the journal stays free of permission posts until the owner presses
+    an option. the press sends that option id for the exact submission and
+    permission. a 200 or 409 clears the request. the queue and options
+    disappear under a plate and on another leaf without a post. use
+    fixtures for both response outcomes.
 
 haptics cannot be observed on an emulator; they are handset-only.
 
@@ -484,10 +645,12 @@ install.
 ## 11. trade-offs taken
 
 - web diverges: browser-tab hand-offs keep the old chrome.
-- fixtures do not prove the wire. the api is unchanged; the handset is the
-  live proof. sign-in refusal (a real 401) is not exercised.
-- a change to an older row that changes no presence state (a file filed
-  after the turn; an act from another device) stays stale until resume.
+- fixtures exercise the client's use of main's wire. the handset is the
+  live proof. the rig seeds a missing session; a real 401 is outside it.
+- a presence 200 rereads retained older pages even if the displayed state
+  is identical. a 304 confirms the existing presence sample and does not
+  load those pages. changes the service token misses can still wait until
+  a reread; `chat-token-row-changes.md` owns the server defect.
 - no tests survive. the scroll effect is moved, not restructured: its
   placement logic is intricate, has a defect history and will be unguarded,
   so only its hazards are fixed (`layoutInfo` in composition, the two-step
@@ -496,13 +659,18 @@ install.
   re-reading only on presence change; the latter misses changes with no
   presence change (an upload finishing).
 - without material3 the app owns its field, indication and labels.
-- no manual refresh: a wedged polled read recovers only by leaving and
-  returning.
+- no manual refresh: a settled polled read retries on its next poll. a leaf
+  that stopped polling reads again when it settles. drive listings restart
+  without a cursor on an explicit stale-cursor retry. a rate-limited drive
+  read keeps retry and its server-supplied time when available. hard
+  refusals keep their words alone.
 - a link is copied by long-press; nothing on screen says so.
 - alerts post while the owner is on hours or shelf.
 - a slow, still-moving upload can be stopped only by `remove` after 10s; a
   stalled one becomes held by itself after the transport's 45s.
-- abandoning sign-in leaves a page whose only act is to sign in.
+- abandoning sign-in leaves a page whose only act is to sign in and
+  preserves local drafting. the 426 stop makes the page and foot inert
+  while retaining what is visible and the existing receipt identity.
 - automatic enrolment on a fresh install is exercised by no check: the rig
   has no firebase and the handset upgrades in place.
 - ruling 12 is read narrowly for alerts: android's prompt is shown once, not
@@ -513,20 +681,50 @@ install.
   had no rest state to snap from; the proposal clause of the owed title is
   gone (the server's presence sends no approval kind); the bound todo's `§`
   shows no pressed state, against the hours board; `checked` is the phone's
-  clock, not the server's `as_of`; `again` also retries a blocked google
-  step, since a block's remedy needs a control and ruling 3 allows no word;
-  a live round's block is not listed as owed beside the consent line; todo
-  results past the first fifty load as the last comes into view (0117 had a
-  word for it).
+  clock, not the server's `as_of`; todo results past the first fifty load
+  as the last comes into view (0117 had a word for it). the lead had also
+  chosen `again` for block remedies and omitted the live round's block from
+  owed beside the consent line. the owner's ruling 14 superseded both.
 - rulings made while the tests were written (2026-11-29): links in prose are
   exempt from 48dp; the 40% bound yields to one line of the field at large
-  type and does not bind an open consent panel; `Plate` takes its kind and
-  name (§7 changed); a leaf under a plate is neither polled nor sampled nor
-  spoken; a notification always appends.
+  type; `Plate` takes kind and name; a leaf under a plate is neither polled
+  nor sampled nor spoken; a notification always appends. the earlier
+  exception for an open consent panel ended with ruling 14.
+- owner ruling 14 (2026-11-29): use main `42c1956`, preserve explicit
+  pause and resume, and retire consent, block remedies and their tests.
+  old blocks stay as dated history.
+- integration decision (2026-11-29): put the typed control in the foot's
+  reserved gutter, centred at x=24dp in the common layout. this keeps the
+  writing axis fixed and gives every leaf the same 48dp target under the
+  ime. a plate covers it. the upstream labels stay `pause`, `resume`,
+  `retry pause` and `retry resume`. retain the id and intent to retry a lost
+  answer without repeating or reversing its effect.
+- antiphon (owner, 2026-11-29): retain the owner's italic, put voice on the
+  measured axis and use stock for things. the resulting column on a 360dp
+  phone at font scale 2.0 is narrow. the owner still needs to look at it.
+- title lookups share the first-line rule. hours and the work plate have
+  room for a failed lookup and a retry; the docket keeps `a reply` and
+  takes the owner to the message plate for its read. a missing message
+  disables the title link on hours and the work plate.
+- catalog dates take the device zone, as do the shell's other dates. this
+  supersedes 0123's catalog-zone wording for this app. the proposed weekday
+  form for `{at}` was never adopted.
+- fixture coverage ends at the answers it serves. the shelf's null
+  modification date, partial ancestor trail and rate-limit time have copy
+  contracts. its board scenarios did not establish those cases.
 - the login activity shows Access.kt's own failure words and one general
-  line for everything else; Access.kt and Drafts.kt keep their words (§6).
+  line for everything else. the owner's any-426 ruling needs one exception
+  in Drafts.kt: report its put refusal to shared viewer authority. transport,
+  storage and the other draft words stay as in 0127.
 
 ## 12. open
 
+- handset install blocker, 2026-11-29. the production selection observed
+  over read-only ssh is `810a78d5786f5f09add4b7a6a5324a6966861e42`.
+  its `src/jarvis/home_http.py:167` requires `one-main-v1`. this candidate
+  uses `one-main-v2` and would get a 426 on gated routes. activation of a
+  compatible server belongs to a separate release. the owner's board
+  comparison and the nine s22+ checks in §10 remain pending. obtain owner
+  approval before installing the candidate for the handset checks.
 - one ui beside the back edge (handset 2, 3). if swipes misfire, swipe
   leafing goes and the index alone moves leaves; nothing else depends on it.

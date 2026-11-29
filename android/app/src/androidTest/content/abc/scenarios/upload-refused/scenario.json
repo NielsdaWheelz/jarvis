@@ -1,0 +1,22 @@
+{
+  "now": "2026-11-28T14:30:00Z",
+  "routes": [
+    {
+      "on": "GET /api/drive/origin/385710ce-c8a2-5870-9674-f5f2a9722547",
+      "then": [
+        {
+          "status": 200,
+          "body": "upload.json"
+        }
+      ]
+    },
+    {
+      "on": "GET /api/drive/origin/385710ce-c8a2-5870-9674-f5f2a9722547/content",
+      "then": [
+        {
+          "status": 426
+        }
+      ]
+    }
+  ]
+}

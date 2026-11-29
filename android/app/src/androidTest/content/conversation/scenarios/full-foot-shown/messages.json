@@ -46,9 +46,11 @@
         "product": "calendar",
         "operation": "update_event",
         "reason": "consent_expired",
-        "state": "needs_owner",
-        "remedy": "answer_google",
-        "retry_at": null
+        "recorded_state": "needs_owner",
+        "state": "superseded",
+        "remedy": "none",
+        "retry_at": null,
+        "history": "the approval request expired"
       },
       "ref": null,
       "present": null,
@@ -66,6 +68,23 @@
       "source": "native_final",
       "at": "2026-11-27T07:55:11.407233Z",
       "text": "google’s question expired before you answered, so tuesday’s supervision has not moved. i can ask google again whenever you are ready.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "24f876af-03a6-5bd4-ae92-b3ea570aa668",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-27T07:56:00.413102Z",
+      "text": "ines can move the supervision.\n\ni need one detail: which morning should i request?",
       "workspace_block": null,
       "ref": null,
       "present": null,
@@ -281,24 +300,15 @@
       "proposals": []
     },
     {
-      "id": "d9c04b0f-5d57-5055-b08d-8edc0c1d74b7",
+      "id": "d34a5278-ea13-5342-96d6-48bbd2fc7f69",
       "role": "assistant",
-      "source": "workspace_block",
+      "source": "native_final",
       "at": "2026-11-28T14:29:47.588391Z",
-      "text": "calendar operation blocked.",
-      "workspace_block": {
-        "id": "d9c04b0f-5d57-5055-b08d-8edc0c1d74b7",
-        "revision": 1,
-        "product": "calendar",
-        "operation": "update_event",
-        "reason": "consent_required",
-        "state": "needs_owner",
-        "remedy": "answer_google",
-        "retry_at": null
-      },
+      "text": "the dentist confirmed wednesday at 15:30.",
+      "workspace_block": null,
       "ref": null,
       "present": null,
-      "sources": null,
+      "sources": [],
       "artifact_links": [],
       "drafts": [],
       "draft_revision_id": null,
@@ -311,9 +321,10 @@
   "new": [],
   "new_total": 0,
   "owed": [
-    "d9c04b0f-5d57-5055-b08d-8edc0c1d74b7",
     "da9b5286-06f1-5874-9d60-5c12cedeafa7",
-    "e49a6460-3165-5f39-aa43-44356dcec979"
+    "24f876af-03a6-5bd4-ae92-b3ea570aa668"
   ],
-  "owed_total": 3
+  "owed_total": 2,
+  "agy_queued": false,
+  "permission": null
 }

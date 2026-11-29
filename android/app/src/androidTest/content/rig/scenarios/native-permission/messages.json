@@ -1,0 +1,43 @@
+{
+  "items": [
+    {
+      "id": "46442647-cc93-4857-9f49-c4cfaa4a3e98",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T14:29:41.820551Z",
+      "text": "ask first",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    }
+  ],
+  "next_before": null,
+  "new": [],
+  "new_total": 0,
+  "owed": [],
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": {
+    "id": "native-approval",
+    "submission_id": "c276b439-f29a-4333-812e-23db5e3a51a6",
+    "action": "edit",
+    "target": "Notes/Outline.md",
+    "options": [
+      {
+        "id": "yes",
+        "label": "allow once"
+      },
+      {
+        "id": "no",
+        "label": "deny once"
+      }
+    ]
+  }
+}

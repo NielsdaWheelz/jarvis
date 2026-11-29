@@ -2,13 +2,18 @@ package dev.niels.jarvis.rig
 
 import android.app.NotificationManager
 import android.os.SystemClock
+import android.text.Spanned
+import android.text.style.ClickableSpan
+import android.util.AtomicFile
 import android.util.TypedValue
 import android.view.ViewTreeObserver
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
@@ -39,6 +44,130 @@ class ReadingTest {
 
     // one line of body text, 17sp at 1.5 (spec §4), at these tests' font scale of 1.0.
     private val line = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 25.5f, app.resources.displayMetrics)
+
+    @Test fun aCitationExposesItsWordsAndOpensFromAccessibility() {
+        val reply = "5698d8cf-f850-509b-b0e3-48303cfa7d74"
+        val citation = "the passport office’s email · 24 nov"
+        rig.start("conversation/sampling-waits-for-the-page", link = "/m/$reply")
+        waitFor("the citation on the page") { onScreen(citation) }
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        var open: ClickableSpan? = null
+        fun descendants(n: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+            yield(n)
+            for (i in 0 until n.childCount) n.getChild(i)?.let { yieldAll(descendants(it)) }
+        }
+        val ready = rig.within(3_000) {
+            val root = automation.rootInActiveWindow ?: return@within false
+            val native = descendants(root).toList()
+            open = native.mapNotNull { it.text as? Spanned }.flatMap { paragraph ->
+                paragraph.getSpans(0, paragraph.length, ClickableSpan::class.java).filter { link ->
+                    paragraph.subSequence(paragraph.getSpanStart(link), paragraph.getSpanEnd(link)).toString() == citation
+                }
+            }.firstOrNull()
+            open != null
+        }
+        assertTrue("the citation is an accessibility action labelled by its exact words", ready)
+        open!!.onClick(rig.look { rig.activity.window.decorView })
+        waitFor("the source opened by the accessible citation") { plateIsUp("source") }
+    }
+
+    @Test fun aSendReportsOnlyWholeRepliesBeforeThePut() {
+        prepareSendOnHours()
+        val entered = rig.tap(sort("conversation"))
+        waitFor("both short replies and the start of the tall reply") {
+            isShown("conversation") && atRest(otherWords[0]) && otherWords.take(2).all(::onScreen) && startOnScreen(tallNewestStart)
+        }
+        assertTrue("the tall reply already fits", endOffScreen("the form is in drive as passport-form-filled.pdf"))
+        sendBeforeDwell(entered, others.take(2).toSet())
+    }
+
+    @Test fun aRefusedShownFlushKeepsTheDraftAndStopsThePut() {
+        prepareSendOnHours()
+        fun draft() = JSONObject(AtomicFile(app.noBackupFilesDir.resolve("draft/draft.json")).readFully().decodeToString())
+        waitFor("the edited draft on disk") { draft().getString("text") == "please let me know" }
+        val before = draft()
+        rig.tap(sort("conversation"))
+        waitFor("the short replies before the send") { atRest(otherWords[0]) && otherWords.take(2).all(::onScreen) }
+        rig.serve("rig/shown-refused")
+        rig.tap(hasContentDescription("send") and placed)
+        waitFor("shown refused at the preflush") { reports().any { it.served?.status == 426 } }
+        waitFor("the refusal settled") { onScreen("update jarvis to continue") || rig.journal.any { it.method == "PUT" } }
+        assertTrue("a draft was put after its shown flush was refused", rig.journal.none { it.method == "PUT" })
+        val kept = draft()
+        assertEquals(before.getString("id"), kept.getString("id"))
+        assertEquals(before.getString("text"), kept.getString("text"))
+        holdsUpdateAfterFailedHead(reports().first { it.served?.status == 426 })
+    }
+
+    @Test fun aRefusedClearRequiresAnUpdateThroughAFailedHead() {
+        rig.start("conversation/clear-and-undo")
+        waitFor("the boundary offers clear") { visible(clearSort).isNotEmpty() }
+        rig.tap(clearSort and placed)
+        waitFor("a clear pending") { visible(undoSort).isNotEmpty() }
+        rig.serve("rig/shown-refused")
+        waitFor("clear refused", 8_000) { clears().any { it.served?.status == 426 } }
+        holdsUpdateAfterFailedHead(clears().first { it.served?.status == 426 })
+    }
+
+    @Test fun aRefusedStartupNoticeCursorRequiresAnUpdateAndKeepsTheAlert() {
+        val retained = "00000000-0000-4000-8000-000000000001"
+        val held = app.getSharedPreferences("held-chat-notices", android.content.Context.MODE_PRIVATE)
+        assertTrue(held.edit().putString(retained, "reply").commit())
+        rig.start("rig/startup-cursor-refused", link = "/todos")
+        waitFor("the startup notice scan met a refused cursor") {
+            rig.journal.any { it.path.startsWith("/api/messages?before=") && it.served?.status == 426 }
+        }
+        val refused = rig.journal.single { it.path.startsWith("/api/messages?before=") }
+        assertTrue("cold hours read no conversation head", headPageRead())
+        waitFor("the unresolved alert was preserved on hours") { posted(retained) }
+        holdsUpdateAfterFailedHead(refused)
+    }
+
+    private fun holdsUpdateAfterFailedHead(refused: Request) {
+        waitFor("the refused request requires a viewer update", 2_000) { onScreen("update jarvis to continue") }
+        rig.stop()
+        rig.resume()
+        waitFor("a failed head after the request was refused") {
+            rig.journal.any { it.path == "/api/messages" && it.atMillis > refused.atMillis && it.served?.status == 503 }
+        }
+        throughout("the failed head preserves the update requirement", 500) {
+            onScreen("update jarvis to continue") && visible(hasContentDescription("send")).isEmpty()
+        }
+    }
+
+    @Test fun aSendAfterANoticeReportsOnlyThatWholeReply() {
+        prepareSendOnHours()
+        val entered = SystemClock.elapsedRealtime()
+        tapItsNoticeFromHours(others[1])
+        waitFor("the selected reply and its neighbour") { isShown("conversation") && atRest(otherWords[0]) && otherWords.take(2).all(::onScreen) }
+        sendBeforeDwell(entered, setOf(others[1]))
+    }
+
+    @Test fun aSendFromHoursReportsNothing() {
+        prepareSendOnHours()
+        sendBeforeDwell(SystemClock.elapsedRealtime(), emptySet())
+    }
+
+    private fun prepareSendOnHours() {
+        rig.start("rig/direct-send", link = "/todos")
+        val field = hasContentDescription("to jarvis") and hasSetTextAction() and placed
+        waitFor("hours, its editable composer and the first chat projection") {
+            isShown("hours") && headPageRead() && visible(field).size == 1
+        }
+        rig.type(field, "please let me know")
+        rig.waitUntil("the keyboard up") { rig.keyboardUp() }
+        rig.keyboardDown()
+        waitFor("send enabled") { visible(hasContentDescription("send")).singleOrNull()?.let { SemanticsProperties.Disabled !in it.config } == true }
+        assertTrue(reports().isEmpty())
+    }
+
+    private fun sendBeforeDwell(entered: Long, expected: Set<String>) {
+        val sent = rig.tap(hasContentDescription("send") and placed)
+        assertTrue("a dwell could have elapsed before send (${sent - entered}ms)", sent - entered < 950)
+        waitFor("the draft PUT") { rig.journal.any { it.method == "PUT" } }
+        val before = rig.journal.takeWhile { it.method != "PUT" }.filter { it.toString() == "POST /api/shown" }
+        assertEquals("shown before the PUT", expected, before.flatMap { it.ids() }.toSet())
+    }
 
     @Test fun aQuietConversationRestsForASecond() {
         rig.start("rig/smoke-sent")
@@ -176,7 +305,9 @@ class ReadingTest {
         rig.start("conversation/sampling-waits-for-the-page", link = "/m/$photo/source/1")
         waitFor("the source plate is up") { plateIsUp("source") }
         waitFor("the head page is read") { headPageRead() }
-        throughout("nothing is posted under the plate", 3_000) { reports().isEmpty() }
+        throughout("the composer and shown evidence stay out of a plate", 3_000) {
+            visible(hasContentDescription("send")).isEmpty() && reports().isEmpty()
+        }
         val dismissed = SystemClock.elapsedRealtime()
         rig.back()
         waitFor("the plate fell to the conversation") { !plateIsUp("source") && isShown("conversation") }
@@ -265,8 +396,8 @@ class ReadingTest {
     }
 
     @Test fun aChangedOlderRowUpdatesOnScreen() {
-        val expired = "google’s question expired before you answered"
-        val replaced = "the workspace connection changed. start a fresh request"
+        val expired = "the approval request expired"
+        val replaced = "this operation was resolved"
         rig.start("conversation/presence-rereads-older-page")
         waitFor("the older page's block is on screen with its words") { onScreenExactly(expired) }
         waitFor("a presence read answers 304") { rig.journal.any { it.toString() == "GET /api/presence" && it.served?.status == 304 } }
@@ -356,6 +487,20 @@ class ReadingTest {
         arriveWhilePinned()
     }
 
+    @Test fun aBoundaryClampedAtTheBottomStaysThereWhenTheKeyboardOpens() {
+        val last = "the photo must be 50 by 70 mm"
+        rig.start("conversation/board-writing")
+        waitFor("the new 11:20 reply's boundary is placed at the actual bottom") {
+            onScreen("new since 11:19") && atBottom(last)
+        }
+        val (stream, height) = rig.look { checkNotNull(entry(last)).second.let { it.id to it.boundsInRoot.height } }
+        rig.tap(hasContentDescription("to jarvis") and placed)
+        waitFor("the keyboard has shortened the stream") {
+            rig.keyboardUp() && rig.look { rig.nodes(SemanticsMatcher("the stream") { it.id == stream }).single().boundsInRoot.height < height * .8f }
+        }
+        waitFor("the 11:20 reply still at the bottom above the keyboard", 2_000) { atBottom(last) }
+    }
+
     @Test fun aSendGoesToTheBottom() {
         arriveWhilePinned()
         rig.after("PUT /api/messages/*", "conversation/placement-arrival-send-sent")
@@ -427,26 +572,26 @@ class ReadingTest {
     // lines of body text between the stream's top and the top of the row showing [words].
     private fun linesBelowTheTop(words: String): Float = rig.look {
         val (node, stream) = entry(words) ?: return@look Float.NaN
-        (node.positionInRoot.y - stream.boundsInRoot.top) / line
+        (node.unclippedInRoot.top - stream.boundsInRoot.top) / line
     }
 
     // the first line of the row showing [words] lies inside the stream's viewport, however the
     // row splits into nodes: a node's top is its first line.
     private fun startOnScreen(words: String): Boolean = rig.look {
         val (node, stream) = entry(words) ?: return@look false
-        val top = node.positionInRoot.y
+        val top = node.unclippedInRoot.top
         top >= stream.boundsInRoot.top - 1 && top + line <= stream.boundsInRoot.bottom + 1
     }
 
     private fun endOffScreen(words: String) = rig.look {
-        nodes(pageWords(words)).all { it.boundsInRoot.isEmpty || it.boundsInRoot.bottom < it.positionInRoot.y + it.size.height - 1 }
+        nodes(pageWords(words)).all { it.boundsInRoot.isEmpty || it.boundsInRoot.bottom < it.unclippedInRoot.bottom - 1 }
     }
 
     // at rest the stream lies wholly in the window; a page the pager is moving crosses its
     // edge. measured unclipped, so a pager that does not clip its pages is measured too.
     private fun atRest(words: String): Boolean = rig.look {
         val stream = entry(words)?.second ?: return@look false
-        val left = stream.positionInRoot.x
+        val left = stream.unclippedInRoot.left
         left >= -1 && left + stream.size.width <= rig.nodes(isRoot()).single().size.width + 1
     }
 

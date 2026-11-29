@@ -1,15 +1,29 @@
 package dev.niels.jarvis
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.service.notification.StatusBarNotification
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationCompat
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
@@ -27,7 +41,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -115,26 +128,6 @@ internal class PhoneNotices private constructor(private val context: Context) {
     private val issued = mutableMapOf<String, Long>()
 
     internal data class BeforeRead(val active: List<StatusBarNotification>, val revision: Long)
-
-    suspend fun retireUnsupportedChecks(api: HomeApi) {
-        val checks = manager.activeNotifications.filter { it.notification.channelId == "workspace_check" }
-        for (check in checks) {
-            val occurrence = check.tag
-            if (occurrence == null || !canonicalUuid(occurrence)) {
-                manager.cancel(check.tag, check.id)
-                continue
-            }
-            // Authentication and transport failures leave the old alert untouched.
-            val dated = try {
-                api.read("/api/workspace/occurrences/$occurrence")
-            } catch (_: IOException) {
-                return
-            } catch (_: org.json.JSONException) {
-                return
-            }
-            if (dated == null) manager.cancel(occurrence, check.id)
-        }
-    }
 
     @Synchronized
     fun foreground(visible: Boolean): Long {
@@ -303,9 +296,9 @@ internal class PhoneNotices private constructor(private val context: Context) {
 
 private data class Slot(val generation: String, val id: String?, val addressHash: String?)
 
-internal enum class SetupRepair { RETRY, SETTINGS, SIGN_IN }
+internal enum class SetupRepair { RETRY, SETTINGS }
 
-internal data class PhoneSetup(val generation: String?, val movesAlerts: Boolean, val repair: SetupRepair?)
+internal data class PhoneSetup(val generation: String?, val movesAlerts: Boolean, val repair: SetupRepair? = null, val moving: Boolean = false)
 
 internal class PhoneAlerts private constructor(context: Context) {
     private val api = HomeApi(context)
@@ -324,44 +317,18 @@ internal class PhoneAlerts private constructor(context: Context) {
     private val addresses = Mutex()
     private val changes = Mutex()
     private val registered = MutableStateFlow(preferences.getString("registered", null))
-    private val offer = MutableStateFlow<PhoneSetup?>(null)
-    val setup = offer.asStateFlow()
+    fun hasPermission() = manager.areNotificationsEnabled()
 
-    // Only a repair hint survives interruption. A new claim always needs a new tap.
-    private var pendingRepair: String?
-        get() = preferences.getString("setup", null)
-        set(value) {
-            if (!preferences.edit().putString("setup", value).commit()) throw IOException("could not save alert setup")
-        }
-
-    fun hasPermission(): Boolean = manager.areNotificationsEnabled()
-
-    suspend fun begin(generation: String): Boolean = changes.withLock {
-        if (offer.value?.generation != generation) return@withLock false
-        try {
-            pendingRepair = "retry"
-            true
-        } catch (_: IOException) {
-            offer.value = offer.value?.copy(repair = SetupRepair.RETRY)
-            false
-        }
-    }
-
-    suspend fun denied() = changes.withLock {
-        if (pendingRepair == null) return@withLock
-        try {
-            pendingRepair = "settings"
-        } catch (_: IOException) {
-            // The current visit can still open Android settings.
-        }
-        offer.value = PhoneSetup(offer.value?.generation, offer.value?.movesAlerts == true, SetupRepair.SETTINGS)
-    }
+    // Keep this fact across process death, including a death while Android owns the prompt.
+    val asked get() = preferences.getString("setup", null) == "settings"
+    fun recordPrompt() = preferences.edit().putString("setup", "settings").commit()
 
     private suspend fun read(): Slot = withContext(Dispatchers.IO) {
         api.request(PHONE).use { it.slot() }
     }
 
     private fun okhttp3.Response.slot(): Slot {
+        if (code == 426) throw ViewerUpdateRequired()
         if (!isSuccessful) throw IOException("phone status unavailable")
         val json = json()
         val tag = header("ETag").orEmpty()
@@ -386,9 +353,11 @@ internal class PhoneAlerts private constructor(context: Context) {
         try {
             val result = withContext(Dispatchers.IO) {
                 api.request(PHONE, "PUT", body, mapOf("If-Match" to current.generation))
-                    .use { if (it.isSuccessful) it.slot() else null }
+                    .use { if (it.code == 426) throw ViewerUpdateRequired() else if (it.isSuccessful) it.slot() else null }
             }
             if (result != null && result.id == id && result.addressHash == addressHash) return result
+        } catch (error: ViewerUpdateRequired) {
+            throw error
         } catch (error: SignInRequired) {
             throw error
         } catch (_: IOException) {
@@ -408,7 +377,7 @@ internal class PhoneAlerts private constructor(context: Context) {
                 changes.withLock {
                     if (registered.value != fid) return@withLock
                     val slot = read()
-                    if (slot.id == id && registered.value == fid) present(update(slot, fid, replace = false), fid)
+                    if (slot.id == id && registered.value == fid) update(slot, fid, replace = false)
                 }
             } catch (_: IOException) {
                 // A foreground read will reconcile the confirmed SDK address after login.
@@ -418,47 +387,17 @@ internal class PhoneAlerts private constructor(context: Context) {
         }
     }
 
-    private fun present(slot: Slot, fid: String?) {
-        if (slot.id == id && fid != null && slot.addressHash == hash(fid)) {
-            if (pendingRepair != null) pendingRepair = null
-            offer.value = null
-        } else {
-            val repair = when {
-                pendingRepair == "settings" && !hasPermission() -> SetupRepair.SETTINGS
-                pendingRepair != null || slot.id == id -> SetupRepair.RETRY
-                else -> null
-            }
-            offer.value = PhoneSetup(slot.generation, slot.id != null && slot.id != id, repair)
-        }
+    private fun setup(slot: Slot, fid: String?): PhoneSetup? {
+        if (!hasPermission() && asked) return PhoneSetup(null, false, SetupRepair.SETTINGS)
+        if (slot.id == id && hasPermission() && fid != null && slot.addressHash == hash(fid)) return null
+        return PhoneSetup(slot.generation, slot.id != null && slot.id != id)
     }
 
-    private fun failed(repair: SetupRepair) {
-        offer.value = when {
-            pendingRepair == null -> null
-            pendingRepair == "settings" && !hasPermission() -> PhoneSetup(null, false, SetupRepair.SETTINGS)
-            else -> PhoneSetup(null, false, repair)
-        }
-    }
-
-    suspend fun refresh(home: Boolean) {
-        if (!home && registered.value == null) return
-        changes.withLock {
-            try {
-                val slot = read()
-                val fid = registered.value
-                if (slot.id == id && fid != null && FirebaseInstallations.getInstance().id.await() == fid) {
-                    present(update(slot, fid, replace = false), fid)
-                } else {
-                    present(slot, null)
-                }
-            } catch (_: SignInRequired) {
-                failed(SetupRepair.SIGN_IN)
-            } catch (_: IOException) {
-                failed(SetupRepair.RETRY)
-            } catch (_: IllegalStateException) {
-                failed(SetupRepair.RETRY)
-            }
-        }
+    suspend fun refresh(): PhoneSetup? = changes.withLock {
+        if (!hasPermission() && asked) return@withLock PhoneSetup(null, false, SetupRepair.SETTINGS)
+        val slot = read()
+        val confirmed = registered.value?.takeIf { slot.id == id && FirebaseInstallations.getInstance().id.await() == it }
+        setup(if (confirmed == null) slot else update(slot, confirmed, replace = false), confirmed)
     }
 
     private suspend fun registerAddress(): String {
@@ -472,23 +411,21 @@ internal class PhoneAlerts private constructor(context: Context) {
         } ?: throw IOException("phone address unconfirmed")
     }
 
-    suspend fun connect(generation: String) {
-        try {
-            manager.prepareChannels()
-            val fid = registerAddress()
-            changes.withLock {
-                if (FirebaseInstallations.getInstance().id.await() != fid) throw IOException("phone address changed")
-                val slot = read()
-                if (registered.value != fid) throw IOException("phone address changed")
-                val observed = if (slot.generation == generation) update(slot, fid, replace = true) else slot
-                present(observed, fid)
+    suspend fun connect(generation: String, replace: Boolean): PhoneSetup? {
+        manager.prepareChannels()
+        val fid = registerAddress()
+        return changes.withLock {
+            if (FirebaseInstallations.getInstance().id.await() != fid || registered.value != fid) {
+                throw IOException("phone address changed")
             }
-        } catch (_: SignInRequired) {
-            changes.withLock { failed(SetupRepair.SIGN_IN) }
-        } catch (_: IOException) {
-            changes.withLock { failed(SetupRepair.RETRY) }
-        } catch (_: IllegalStateException) {
-            changes.withLock { failed(SetupRepair.RETRY) }
+            val current = read()
+            if (current.generation != generation || (!replace && current.id != null && current.id != id)) {
+                return@withLock setup(current, fid)
+            }
+            val observed = update(current, fid, replace)
+            setup(observed, fid)?.let {
+                if (replace && it.movesAlerts) it.copy(repair = SetupRepair.RETRY) else it
+            }
         }
     }
 
@@ -497,6 +434,90 @@ internal class PhoneAlerts private constructor(context: Context) {
 
         fun get(context: Context): PhoneAlerts = instance ?: synchronized(this) {
             instance ?: PhoneAlerts(context.applicationContext).also { instance = it }
+        }
+    }
+}
+
+@Composable
+internal fun PhoneEnrollment(
+    resumed: Boolean, authRevision: Int, history: ChatHistory,
+    content: @Composable (PhoneSetup?, () -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    val (_, report) = LocalProblem.current
+    val phone = remember(context) { PhoneAlerts.get(context) }
+    val scope = rememberCoroutineScope()
+    var setup by remember(authRevision) { mutableStateOf<PhoneSetup?>(null) }
+    var permissionGeneration by rememberSaveable(authRevision) { mutableStateOf<String?>(null) }
+    var permissionMoves by rememberSaveable(authRevision) { mutableStateOf(false) }
+
+    suspend fun connect(generation: String, move: Boolean) {
+        val moving = if (move) PhoneSetup(generation, true, moving = true) else null
+        setup = moving
+        try {
+            setup = phone.connect(generation, replace = move)
+        } catch (error: SignInRequired) {
+            history.rejectAccess(error)
+        } catch (error: ViewerUpdateRequired) {
+            history.rejectAccess(error)
+        } catch (_: IOException) {
+            setup = moving?.copy(moving = false, repair = SetupRepair.RETRY)
+        } catch (_: IllegalStateException) {
+            setup = moving?.copy(moving = false, repair = SetupRepair.RETRY)
+        }
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val generation = permissionGeneration
+        permissionGeneration = null
+        if (generation != null) {
+            if (granted) scope.launch { connect(generation, permissionMoves) }
+            else setup = PhoneSetup(null, false, SetupRepair.SETTINGS)
+        }
+    }
+
+    suspend fun enroll(action: PhoneSetup) {
+        val generation = action.generation ?: return
+        if (phone.hasPermission()) connect(generation, action.movesAlerts)
+        else if (phone.asked) setup = PhoneSetup(null, false, SetupRepair.SETTINGS)
+        else if (phone.recordPrompt()) {
+            permissionGeneration = generation
+            permissionMoves = action.movesAlerts
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val signedIn = history.latest.received && !history.latest.authorityLost
+    LaunchedEffect(resumed, signedIn, authRevision) {
+        if (!signedIn) setup = null
+        if (!resumed || !signedIn || permissionGeneration != null || setup?.moving == true) return@LaunchedEffect
+        try {
+            val action = phone.refresh()
+            setup = action
+            if (action != null && !action.movesAlerts && action.repair == null) enroll(action)
+        } catch (error: SignInRequired) {
+            history.rejectAccess(error)
+        } catch (error: ViewerUpdateRequired) {
+            history.rejectAccess(error)
+        } catch (_: IOException) {
+            // Check again at the next resume.
+        } catch (_: IllegalStateException) {
+            // Firebase is unavailable.
+        }
+    }
+
+    content(setup) {
+        val action = setup
+        if (action?.repair == SetupRepair.SETTINGS) {
+            try {
+                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                report(null)
+            } catch (_: ActivityNotFoundException) {
+                report("could not open notification settings")
+            }
+        } else if (action != null && action.movesAlerts && !action.moving && permissionGeneration == null) {
+            scope.launch { enroll(action) }
         }
     }
 }

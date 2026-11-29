@@ -23,7 +23,7 @@ serves it quoted (rig/README.md).
 | `alerts-unclaimed` | this phone not enrolled, the slot empty | 21, first case |
 | `alerts-elsewhere` | the slot held by another installation | 21, second case |
 | `todo-unfolded-survives` | the day's conversation with the expense claim's history; fifteen todos; `expense claim for the october conference` mid-list with long notes, a weekly check and two results, one with a drive file | 18, unfolded todo |
-| `hours-dense-day` | twenty-two todos in all six sections (long titles; overdue, blocked and doing-now due work; a date next year); six owed rows: replies in all three rendered forms, one from yesterday, a gmail workspace block, and one from 22 oct on the conversation's second page; a daily briefing with 54 results, so its results and the conversation each take two pages; a long home slug; alerts held elsewhere | 17 |
+| `hours-dense-day` | twenty-two todos in all six sections (long titles; overdue, blocked and doing-now due work; a date next year); five owed replies in all three rendered forms, one from yesterday and one from 22 oct on the conversation's second page; a daily briefing with 54 results, so its results and the conversation each take two pages; a long home slug; alerts held elsewhere | 17 |
 
 ## sequences
 
@@ -104,13 +104,11 @@ list exactly those.
 |---|---|---|
 | `14:05` | `needs_input`, no context; every scenario with owed rows | `i need one detail: which seminar, the reading group or the methods seminar?` |
 | `13:20` | `needs_input`, context opening with bold, its citations in the next paragraph; dense day | `two plumbers can come before the 10th: orchard lane plumbing on wednesday 2 december in the morning, £85 call-out, and kilnworth heating on monday 7 december in the afternoon, £70 call-out but £20 more per hour after the first.` |
-| `11:42` | workspace block, gmail, `verify`, `label_still_present`; dense day | `gmail · unlabel message: jarvis’s label is still on the message. take it off in gmail` |
 | `09:12` | `needs_input`, context with a table; every scenario with owed rows | `two morning flights reach friday's review in time and cost the same.` |
 | `27 nov` | `partial`; dense day | `partial result — the october gas bill is not in your mail yet` |
 | `22 oct` | `needs_input`, short context, second page; dense day | `two tuners nearby take january bookings: one on weekday evenings, one on saturday mornings.` |
 
-the block's text, `gmail hit a problem checking for new mail.`, is its entry
-in the stream, not its title.
+the dated gmail history appears in the conversation.
 
 ## what the conversations leave thin
 

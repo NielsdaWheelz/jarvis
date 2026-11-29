@@ -58,12 +58,13 @@ from jarvis.read_tools import (
     text_preview,
 )
 from jarvis.work_tools import NotFound
+from jarvis.workspace_write_models import CatalogWriteReceipt
 
 RECEIPT_READ_ID = ToolId("receipt.read")
 RESULT_BYTES = 65_536
 type Offset = Annotated[int, Field(ge=0, le=2**53 - 1)]
 type Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-type Part = Literal["arguments", "result", "reply"]
+type Part = Literal["arguments", "result", "reply", "google_response"]
 type Cursor = Annotated[str, Field(min_length=1, max_length=100)]
 
 
@@ -157,7 +158,8 @@ SPEC = ToolSpec[ReceiptInput, ReceiptResult, Failure](
     summary="page or open original tool observations for a delivered request.",
     documentation=PromptDocument(
         "list up to 50 at a time. previews locate originals. open arguments, result "
-        "or reply by byte range, or select worker_answer by the exact job id. "
+        "or reply by byte range. google_response opens a Google write's complete "
+        "provider acknowledgement. select worker_answer by the exact job id. "
         "use the digest on continuation. counts alone "
         "establish no coverage."
     ),
@@ -260,7 +262,10 @@ def _entry(row: RowMapping, result: dict[str, Any] | None) -> Entry:
         if (
             isinstance(value, dict)
             and row["implementation_revision"]
-            == ("jarvis-" + str(row["tool_id"]).replace(".", "-") + "-workspace-v1")
+            in {
+                "jarvis-" + str(row["tool_id"]).replace(".", "-") + suffix
+                for suffix in ("-workspace-v1", "-workspace-v2")
+            }
             and row["tool_id"]
             in {
                 "gmail.search",
@@ -530,7 +535,22 @@ async def _read(
         )
         if row is None:
             raise DeclaredToolFailure(NotFound(), actual_attempts=0)
-        if target.part == "reply":
+        if target.part == "google_response":
+            content = None
+            if row["tool_id"] == "workspace.write" and row["action_id"] is not None:
+                stored = await recorded_action(connection, row["action_id"])
+                if (
+                    stored
+                    and stored.result
+                    and (
+                        stored.status == "succeeded"
+                        or stored.result.get("type") == "workspace_ack_v1"
+                    )
+                ):
+                    content = CatalogWriteReceipt.model_validate(
+                        stored.result["value"]
+                    ).response_text.encode()
+        elif target.part == "reply":
             text = None if row["reply"] is None else row["reply"]["wire_text"]
             content = None if text is None else text.encode()
         elif target.part == "result":
@@ -547,7 +567,7 @@ def receipt_family(owner: JarvisOwner) -> ToolFamily:
         spec=SPEC,
         execute=Available(partial(_read, owner)),
         replay_policy=ReplayPolicy.ReDispatchable,
-        implementation_revision="jarvis-receipt-read-v3",
+        implementation_revision="jarvis-receipt-read-v4",
         policy_epoch=PolicyEpoch("jarvis-receipt-v1"),
         policy_inputs={
             "scope": "live-delivered-causal-component",

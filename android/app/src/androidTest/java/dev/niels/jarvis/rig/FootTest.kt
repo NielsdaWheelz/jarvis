@@ -12,7 +12,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -231,66 +230,6 @@ class FootTest {
         }
     }
 
-    // test 11 (conversation/google-asks-on-every-leaf: google's round is open for 118 s from launch).
-
-    @Test fun consentIsOneLineOnEachLeaf() {
-        startTheRound()
-        for (name in listOf("conversation", "hours", "shelf")) {
-            if (name == "conversation") waitFor("the conversation, the page at cold start") { selected(name) } else leaf(name)
-            waitFor("the consent line on $name") { find(consentLine).size == 1 }
-            // one consent read (1.5 s).
-            holds(until = SystemClock.elapsedRealtime() + 1_500) {
-                assertEquals("consent lines on $name", 1, find(consentLine).size)
-                assertEquals("the consent line's state on $name", "collapsed", one(consentLine).state())
-                assertEquals("google's prompt on $name with the line collapsed", 0, find(showing("Allow Jarvis to create this event?")).size)
-                assertEquals("google's choices on $name with the line collapsed", 0, find(spoken("Allow once")).size)
-            }
-        }
-    }
-
-    @Test fun aChoicePostsItsValue() {
-        startTheRound()
-        // scenarios.md: the choice's turn waits for the block's shown report, so the two turns land in that order. the
-        // round opens after it, since the open panel takes room from the stream and the report needs the block on screen.
-        waitFor("the shown report carrying the round's block") { rig.journal.any { it.path == "/api/shown" && roundBlock in it.body.utf8() } }
-        rig.after("POST $round", "conversation/google-asks-on-every-leaf-answered")
-        openTheRound()
-        click(spoken("Allow once"))
-        waitFor("the choice posted") { posts().isNotEmpty() }
-        holds(until = SystemClock.elapsedRealtime() + 3_000) { assertEquals("posts to google's round", 1, posts().size) }
-        assertEquals("the posted choice", "ALLOW_ONCE", JSONObject(posts().single().body.utf8()).getString("choice"))
-    }
-
-    @Test fun backCollapsesConsentAndPostsNothing() {
-        startTheRound()
-        for (name in listOf("conversation", "hours")) {
-            if (name == "hours") leaf(name)
-            openTheRound()
-            rig.back()
-            waitFor("back collapsing the consent line on $name", millis = 5_000) {
-                one(consentLine).state() == "collapsed" && find(spoken("Allow once")).isEmpty()
-            }
-            assertTrue("back left $name", selected(name))
-            // two consent reads.
-            holds(until = SystemClock.elapsedRealtime() + 3_000) { assertEquals("posts to google after back on $name", 0, posts().size) }
-        }
-    }
-
-    @Test fun noNodeSaysCancel() {
-        startTheRound()
-        for (name in listOf("conversation", "hours", "shelf")) {
-            if (name != "conversation") leaf(name)
-            waitFor("the consent line on $name") { find(consentLine).size == 1 }
-            rig.look { assertEquals("nodes saying cancel on $name, the line collapsed", emptyList<String>(), sayingCancel()) }
-            openTheRound()
-            holds(until = SystemClock.elapsedRealtime() + 1_500) {
-                assertEquals("nodes saying cancel on $name, google's question open", emptyList<String>(), sayingCancel())
-            }
-            click(consentLine)
-            waitFor("the consent line collapsed again on $name", millis = 5_000) { one(consentLine).state() == "collapsed" }
-        }
-    }
-
     // test 14, the tail's half (conversation/tail-says-owner-work: presence reads received, mail, mail, calendar).
 
     @Test fun ownerWorkWordsAppearOnlyInTheTail() {
@@ -303,8 +242,8 @@ class FootTest {
             for (words in ownerWork) {
                 val (tops, requestEnds) = rig.look {
                     val nodes = rig.nodes(merged = false)
-                    nodes.filter { words in it.words() }.map { it.positionInRoot.y } to
-                        nodes.filter { request in it.words() }.map { it.positionInRoot.y + it.size.height }
+                    nodes.filter { words in it.words() }.map { it.unclippedInRoot.top } to
+                        nodes.filter { request in it.words() }.map { it.unclippedInRoot.bottom }
                 }
                 if (tops.isEmpty()) continue
                 assertEquals("nodes showing $words", 1, tops.size)
@@ -397,8 +336,8 @@ class FootTest {
             val fields = nodes.filter { it.label() == "to jarvis" }
             val field = fields.singleOrNull()
             Look(SystemClock.elapsedRealtime(), fields.size, field?.typed() ?: "", field?.readOnly() == true, field?.state(),
-                nodes.filter { words in it.words() }.map { it.positionInRoot.y },
-                nodes.filter { aboveTheSend in it.words() }.singleOrNull()?.let { it.positionInRoot.y + it.size.height })
+                nodes.filter { words in it.words() }.map { it.unclippedInRoot.top },
+                nodes.filter { aboveTheSend in it.words() }.singleOrNull()?.let { it.unclippedInRoot.bottom })
         }
         assertEquals("frames without exactly one field", emptyList<Long>(), looks.filter { it.fields != 1 }.map { it.atMillis })
         val puts = rig.journal.filter { it.method == "PUT" }
@@ -425,36 +364,20 @@ class FootTest {
         waitFor("the docket") { find(docket).size == 1 }
     }
 
-    private fun startTheRound() {
-        rig.after("POST /api/shown", "conversation/google-asks-on-every-leaf-shown")
-        rig.start("conversation/google-asks-on-every-leaf")
-    }
-
-    private fun openTheRound() {
-        waitFor("the consent line") { find(consentLine).size == 1 }
-        click(consentLine)
-        waitFor("google's question open", millis = 5_000) { one(consentLine).state() == "expanded" && find(spoken("Allow once")).size == 1 }
-    }
-
     // docket-cycles-owed's owed rows, by words only the stream shows for each (the docket may show its title as text),
     // and words of the title the docket gives it.
     private val referee = "should i draft the first section tonight, or wait for your notes?"
     private val owed = mapOf(
         referee to "the referee report is due monday, and nothing is written yet.",
-        "gmail hit a problem checking for new mail." to "jarvis’s label is still on the message",
-        "calendar operation blocked." to "google’s question expired before you answered",
+        "which visit should i book?" to "the plumber offered two appointments.",
+        "which morning should i request?" to "ines can move the supervision.",
     )
-    private val round = "/api/workspace/approvals/badcddd1-5f99-5df9-b9ad-e94c12adbcbe"
-    private val roundBlock = "3da08999-169a-5be9-ace6-79479806d52d"
-    private val consentLine = spoken("google is waiting")
     private val docket = SemanticsMatcher("the docket's row") { it.label().startsWith("needs a reply") && SemanticsActions.OnClick in it.config }
 
     private fun docketRow(): String {
         val label = one(docket).label()
         return owed.entries.singleOrNull { label.contains(it.value) }?.key ?: run { fail("the docket names no owed row: $label"); "" }
     }
-
-    private fun posts() = rig.journal.filter { it.method == "POST" && it.path.startsWith("/api/workspace/approvals/") }
 
     // the app.
 
@@ -511,7 +434,7 @@ class FootTest {
     // the y of each of the owed day's owner rows and progress notes that is drawn.
     private fun tops(): Map<String, Float> = rig.look {
         val nodes = rig.nodes(merged = false)
-        recreationRows.mapNotNull { words -> nodes.firstOrNull { words in it.words() && drawn(it) }?.let { words to it.positionInRoot.y } }.toMap()
+        recreationRows.mapNotNull { words -> nodes.firstOrNull { words in it.words() && drawn(it) }?.let { words to it.unclippedInRoot.top } }.toMap()
     }
 
     // none is owed, so the docket never shows their words.
@@ -534,20 +457,11 @@ class FootTest {
     }
 
     // every drawn text and where it is: what moves while a leaf settles or a list scrolls.
-    private fun layout() = rig.look { rig.nodes(merged = false).filter { it.words().isNotEmpty() && drawn(it) }.map { it.words() to it.positionInRoot } }
+    private fun layout() = rig.look { rig.nodes(merged = false).filter { it.words().isNotEmpty() && drawn(it) }.map { it.words() to it.unclippedInRoot } }
 
     private fun onScreen(words: String) = rig.look { rig.nodes(merged = false).any { words in it.words() && drawn(it) } }
 
     private fun drawn(node: SemanticsNode) = node.layoutInfo.isPlaced && !node.boundsInRoot.isEmpty
-
-    private fun sayingCancel(): List<String> = find(SemanticsMatcher("anything") { true }).flatMap { node ->
-        val config = node.config
-        listOfNotNull(
-            node.words(), node.typed(), node.label(), config.getOrNull(SemanticsProperties.StateDescription),
-            config.getOrNull(SemanticsProperties.PaneTitle),
-            config.getOrNull(SemanticsActions.OnClick)?.label, config.getOrNull(SemanticsActions.OnLongClick)?.label,
-        ) + config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
-    }.filter { it.contains("cancel", ignoreCase = true) }
 
     private fun spoken(label: String) = SemanticsMatcher("spoken \"$label\"") { it.label() == label }
 

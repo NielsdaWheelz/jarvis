@@ -15,7 +15,7 @@
       "then": [
         {
           "status": 200,
-          "etag": "fada36a00031731b550f9fd0c8d6b5777889c0c2ce765e47e49f0d8667bdfafc",
+          "etag": "3c1708efad8f6da2fbc7ab976b4d54178b0510fef854bc09e82acc7b93c5dec3",
           "body": "presence.json"
         }
       ]
@@ -30,11 +30,11 @@
       ]
     },
     {
-      "on": "GET /api/messages/e49a6460-3165-5f39-aa43-44356dcec979",
+      "on": "GET /api/messages/24f876af-03a6-5bd4-ae92-b3ea570aa668",
       "then": [
         {
           "status": 200,
-          "body": "message-fr-move-block.json"
+          "body": "message-supervision-wait.json"
         }
       ]
     },

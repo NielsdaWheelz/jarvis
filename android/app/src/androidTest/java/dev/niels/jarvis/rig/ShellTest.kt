@@ -1,6 +1,8 @@
 package dev.niels.jarvis.rig
 
 import android.os.SystemClock
+import android.util.AtomicFile
+import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -14,6 +16,8 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.lifecycle.Lifecycle
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
 import dev.niels.jarvis.AccessLoginActivity
 import java.time.Instant
 import java.time.ZoneId
@@ -167,9 +171,6 @@ class ShellTest {
     @Test fun owedShowsItsMarkAndLegend() =
         head("presence-owed", "jarvis is waiting on you", legend = "waiting on you")
 
-    @Test fun owedToGoogleShowsTheOwedMarkAndLegend() =
-        head("presence-owed-google", "jarvis is waiting on you", legend = "waiting on you")
-
     @Test fun outOfQuotaShowsItsMarkAndReset() = head(
         "presence-standby-quota", "jarvis is out of quota, reset reported 1 december 09:00",
         legend = "out of quota · reset reported 1 dec 09:00",
@@ -282,6 +283,13 @@ class ShellTest {
         rig.start("shell/signed-out", session = false)
         returnFromLogin()
         awaitSignedOut()
+        val field = hasContentDescription("to jarvis")
+        rig.tap(field)
+        rig.type(field, "write this while signed out")
+        rig.waitUntil("signed-out words persist locally") {
+            nodes(field).singleOrNull()?.config?.getOrNull(SemanticsProperties.EditableText)?.text == "write this while signed out" &&
+                runCatching { JSONObject(savedDraft()).getString("text") }.getOrNull() == "write this while signed out"
+        }
     }
 
     @Test fun resumingAfterTheReturnRecordsNoSecondLogin() {
@@ -308,11 +316,91 @@ class ShellTest {
     }
 
     @Test fun aViewerUpdateShowsNoControl() {
-        rig.start("shell/update-required")
+        val field = hasContentDescription("to jarvis")
+        val words = "keep my passport renewal"
+        rig.start("conversation/full-foot", link = "/t/ecb53fad-4170-5164-bdac-b2cf8d3cf5fe")
+        rig.tap(hasContentDescription("write to jarvis about renew passport"))
+        rig.share("passport-photo.jpg")
+        rig.waitUntil("the attached photo") { nodes(shows("passport-photo.jpg")).any { it.isDisplayed() } }
+        rig.tap(field)
+        rig.type(field, words)
+        rig.keyboardDown()
+        rig.serve("shell/held-before-update")
+        rig.tap(hasContentDescription("send"))
+        val retry = hasContentDescription("send again")
+        rig.waitUntil("the held draft can retry the original submission") {
+            nodes(retry).any { SemanticsProperties.Disabled !in it.config }
+        }
+        val write = rig.journal.single { it.method == "PUT" }
+        val id = write.path.substringAfterLast('/')
+        assertTrue("the same submission's receipt was checked", rig.journal.any { it.path == "/api/submissions/$id" })
+        val before = savedDraft()
+        val persisted = JSONObject(before)
+        assertEquals(id, persisted.getString("id"))
+        assertTrue(persisted.getBoolean("held"))
+        assertEquals("ecb53fad-4170-5164-bdac-b2cf8d3cf5fe", persisted.getJSONObject("ref").getString("id"))
+        assertEquals("passport-photo.jpg", persisted.getJSONArray("files").getJSONObject(0).getString("name"))
+        val positions = rig.look { listOf(retry, field).map { rig.shownOnScreen(nodes(it).single()).center } }
+
+        rig.serve("shell/update-required")
         rig.waitUntil("the page says update jarvis to continue") { nodes(hasText(updateWords)).isNotEmpty() }
-        // the foot stays (§3): the index and the composer are its controls. head, page and the foot's upper rows
-        // lie above the composer's field; in this scenario only the page could put a control there.
-        during(4_000) { assertEquals("controls above the foot's field", emptyList<String>(), controlsAboveTheField()) }
+        for (position in positions) rig.tap(position)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            instrumentation.sendKeySync(KeyEvent(0, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_ENTER, 0, KeyEvent.META_CTRL_ON))
+        }
+        during(3_500) {
+            assertEquals("no tap or keyboard shortcut submits after a 426", listOf(write), rig.journal.filter { it.method == "PUT" })
+            val actions = pressable or SemanticsMatcher.keyIsDefined(SemanticsActions.SetText) or
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
+            assertEquals("controls on the page or foot", emptyList<String>(), rig.look {
+                rig.nodes(actions, merged = false).map { said(it).joinToString(" / ") }
+            })
+            for (visible in listOf(words, "passport-photo.jpg", "no receipt yet")) {
+                assertTrue("retained in the inert foot: $visible", nodes(shows(visible)).any { it.isDisplayed() })
+            }
+            assertTrue("the bound todo remains visible", nodes(hasContentDescription("about a todo") or hasContentDescription("about renew passport")).any { it.isDisplayed() })
+        }
+        assertEquals("preserved durable held draft, including the submission identity", before, savedDraft())
+    }
+
+    @Test fun anOrdinaryMessageRefusedOnRetryRequiresTheViewerUpdate() {
+        val field = hasContentDescription("to jarvis")
+        rig.start("shell/held-before-update")
+        rig.tap(field)
+        rig.type(field, "this submission keeps its identity")
+        rig.keyboardDown()
+        rig.tap(hasContentDescription("send"))
+        val retry = hasContentDescription("send again")
+        rig.waitUntil("missing receipt enables retry") { nodes(retry).any { SemanticsProperties.Disabled !in it.config } }
+        val before = savedDraft()
+        rig.tap(retry)
+        rig.waitUntil("the server refused this retry") { rig.journal.any { it.method == "PUT" && it.served?.status == 426 } }
+        rig.waitUntil("an ordinary PUT refusal stops the viewer") {
+            nodes(hasText(updateWords)).isNotEmpty() && nodes(retry).isEmpty() && nodes(field).isEmpty()
+        }
+        assertEquals(before, savedDraft())
+        assertEquals(listOf(503, 426), rig.journal.filter { it.method == "PUT" }.map { it.served?.status })
+    }
+
+    @Test fun transientHistoryFailuresKeepTheViewerUpdateUntilASuccess() {
+        rig.start("shell/update-recovers")
+        rig.waitUntil("the update requirement") { nodes(hasText(updateWords)).any { it.isDisplayed() } }
+        rig.waitUntil("the two failed reads pass and history recovers", 25_000) {
+            val reads = rig.journal.filter { it.path == "/api/messages" }
+            if (reads.any { it.served?.status == 200 }) return@waitUntil true
+            assertTrue("update requirement during the failed reads", nodes(hasText(updateWords)).any { it.isDisplayed() })
+            false
+        }
+        rig.waitUntil("the first successful history read restores the conversation") {
+            nodes(hasText(updateWords)).isEmpty() && nodes(hasContentDescription("to jarvis")).any { it.isDisplayed() }
+        }
+        assertEquals(listOf(426, 503, 503, 200), rig.journal.filter { it.path == "/api/messages" }.take(4).map { it.served?.status })
+    }
+
+    private fun savedDraft(): String {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        return AtomicFile(context.noBackupFilesDir.resolve("draft/draft.json")).readFully().decodeToString()
     }
 
     // §10.22: a failed drive read shows its words and again; again re-reads. drive-fails-then-answers answers
@@ -432,7 +520,7 @@ class ShellTest {
 
     // the left edge of each conversation row in view, its leftmost node found by its words: it moves only with the pager.
     private fun rowLefts(): Map<String, Float> = rig.look {
-        rows.mapNotNull { row -> nodes(shows(row)).filter(::inView).minOfOrNull { it.positionInRoot.x }?.let { row to it } }.toMap()
+        rows.mapNotNull { row -> nodes(shows(row)).filter(::inView).minOfOrNull { it.unclippedInRoot.left }?.let { row to it } }.toMap()
     }
 
     // placed, and some of it inside the window: a row composed ahead of the scroll is neither.
@@ -478,14 +566,6 @@ class ShellTest {
     }
 
     private fun sayings(words: Regex) = rig.look { rig.nodes().flatMap(::said).filter { words.containsMatchIn(it) } }
-
-    // every pressable node whose bottom lies above the top of the foot's field, the lowest editable node; with no
-    // field, every pressable node.
-    private fun controlsAboveTheField(): List<String> = rig.look {
-        val top = nodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)).maxOfOrNull { it.boundsInRoot.top }
-            ?: Float.POSITIVE_INFINITY
-        nodes(pressable).filter { it.boundsInRoot.bottom <= top }.map { said(it).joinToString(" / ") }
-    }
 
     // [check] at every poll for [millis]: a negative claim over a window.
     private fun during(millis: Long, check: () -> Unit) {

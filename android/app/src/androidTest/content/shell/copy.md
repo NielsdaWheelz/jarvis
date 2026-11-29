@@ -65,7 +65,8 @@ paper unit owns their inks.
 
 nothing else is announced by the head: not activity, beats, elapsed time,
 workers or queue counts (0126:149-151). arrivals are the conversation's
-announcer (0125).
+announcer (0125). the head reports pause and resume through presence.
+the explicit control and its receipt status live in the foot.
 
 `{activity}`, 0126's words, unchanged:
 
@@ -136,10 +137,14 @@ the selected sort carries the state.
 | --- | --- | --- |
 | page, signed out (sign-in abandoned) | `signed out` | |
 | page, signed out, its one sort | `exit` | `sign in` |
-| page, update required (a 426) | `update jarvis to continue`; nothing pressable | |
+| page, update required (any 426, including an ordinary draft put) | `update jarvis to continue`; nothing in the page or foot is pressable | |
 
-the foot stays in both. the head shows its own state beside them (signed out:
-`not heard yet` or `last heard {at}`).
+signed out keeps the local draft and the sign-in route. update required
+keeps the draft, its files, reference and receipt state visible with
+their existing identity. the foot is inert. taps and ctrl-enter cannot
+send or retry. only a successful authorized reread restores interaction.
+a 503 leaves the update words and the foot as they were. the head still
+reports its own state.
 
 ## first load and failed reads
 
@@ -159,7 +164,7 @@ that drive answers, and neither borrows presence's verbs.
 | the same, old content kept | `jarvis did not answer · checked {at}` | |
 | the same, on a read that is not polled | the row above that applies, then `again` | `again`: `try again` |
 | on drive, a 502 `drive_unavailable`: jarvis answered, and google failed or gave it nothing it could use (home_drive.py:178, 242-246, 430, 468) | `google drive did not answer`, with ` · checked {at}` when old content is kept; then `again` | `again`: `try again` |
-| an answer this phone cannot use: a 4xx other than 401, 403, 404 and 426 that no more specific row names, or a body its parser refuses. a more specific row wins: drive's own for 400, 409, 413, 415, 424 and 429 (shelf/copy.md, drive problems); Drafts.kt's for a send, its 409 and its refusals 400, 413, 422 and 426 (Drafts.kt:311-322); the conversation's for a block's remedy and google's question | `jarvis sent an answer this phone cannot use`, with ` · checked {at}` when old content is kept; never `again` | |
+| an answer this phone cannot use: a 4xx other than 401, 403, 404 and 426 that no more specific row names, or a body its parser refuses. a more specific row wins: drive's own for 400, 409, 413, 415, 424 and 429 (shelf/copy.md, drive problems); Drafts.kt's for a send, its 409 and its refusals 400, 413 and 422 (Drafts.kt:311-322); the foot's typed control has its own receipt words (conversation/copy.md) | `jarvis sent an answer this phone cannot use`, with ` · checked {at}` when old content is kept; never `again` | |
 | a 404 (the thing is gone) | the owning unit's words, e.g. `this todo is no longer available` (hours), `source unavailable` (shelf); no `checked`, no `again` | |
 | a stale drive cursor | the shelf's words, then `again` | `again`: `start the listing over` |
 | on drive, a changed file version (409, a file's stale cursor) or a rate limit (429, it lifts) | the shelf's words, then `again` | `again`: `try again` |
@@ -170,7 +175,7 @@ cursor (R4), and on drive a changed version (409) and a rate limit (429),
 which are of the same kind (the lead). a definitive answer shows its words
 alone: for a read, a 404's words, the update page for a 426, the
 unusable-answer row, or drive's own words for a 400, 413, 415 or 424; for a
-send's 400, 413, 422 or 426, Drafts.kt's own words (R11). 401 and 403 reach
+send's 400, 413 or 422, Drafts.kt's own words (R11). 401 and 403 reach
 none of these rows: a refused read reports to `ChatHistory.rejectAccess`
 (§5.4), and the page reads `signed out`.
 

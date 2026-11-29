@@ -1,23 +1,6 @@
 {
   "items": [
     {
-      "id": "d195d2f1-8bd7-57bc-9332-2243e3875e31",
-      "role": "assistant",
-      "source": "native_final",
-      "at": "2026-11-28T07:41:12.044508Z",
-      "text": "good morning. three things are open today:\n\n- the referee report is due monday\n- the passport form still needs a photo\n- marta asked whether thursday’s seminar can move",
-      "workspace_block": null,
-      "ref": null,
-      "present": null,
-      "sources": [],
-      "artifact_links": [],
-      "drafts": [],
-      "draft_revision_id": null,
-      "draft_revision_error": null,
-      "files": [],
-      "proposals": []
-    },
-    {
       "id": "1c393c9d-f5cc-5750-9444-51577aa87363",
       "role": "owner",
       "source": "web",
@@ -96,41 +79,13 @@
       "draft_revision_error": null,
       "files": [],
       "proposals": []
-    },
-    {
-      "id": "3da08999-169a-5be9-ace6-79479806d52d",
-      "role": "assistant",
-      "source": "workspace_block",
-      "at": "2026-11-28T14:29:58.409117Z",
-      "text": "calendar operation blocked.",
-      "workspace_block": {
-        "id": "3da08999-169a-5be9-ace6-79479806d52d",
-        "revision": 1,
-        "product": "calendar",
-        "operation": "create_event",
-        "reason": "consent_required",
-        "state": "needs_owner",
-        "remedy": "answer_google",
-        "retry_at": null
-      },
-      "ref": null,
-      "present": null,
-      "sources": null,
-      "artifact_links": [],
-      "drafts": [],
-      "draft_revision_id": null,
-      "draft_revision_error": null,
-      "files": [],
-      "proposals": []
     }
   ],
   "next_before": null,
-  "new": [
-    "3da08999-169a-5be9-ace6-79479806d52d"
-  ],
-  "new_total": 1,
-  "owed": [
-    "3da08999-169a-5be9-ace6-79479806d52d"
-  ],
-  "owed_total": 1
+  "new": [],
+  "new_total": 0,
+  "owed": [],
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
 }

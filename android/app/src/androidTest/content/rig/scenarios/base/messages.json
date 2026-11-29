@@ -1,1 +1,10 @@
-{ "items": [], "next_before": null, "new": [], "new_total": 0, "owed": [], "owed_total": 0 }
+{
+  "items": [],
+  "next_before": null,
+  "new": [],
+  "new_total": 0,
+  "owed": [],
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
+}

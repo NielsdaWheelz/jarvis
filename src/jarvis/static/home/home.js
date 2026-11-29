@@ -1,5 +1,4 @@
 import { bindArtifacts } from "./artifacts.js";
-import { approvalForm } from "./approval-form.js";
 import { el, button, link } from "./home-dom.js";
 import { draftPreview, openEditor } from "./mail-editor.js";
 import { bindFiles, drivePath, driveRoute, originStatus } from "./drive.js";
@@ -37,17 +36,8 @@ const mobile = matchMedia("(max-width:720px)");
 const presence = bindPresence({
   request,
   receiptPending: () => Boolean(activeSend) || draft.uncertain,
-  async openOwed(href, control) {
-    if (href) {
-      if (address(href)?.kind === "message") navigate(href);
-      return;
-    }
-    openSidebar(control);
-    if (mobile.matches) $("sidebar-close").focus({ preventScroll: true });
-    const landing = document.activeElement;
-    await poll("workspace approval", workspaceApproval);
-    if (document.activeElement === landing && !$("workspace-approval").hidden)
-      $("workspace-approval").querySelector("button")?.focus();
+  openOwed(href) {
+    if (address(href)?.kind === "message") navigate(href);
   },
   keepBottom: preservePage,
 });
@@ -476,7 +466,7 @@ function discuss(ref, title, origin) {
 }
 async function request(path, { allowServerError = false, ...options } = {}) {
   const headers = new Headers(options.headers);
-  headers.set("X-Jarvis-Viewer-Contract", "one-main-v1");
+  headers.set("X-Jarvis-Viewer-Contract", "one-main-v2");
   const response = await fetch(path, { redirect: "manual", cache: "no-store", ...options, headers });
   if (response.type === "opaqueredirect" || [401, 403].includes(response.status)) {
     if (!loginRequired) {
@@ -490,7 +480,7 @@ async function request(path, { allowServerError = false, ...options } = {}) {
       inspection.close();
       files.close();
       artifacts.leave();
-      for (const id of ["object", "object-tools", "location", "todo-list", "messages", "workspace-approval"])
+      for (const id of ["object", "object-tools", "location", "todo-list", "messages"])
         $(id).replaceChildren();
       $("todo-empty").hidden = true;
       attention.clearProjection();
@@ -758,69 +748,10 @@ function apparatus(rows) {
 
 function workspaceBlock(block) {
   const group = el("section", undefined, "proposal");
-  const state = {
-    resolved: block.reason === "target_observed" ? "google verified the change" : "resolved",
-    checking: "checking with google",
-    superseded: {
-      consent_expired: "google’s request expired",
-      source_changed: "the workspace connection changed. start a fresh request",
-      uncertain: "the original change is still unconfirmed",
-      target_observed: "the intended state is visible now. the original change is still unconfirmed",
-      target_differs: "the current state differs. the original change is still unconfirmed",
-    }[block.reason] || "this request is no longer current",
-    denied: {
-      denied: "request denied",
-      policy_block: "google blocked this under its policy",
-      screened: "some content was withheld",
-      withheld: "google withheld content",
-      partial: "some results were unavailable",
-      not_found: "google could not confirm that this item is available",
-      exhausted: "couldn’t complete this after retrying",
-    }[block.reason] || "this operation is unavailable",
-    waiting: block.reason === "approval_busy" ? "another google choice is open. this will retry after it closes"
-      : "retrying " + (block.retry_at ? time(block.retry_at) : "when google is available"),
-    needs_owner: {
-      reconnect: "reconnect " + block.product + " to jarvis, then retry",
-      answer_google: block.reason === "consent_expired" ?
-        "google’s choice expired. resume to ask again" : "google needs a choice before this can continue",
-      verify: block.reason === "label_still_present" ?
-        "remove jarvis’s pending label from the affected message in gmail, then verify" :
-        "the original result still needs verification",
-    }[block.remedy],
-  }[block.state];
-  group.append(el("div", block.product + " · " + block.operation.replaceAll("_", " "), "proposal-title"));
-  const status = el("p", state, "prose");
-  status.setAttribute("role", "status");
-  group.append(status);
-  if (block.state !== "needs_owner") return group;
-  const submission = crypto.randomUUID();
-  const control = button({
-    reconnect: "check connection",
-    answer_google: "resume " + block.product,
-    verify: "verify result",
-  }[block.remedy] || "resume", async () => {
-    control.disabled = true;
-    try {
-      await request("/api/workspace/blocks/" + block.id + "/resume", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ revision: block.revision, submission_id: submission }),
-      });
-      status.textContent = "checking with google";
-    } catch (error) {
-      const form = $("workspace-approval");
-      if (block.remedy === "answer_google" && !form.hidden) {
-        form.querySelector("button")?.focus();
-        status.textContent = "answer google’s open request";
-      } else {
-        status.textContent = error.login ? "sign in to continue" : "couldn’t confirm this request";
-      }
-      control.disabled = false;
-    } finally {
-      refresh();
-    }
-  });
-  group.append(control);
+  group.append(
+    el("div", block.product + " · " + block.operation.replaceAll("_", " "), "proposal-title"),
+    el("p", block.history || "dated google operation", "prose"),
+  );
   return group;
 }
 
@@ -1060,6 +991,41 @@ function merge(items) {
   restoreChatAnchor(anchor);
 }
 
+function showNativePermission(permission) {
+  const node = $("native-permission");
+  if (node.dataset.id === (permission?.id || "")) return;
+  node.dataset.id = permission?.id || "";
+  node.replaceChildren();
+  node.hidden = !permission;
+  if (!permission) return;
+  const label = permission.target ? permission.action + " " + permission.target : permission.action;
+  const description = el("p", label);
+  const status = el("p");
+  status.setAttribute("role", "status");
+  node.append(description, status);
+  for (const option of permission.options) {
+    const control = button(option.label, async () => {
+      for (const item of node.querySelectorAll("button")) item.disabled = true;
+      try {
+        const path = "/api/submissions/" + encodeURIComponent(permission.submission_id) +
+          "/permissions/" + encodeURIComponent(permission.id);
+        const response = await request(path, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ option_id: option.id }),
+        });
+        if (response.ok || response.status === 409) {
+          if (node.dataset.id === permission.id) showNativePermission(null);
+          return;
+        }
+      } catch { /* The owner can retry after reconnecting. */ }
+      if (node.dataset.id !== permission.id) return;
+      status.textContent = "could not send your choice";
+      for (const item of node.querySelectorAll("button")) item.disabled = false;
+    });
+    node.append(control);
+  }
+}
+
 async function messagePage(cursor) {
   const sequence = attention.reading();
   const data = await read("/api/messages" + (cursor ? "?before=" + encodeURIComponent(cursor) : ""),
@@ -1130,6 +1096,8 @@ async function messages(ver, paired) {
     throw error;
   }
 
+  showNativePermission(pages[0].permission);
+  $("agy-queue").hidden = !pages[0].agy_queued;
   if (initial && !latestId) {
     visitOpening = false;
     attention.page(data, data.sequence);
@@ -1981,50 +1949,9 @@ function refresh() {
     refreshTodoRows(true);
   poll("detail", detailRead);
   refreshChat(routeVersion);
-  if (!$("chat").hidden && (!mobile.matches || history.state?.panel)) {
-    poll("workspace approval", workspaceApproval);
-  }
   if (!activeSend && !staging && draft.uncertain) poll("receipt", reconcile);
 }
 
-async function workspaceApproval(ver) {
-  const [approval] = await read("/api/workspace/approvals");
-  if (ver !== routeVersion) return;
-  const node = $("workspace-approval");
-  if (!approval) {
-    node.replaceChildren();
-    node.hidden = true;
-    delete node.dataset.round;
-    return;
-  }
-  if (node.dataset.round === approval.id) return;
-  node.replaceChildren(approvalForm({
-    label: "google approval",
-    prompt: approval.prompt,
-    note: "google · expires " + time(approval.expires_at),
-    choices: approval.choices,
-    async answer(choice, status) {
-      try {
-        const result = await request("/api/workspace/approvals/" + encodeURIComponent(approval.id), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ choice }),
-        });
-        if (!result.ok) throw new Error("approval unavailable");
-        status.textContent = "choice recorded.";
-        return true;
-      } catch (error) {
-        status.textContent = error.login ? "sign in to answer google." :
-          "couldn’t record that choice. checking whether the request is still open.";
-        return false;
-      } finally {
-        refresh();
-      }
-    },
-  }));
-  node.dataset.round = approval.id;
-  node.hidden = false;
-}
 let fieldWidth = 0;
 new ResizeObserver(() => {
   const width = $("message").clientWidth;

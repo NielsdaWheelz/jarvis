@@ -6,7 +6,7 @@
       "then": [
         {
           "status": 200,
-          "etag": "0c8bce59428ef55e2fe93038421139a014e3c07ac4f4829645634fc683fe7180",
+          "etag": "2d6a074ff3999bc277d9c16d6a005b748e0d2476f797ee4920df632ffd620ec2",
           "body": "presence.json",
           "holdMillis": 0
         }
@@ -48,16 +48,6 @@
         {
           "status": 200,
           "body": "message-m31.json",
-          "holdMillis": 0
-        }
-      ]
-    },
-    {
-      "on": "GET /api/messages/c7b1cd4d-6e1f-4fee-bcb0-4342699b13cb",
-      "then": [
-        {
-          "status": 200,
-          "body": "message-k01.json",
           "holdMillis": 0
         }
       ]

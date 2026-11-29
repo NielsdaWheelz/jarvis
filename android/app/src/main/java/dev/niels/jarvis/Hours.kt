@@ -1,62 +1,63 @@
 package dev.niels.jarvis
 
-import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Intent
+import android.app.Activity
 import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.time.Instant
-import kotlinx.coroutines.launch
+import java.time.LocalDate
 import org.json.JSONObject
 
+/** hours' reads, held by the shell for the visit so a return or a recreation shows the last content at once. */
 internal class TodoReads {
     val index = ReadState<JSONObject>()
-    val records = mutableMapOf<String, ReadState<JSONObject>>()
+    val home = ReadState<DiscussionRef.Artifact>()
+    // state, so a title read from here is observed by whoever shows it.
+    val records = mutableStateMapOf<String, ReadState<JSONObject>>()
+    /** a todo's newest page of results, polled while it is unfolded. */
     val results = mutableMapOf<String, ReadState<JSONObject>>()
+    /** older pages, keyed "{todo}?before={cursor}", each read once when the result above it comes into view. */
+    val earlier = mutableStateMapOf<String, ReadState<JSONObject>>()
+
+    /** a todo's title from what is already read, the index first, then its record; never a read of its own. */
+    fun title(id: String): String? =
+        index.data?.objects("items")?.firstOrNull { it.getString("id") == id }?.string("title")
+            ?: records[id]?.data?.optJSONObject("record")?.string("title")
 }
 
+// 0117: the index is the whole active list or it is refused.
 private fun completeIndex(page: JSONObject?): JSONObject {
     val response = page ?: throw IOException("missing todo list")
     val items = response.getJSONArray("items")
@@ -65,326 +66,368 @@ private fun completeIndex(page: JSONObject?): JSONObject {
         val id = items.getJSONObject(i).getString("id")
         if (!canonicalUuid(id) || !ids.add(id)) throw IOException("invalid todo id")
     }
-    if (response.get("offset") != 0 || response.get("total") != ids.size) {
-        throw IOException("incomplete todo list")
-    }
+    if (response.get("offset") != 0 || response.get("total") != ids.size) throw IOException("incomplete todo list")
     return response
 }
 
+private fun words(state: String) = state.replace('_', ' ')
+
+/** what a todo row says after its title, shown and spoken. a section already says part of it (good.md, rule 1). */
+private fun rowEnd(item: JSONObject, section: String?, today: LocalDate): Pair<String, String> {
+    val state = item.getString("state")
+    val date = item.string("due_date")?.let(LocalDate::parse)
+    val dueWords = date?.let { due(it, today) }
+    val dueSaid = date?.let { due(it, today, spoken = true) }
+    val busy = words(state).takeIf { state == "blocked" || state == "doing_now" }
+    return when (section) {
+        "due" -> {
+            val overdue = date != null && date < today
+            val shown = listOfNotNull(if (overdue) "overdue · $dueWords" else dueWords, busy).joinToString(" · ")
+            val spoken = listOfNotNull(dueSaid?.let { "due $it" }, "overdue".takeIf { overdue }, busy)
+            shown to spoken.joinToString(", ")
+        }
+        "next_deadline" -> listOfNotNull(dueWords, busy).joinToString(" · ") to
+            listOfNotNull(dueSaid?.let { "due $it" }, busy).joinToString(", ")
+        // an exact link's row that left the active list: its state, then its date.
+        null -> listOfNotNull(words(state), dueWords?.let { "due $it" }).joinToString(" · ") to
+            listOfNotNull(words(state), dueSaid?.let { "due $it" }).joinToString(", ")
+        else -> (dueWords?.let { "due $it" } ?: "") to (dueSaid?.let { "due $it" } ?: "")
+    }
+}
+
+private typealias Rows = MutableList<Pair<String, @Composable () -> Unit>>
+
 @Composable
-internal fun TodoViewer(
-    exact: String?, reads: TodoReads, api: HomeApi, reload: Pair<Int, Int>, signIn: () -> Unit,
-    navigate: (Route) -> Unit, discuss: (DiscussionRef?) -> Unit,
+internal fun Hours(
+    nav: Nav, api: HomeApi, reload: Pair<Int, Int>, settled: Boolean, visit: List<Route>, reads: TodoReads,
+    presence: Presence, history: ChatHistory, alerts: PhoneSetup?, moveAlerts: () -> Unit,
 ) {
-    var open by rememberSaveable { mutableStateOf(ArrayList(listOfNotNull(exact))) }
-    var cursors by rememberSaveable { mutableStateOf(HashMap<String, String>()) }
+    val context = LocalContext.current
+    val (_, report) = LocalProblem.current
+    val owed = LocalOwed.current
+    val todo = (visit.lastOrNull() as? Route.Todo)?.id
+    var open by rememberSaveable { mutableStateOf(ArrayList(listOfNotNull(todo))) }
+    LaunchedEffect(visit) { if (todo != null && todo !in open) open = ArrayList(open + todo) }
+
     val indexPath = "/api/todos?all=true"
-    reads.index.load(indexPath, reload) { completeIndex(api.read(indexPath)) }
-    val page = reads.index.data
-    val summaries = remember(page) { page?.objects("items").orEmpty().associateBy { it.getString("id") } }
-
-    for (id in (open + listOfNotNull(exact)).distinct()) key(id) {
+    reads.index.load(indexPath, reload, poll = settled) { completeIndex(api.read(indexPath)) }
+    reads.home.load("/api/home", reload, poll = settled) { api.selectedHome() }
+    for (id in open) key(id) {
         val path = "/api/todos/$id"
-        val record = reads.records.getOrPut(id, ::ReadState)
-        record.load(path, reload) { api.read(path) }
-        if (id in open && !(record.received && record.data == null)) {
-            val resultsPath = "$path/results" + (cursors[id]?.let { "?before=${Uri.encode(it)}" } ?: "")
-            reads.results.getOrPut(id, ::ReadState).load(resultsPath, reload) {
-                api.read(resultsPath) ?: throw IOException("results unavailable")
+        reads.records.getOrPut(id, ::ReadState).load(path, reload, poll = settled) { api.read(path) }
+        reads.results.getOrPut(id, ::ReadState).load("$path/results", reload, poll = settled) { api.read("$path/results") }
+    }
+    // older pages of results are read once each, not polled; [todoRows] asks for one when the result above it is
+    // composed.
+    for ((page, state) in reads.earlier) key(page) {
+        val id = page.substringBefore('?')
+        val path = "/api/todos/$id/results?before=${Uri.encode(page.substringAfter("?before="))}"
+        if (id in open) state.load(path, reload) { api.read(path) }
+    }
+    val index = reads.index.data
+    // the owner's day, as the server counts it; the device's until the index answers.
+    val today = index?.string("today")?.let(LocalDate::parse) ?: LocalDate.now()
+    val summaries = remember(index) { index?.objects("items").orEmpty().associateBy { it.getString("id") } }
+    // an exact link to a todo that is no longer active stands above the sections, from its record.
+    val pinned = todo?.takeIf { index != null && it !in summaries }
+    val setOpen: (ArrayList<String>) -> Unit = { open = it }
+
+    val rows: Rows = mutableListOf()
+    rows += "day" to @Composable {
+        BasicText(dayHead(today).replaceFirst(' ', '\n'), Modifier.semantics { heading() }, type.masthead)
+    }
+    if (owed.isNotEmpty()) rows += "owed" to @Composable {
+        BasicText("owed", Modifier.padding(top = 16.dp).semantics { heading() }, type.caps.copy(color = inks.rubric))
+    }
+    for (row in owed) rows += "owed/${row.id}" to @Composable { OwedLine(row, nav) }
+    rows += "home" to @Composable {
+        val home = reads.home.data
+        Column(Modifier.padding(top = 16.dp)) {
+            if (home != null) {
+                val name = home.slug.replace('-', ' ')
+                val route = home.route()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Pressable("home page, $name", { nav.follow(route, name) }, Modifier.weight(1f),
+                        clickLabel = "open the work", copyLink = { copyLink(context, route) }) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            BasicText("home", style = type.caps)
+                            BasicText(" · $name", style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    SortButton(Sort.Exit, "open $name in the browser", {
+                        report(if (Routes.openInBrowser(context as Activity, route)) null else "could not open the browser")
+                    })
+                }
+            }
+            if (reads.home.error != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (home == null) BasicText("home · ", style = type.caps)
+                reads.home.status(opening = "", polled = true)
             }
         }
     }
-
-    val direct = reads.records[exact]
-    val record = direct?.data?.optJSONObject("record")
-    val gone = direct?.received == true && record == null
-    val pinned = exact != null && (exact !in summaries || gone || record?.string("state") in setOf("done", "cancelled"))
-    val resultRows = mutableMapOf<String, JSONObject>()
-    val keys = buildList<String> {
-        fun addTodo(id: String) {
-            add(id)
-            val detail = reads.records[id]
-            if (id !in open || (detail?.received == true && detail.data == null)) return
-            for (result in reads.results[id]?.data?.objects("items").orEmpty()) {
-                val row = "$id/${result.getString("message_id")}"
-                add(row)
-                resultRows[row] = result
-            }
-        }
-        add("heading")
-        if (exact != null && pinned) addTodo(exact)
-        var previous = ""
-        for ((id, summary) in summaries) {
-            if (pinned && id == exact) continue
-            val section = summary.getString("section")
-            if (section != previous) add("section/$section")
-            previous = section
-            addTodo(id)
-        }
-        add("checked")
+    if (index == null) rows += "opening" to @Composable { reads.index.status(opening = "opening todos", polled = true) }
+    else if (summaries.isEmpty() && pinned == null) rows += "empty" to @Composable {
+        BasicText("no active todos", Modifier.padding(top = 16.dp), type.murmur)
     }
+    if (pinned != null) {
+        rows.todoRows(pinned, null, reads.records[pinned]?.data?.optJSONObject("record"), today, open, reads, nav, setOpen)
+    }
+    var previous: String? = null
+    for ((id, item) in summaries) {
+        val section = item.getString("section")
+        if (section != previous) rows += "section/$section" to @Composable {
+            BasicText(words(section), Modifier.padding(top = 20.dp).semantics { heading() }, type.caps)
+        }
+        previous = section
+        rows.todoRows(id, section, item, today, open, reads, nav, setOpen)
+    }
+    if (index != null) rows += "checked" to @Composable {
+        Column(Modifier.padding(top = 20.dp)) {
+            if (reads.index.error != null) reads.index.status(opening = "", polled = true)
+            else reads.index.checked?.let { BasicText("checked ${at(it)}", style = type.murmur) }
+        }
+    }
+    rows += "alerts" to @Composable { AlertLine(alerts, moveAlerts) }
 
-    // the server order may change while another destination is on top.
-    // keep the key and its pixel offset as the visit's saved scroll position.
+    val keys = rows.map { it.first }
     val list = rememberLazyListState()
-    var anchor by rememberSaveable { mutableStateOf(exact ?: "heading") }
-    var offset by rememberSaveable { mutableIntStateOf(0) }
-    var focus by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingFocus by remember { mutableStateOf(focus) }
-    var oldKeys by remember { mutableStateOf(emptyList<String>()) }
-    var restoring by remember { mutableStateOf(true) }
-    var anchorRank by rememberSaveable { mutableIntStateOf(0) }
-    var focusRank by rememberSaveable { mutableIntStateOf(0) }
-    fun nearest(removed: String, rank: Int): String {
-        val pos = oldKeys.indexOf(removed)
-        if (pos < 0) return summaries.keys.elementAtOrNull(rank.coerceAtMost(summaries.size - 1)) ?: "heading"
-        for (distance in 1..oldKeys.size) {
-            for (i in listOf(pos + distance, pos - distance)) {
-                val id = oldKeys.getOrNull(i)
-                if (id != null && (id in summaries || id in resultRows)) return id
+    // an exact link owns a scroll anchor at its trail depth. the rows and their reads belong to the leaf.
+    val scrolls = rememberSaveableStateHolder()
+    val urls = visit.map { Routes.url(it).toString() }
+    val reachable = visit.mapIndexedNotNull { depth, route ->
+        if (route == Route.Todos || route is Route.Todo) urls.take(depth + 1).joinToString("\n") else null
+    }
+    val root = Routes.url(Route.Todos).toString()
+    var retained by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    if (reachable.isNotEmpty()) {
+        SideEffect {
+            if (retained != reachable) {
+                for (dropped in retained) if (dropped != root && dropped !in reachable) scrolls.removeState(dropped)
+                retained = ArrayList(reachable)
             }
         }
-        return "heading"
-    }
-    // a saved result may arrive after the index and its todo summary.
-    val anchorOwner = anchor.substringBefore('/')
-    val anchorContentReady = anchorOwner !in open || (anchorOwner != exact && anchorOwner !in summaries) ||
-        (anchor == anchorOwner && offset == 0) ||
-        (reads.records[anchorOwner]?.settled == true && (reads.results[anchorOwner]?.settled == true ||
-            reads.records[anchorOwner]?.data == null))
-    val directAnchorReady = anchorOwner == exact && anchor in keys && (anchor != exact || offset > 0)
-    SideEffect {
-        if ((page != null || directAnchorReady) && (oldKeys != keys || restoring) && (!restoring || anchorContentReady)) {
-            if (anchor !in keys) {
-                anchor = if (anchorOwner in keys) anchorOwner else nearest(anchor, anchorRank)
-                offset = 0
+        scrolls.SaveableStateProvider(reachable.last()) {
+            var anchor by rememberSaveable { mutableStateOf<String?>(null) }
+            var offset by rememberSaveable { mutableIntStateOf(0) }
+            var rank by rememberSaveable { mutableIntStateOf(0) }
+            var placed by rememberSaveable { mutableStateOf(todo == null) }
+            var restored by remember { mutableStateOf(false) }
+            val todoOf = { key: String ->
+                key.takeUnless { it.startsWith("owed/") || it.startsWith("section/") }?.substringBefore('/')
             }
-            list.requestScrollToItem(keys.indexOf(anchor), offset)
-            focus?.let { control ->
-                val owner = control.substringBefore('/')
-                val missingResult = control != owner && canonicalUuid(control.substringAfter('/')) &&
-                    reads.results[owner]?.received == true && control !in keys
-                if ((page != null && owner !in keys) || missingResult) {
-                    focus = if (owner in keys) owner else nearest(owner, focusRank)
-                    pendingFocus = focus
+            val anchorResults = anchor?.let(todoOf)?.let { reads.results[it]?.settled }
+            LaunchedEffect(keys, anchorResults, settled) {
+                if (!settled || restored) return@LaunchedEffect
+                if (!placed) {
+                    val target = keys.indexOf(todo)
+                    if (target < 0) return@LaunchedEffect
+                    list.scrollToItem(target)
+                    placed = true
+                    restored = true
+                    return@LaunchedEffect
                 }
-            }
-            restoring = false
-            oldKeys = keys
-        }
-        if (page != null) {
-            val valid = summaries.keys + listOfNotNull(exact)
-            if (open.any { it !in valid }) open = ArrayList(open.filter { it in valid })
-            if (cursors.keys.any { it !in valid }) cursors = HashMap(cursors.filterKeys { it in valid })
-            reads.records.keys.retainAll(valid)
-            reads.results.keys.retainAll(valid)
-        }
-    }
-    LaunchedEffect(list) {
-        list.interactionSource.interactions.collect {
-            if (it is DragInteraction.Start) {
-                restoring = false
-                pendingFocus = null
-            }
-        }
-    }
-    LaunchedEffect(list, keys, restoring) {
-        if (!restoring) snapshotFlow {
-            val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex }
-            (first?.key as? String) to list.firstVisibleItemScrollOffset
-        }.collect { (id, pixels) ->
-            if (id != null && id in keys) {
-                anchor = id
-                val rank = summaries.keys.indexOf(id.substringBefore('/'))
-                if (rank >= 0) anchorRank = rank
-                offset = pixels
-            }
-        }
-    }
-    val rememberFocus: (String) -> Unit = {
-        focus = it
-        val rank = summaries.keys.indexOf(it.substringBefore('/'))
-        if (rank >= 0) focusRank = rank
-    }
-    val restored = { pendingFocus = null }
-    val restoreFocus = pendingFocus.takeUnless { restoring }
-    val context = LocalContext.current
-    LazyColumn(state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        items(keys, key = { it }) { id ->
-            when {
-                id == "heading" -> Column {
-                    Column(controlFocus(id, restoreFocus, rememberFocus, restored).focusable()) { Heading("todos") }
-                    reads.index.status(signIn)
-                    if (page != null && summaries.isEmpty()) Text("no active todos")
+                val saved = anchor
+                if (saved == null || saved in keys) {
+                    list.scrollToItem(if (saved == null) 0 else keys.indexOf(saved), if (saved == null) 0 else offset)
+                    restored = true
+                    return@LaunchedEffect
                 }
-                id == "checked" -> page?.let { BodyStatus("checked ${formattedTime(it.string("as_of"), it.string("timezone"))}") }
-                id.startsWith("section/") -> Section(id.substringAfter('/').replace('_', ' '))
-                id in resultRows -> {
-                    val result = resultRows.getValue(id)
-                    val zone = reads.records[id.substringBefore('/')]?.data?.string("timezone")
-                    TextButton(onClick = {
-                        rememberFocus(id)
-                        navigate(Route.Message(result.getString("message_id")))
-                    }, modifier = controlFocus(id, restoreFocus, rememberFocus, restored).padding(start = 16.dp)) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Text(result.getString("label").ifBlank { "open result" })
-                            Text(formattedTime(result.string("at"), zone), style = MaterialTheme.typography.labelMedium)
-                        }
+                // a missing row can still arrive with its todo's results.
+                val owner = todoOf(saved)
+                if (index == null) return@LaunchedEffect
+                if (owner != null && owner in open && owner in keys && reads.results[owner]?.settled != true) return@LaunchedEffect
+                val fallback = owner?.takeIf { it in keys }
+                    ?: summaries.keys.elementAtOrNull(rank.coerceAtMost(summaries.size - 1))
+                list.scrollToItem(fallback?.let(keys::indexOf) ?: 0)
+                restored = true
+            }
+            val ranked by rememberUpdatedState(summaries.keys.toList())
+            LaunchedEffect(list, settled) {
+                if (!settled) return@LaunchedEffect
+                snapshotFlow {
+                    if (!restored) null else {
+                        val key = list.layoutInfo.visibleItemsInfo
+                            .firstOrNull { it.index == list.firstVisibleItemIndex }?.key as? String
+                        key?.let { it to list.firstVisibleItemScrollOffset }
                     }
-                    val file = DiscussionRef.parse(result.optJSONObject("file_ref")) as? DiscussionRef.DriveFile
-                    if (file != null) TextButton(onClick = {
-                        rememberFocus(id)
-                        navigate(file.route())
-                    }, modifier = Modifier.padding(start = 16.dp)) { Text("open file") }
+                }.collect { position ->
+                    val (key, pixels) = position ?: return@collect
+                    anchor = key
+                    offset = pixels
+                    todoOf(key)?.let { ranked.indexOf(it) }?.takeIf { it >= 0 }?.let { rank = it }
                 }
-                else -> Column {
-                    val detail = reads.records[id]
-                    val item = if (pinned && id == exact) record ?: summaries[id] else summaries[id]
-                    if (detail?.received == true && detail.data == null && (id == exact || id in open)) {
-                        BodyStatus("this todo is no longer available")
-                        detail.status(signIn)
-                    } else if (item == null) {
-                        detail?.status(signIn)
-                    } else {
-                        val expanded = id in open
-                        val section = if (pinned && id == exact) null else item.string("section")
-                        val label = listOfNotNull(
-                            item.string("due_date")?.let { due ->
-                                val today = page?.string("today")
-                                val prefix = when {
-                                    item.string("state") in setOf("done", "cancelled") -> "due"
-                                    today != null && due < today -> "overdue"
-                                    due == today -> "due today"
-                                    else -> "due"
-                                }
-                                "$prefix · ${civilDate(due)}"
-                            },
-                            item.string("state")?.takeIf { it != section }?.replace('_', ' '),
-                        ).joinToString(" · ")
-                        TextButton(
-                            onClick = {
-                                rememberFocus(id)
-                                open = ArrayList(if (expanded) open - id else open + id)
-                            },
-                            modifier = controlFocus(id, restoreFocus, rememberFocus, restored)
-                                .fillMaxWidth().semantics { stateDescription = if (expanded) "expanded" else "collapsed" },
-                        ) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(if (expanded) "▾" else "▸")
-                                Column {
-                                    Text(item.getString("title"), style = MaterialTheme.typography.titleMedium)
-                                    if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        }
-                        if (expanded) Column(Modifier.padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            detail?.status(signIn)
-                            val data = detail?.data
-                            val todo = data?.optJSONObject("record")
-                            val zone = data?.string("timezone")
-                            if (todo != null) {
-                                LinkedText(todo.getString("content"), navigate)
-                                todo.string("wake_at")?.let {
-                                    val past = Instant.parse(it) <= Instant.parse(data.getString("as_of"))
-                                    Text("jarvis check ${if (past) "was due" else "scheduled for"} ${formattedTime(it, zone)}")
-                                }
-                                BodyStatus("checked ${formattedTime(data.string("as_of"), zone)}")
-                            }
-                            TextButton(onClick = {
-                                rememberFocus("$id/link")
-                                context.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText("todo", Routes.url(Route.Todo(id)).toString()))
-                            }, modifier = controlFocus("$id/link", restoreFocus, rememberFocus, restored)) { Text("copy todo link") }
-                            TextButton(onClick = {
-                                rememberFocus("$id/discuss")
-                                discuss(DiscussionRef.Todo(id))
-                            }, modifier = controlFocus("$id/discuss", restoreFocus, rememberFocus, restored)) { Text("discuss this todo") }
-                            val results = reads.results[id]
-                            results?.status(signIn)
-                            val entries = results?.data?.objects("items").orEmpty()
-                            if (entries.isNotEmpty() || id in cursors) Section("linked results")
-                            results?.data?.string("next_before")?.let { edge ->
-                                TextButton(onClick = { cursors = HashMap(cursors).apply { put(id, edge) } }) { Text("earlier results") }
-                            }
-                            if (id in cursors) TextButton(onClick = { cursors = HashMap(cursors).apply { remove(id) } }) { Text("latest results") }
-                        }
-                    }
-                    HorizontalDivider()
+            }
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = Gutter, end = 20.dp, top = 16.dp, bottom = 24.dp)) {
+        items(rows, key = { it.first }) { it.second() }
+    }
+}
+
+@Composable
+private fun OwedLine(row: OwedRow, nav: Nav) {
+    Column {
+        Pressable(row.label, { nav.follow(Route.Message(row.id)) }, Modifier.fillMaxWidth(),
+            enabled = row.available, clickLabel = "go to it") {
+            Hanging(Mark.Owed, type.body, Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                    BasicText(row.title, Modifier.weight(1f), type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    row.stamp?.let { Time(it, Modifier.padding(start = 12.dp)) }
+                }
+            }
+        }
+        // the title read's failure, beside the row and outside it, so its again is its own control.
+        row.problem?.let { problem ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText(problem, Modifier.weight(1f, fill = false), type.murmur)
+                row.retry?.let { SortButton(Sort.Again, "try again", it, size = SortSize.InRow) }
+            }
+        }
+    }
+}
+
+// a todo's row and, unfolded, its notes, check, about and results. each result is a row of the list, so the page
+// past the fiftieth is asked for only when the row before it is composed: in view, or about to be.
+private fun Rows.todoRows(
+    id: String, section: String?, item: JSONObject?, today: LocalDate, open: ArrayList<String>, reads: TodoReads,
+    nav: Nav, setOpen: (ArrayList<String>) -> Unit,
+) {
+    val expanded = id in open
+    val record = reads.records[id]
+    val gone = record?.received == true && record.data?.optJSONObject("record") == null
+    if (item == null) {
+        // only a pinned row lacks a summary, and its record is all there is.
+        this += id to @Composable {
+            if (gone) BasicText("this todo is no longer available", style = type.murmur)
+            else record?.status(opening = "opening this todo", polled = true)
+        }
+        return
+    }
+    this += id to @Composable {
+        val context = LocalContext.current
+        val title = item.getString("title")
+        val (shown, spoken) = rowEnd(item, section, today)
+        Pressable(
+            listOf(title, spoken).filter(String::isNotEmpty).joinToString(", "),
+            { setOpen(ArrayList(if (expanded) open - id else open + id)) },
+            Modifier.fillMaxWidth().padding(top = 4.dp).semantics { stateDescription = if (expanded) "expanded" else "collapsed" },
+            clickLabel = if (expanded) "collapse" else "expand",
+            copyLink = { copyLink(context, Route.Todo(id)) },
+        ) {
+            Hanging(Mark.Todo, type.body, Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth()) {
+                    BasicText(title, style = if (expanded) type.unfolded else type.body)
+                    if (shown.isNotEmpty()) BasicText(shown, style = type.row.copy(color = inks.faded))
+                }
+            }
+        }
+    }
+    if (!expanded) return
+
+    this += "$id/record" to @Composable {
+        val data = record?.data
+        val content = data?.optJSONObject("record")
+        Column(Modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (gone) {
+                BasicText("this todo is no longer available", style = type.murmur)
+                return@Column
+            }
+            record?.status(opening = "opening this todo", polled = true)
+            if (content == null) return@Column
+            content.string("content")?.takeIf(String::isNotEmpty)?.let { BasicText(it, style = type.body) }
+            content.string("wake_at")?.let { wake ->
+                val due = Instant.parse(wake)
+                val passed = data.string("as_of")?.let { due <= Instant.parse(it) } == true
+                BasicText("${if (passed) "check was due" else "next check"} ${at(due)}", style = type.row)
+            }
+            SortButton(Sort.About, "write to jarvis about ${content.getString("title")}", { nav.about(DiscussionRef.Todo(id)) })
+        }
+    }
+    if (gone) return
+
+    val first = reads.results[id]
+    this += "$id/results" to @Composable { first?.status(opening = "opening results", polled = true) }
+    var page = first?.data
+    val seen = HashSet<String>()
+    while (page != null) {
+        for (result in page.objects("items")) {
+            val message = result.getString("message_id")
+            if (seen.add(message)) this += "$id/r/$message" to @Composable { ResultRow(result, nav) }
+        }
+        val cursor = page.string("next_before") ?: break
+        val key = "$id?before=$cursor"
+        val older = reads.earlier[key]
+        if (older == null) {
+            this += "$id/more/$cursor" to @Composable { LaunchedEffect(key) { reads.earlier.getOrPut(key, ::ReadState) } }
+            break
+        }
+        this += "$id/page/$cursor" to @Composable {
+            if (older.received && older.data == null) BasicText("this todo is no longer available", style = type.murmur)
+            else older.status(opening = "opening earlier results")
+        }
+        page = older.data
+    }
+}
+
+@Composable
+private fun ResultRow(result: JSONObject, nav: Nav) {
+    val label = plainTitle(result.getString("label")).ifBlank { "a reply" }
+    val at = Instant.parse(result.getString("at"))
+    val moment = stamp(at)
+    Column {
+        Pressable("result, $label, ${stamp(at, spoken = true)}", { nav.follow(Route.Message(result.getString("message_id"))) },
+            Modifier.fillMaxWidth(), clickLabel = "go to it") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                BasicText("result", style = type.caps)
+                BasicText(" · $label", Modifier.weight(1f), type.row, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Time(moment, Modifier.padding(start = 12.dp))
+            }
+        }
+        val file = DiscussionRef.parse(result.optJSONObject("file_ref")) as? DiscussionRef.DriveFile
+        if (file != null) {
+            val name = "drive file" + (file.page?.let { " · page $it" } ?: "")
+            Pressable("file, ${name.replace(" · ", ", ")}", { nav.follow(file.route(), name) }, Modifier.fillMaxWidth(),
+                clickLabel = "open the file") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    BasicText("file", style = type.caps)
+                    BasicText(" · $name", style = type.row)
                 }
             }
         }
     }
 }
 
+// the colophon's second line. enrolment itself is the shell's; hours shows only what needs the owner.
 @Composable
-private fun controlFocus(id: String, pending: String?, focused: (String) -> Unit, restored: () -> Unit): Modifier {
-    val requester = remember { FocusRequester() }
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(id, pending, visible) {
-        if (pending == id && visible) {
-            requester.requestFocus()
-            restored()
-        }
-    }
-    return Modifier
-        .onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
-        .focusRequester(requester)
-        .onFocusChanged { if (it.isFocused) focused(id) }
-}
-
-@Composable
-internal fun PhoneSetupAction(phone: PhoneAlerts, signIn: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val setup by phone.setup.collectAsState()
-    var changing by remember { mutableStateOf(false) }
-    var permissionGeneration by remember { mutableStateOf<String?>(null) }
-
-    fun perform(operation: suspend () -> Unit) {
-        changing = true
-        scope.launch {
-            try {
-                operation()
-            } finally {
-                changing = false
+private fun AlertLine(alerts: PhoneSetup?, moveAlerts: () -> Unit) {
+    // the question belongs to one holding of the slot: a new generation folds it.
+    var unfolded by rememberSaveable(alerts?.generation) { mutableStateOf(false) }
+    Column(Modifier.padding(top = 8.dp)) {
+        when {
+            alerts == null -> Unit
+            alerts.repair == SetupRepair.SETTINGS -> Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText("alerts are off for this phone", Modifier.weight(1f, fill = false), type.murmur)
+                SortButton(Sort.Exit, "open notification settings", moveAlerts)
             }
-        }
-    }
-
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val generation = permissionGeneration
-        permissionGeneration = null
-        if (generation != null) {
-            perform { if (granted) phone.connect(generation) else phone.denied() }
-        }
-    }
-    val action = setup ?: return
-    Column(Modifier.padding(horizontal = 12.dp)) {
-        if (action.movesAlerts) Text("enabling here moves future alerts to this phone.")
-        val label = when (action.repair) {
-            SetupRepair.SETTINGS -> "open notification settings"
-            SetupRepair.SIGN_IN -> "sign in to finish alert setup"
-            SetupRepair.RETRY -> "retry alert setup"
-            null -> "enable alerts on this phone"
-        }
-        if (action.repair == SetupRepair.SETTINGS) Text("notifications are blocked on this phone.")
-        if (action.repair == SetupRepair.RETRY) Text("alert setup is unconfirmed.")
-        TextButton(enabled = !changing && permissionGeneration == null, onClick = {
-            when {
-                action.repair == SetupRepair.SIGN_IN -> signIn()
-                action.repair == SetupRepair.SETTINGS && !phone.hasPermission() ->
-                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                action.generation == null -> perform { phone.refresh(true) }
-                else -> perform {
-                    if (!phone.begin(action.generation)) return@perform
-                    if (phone.hasPermission()) phone.connect(action.generation)
-                    else {
-                        permissionGeneration = action.generation
-                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            alerts.moving -> BasicText("moving alerts to this phone", style = type.murmur)
+            alerts.movesAlerts -> {
+                // with another phone holding the slot, a retry is owed only to a move that failed.
+                val failed = alerts.repair == SetupRepair.RETRY
+                val open = unfolded
+                Pressable("alerts go to another phone", { unfolded = !open }, Modifier.fillMaxWidth()
+                    .semantics { stateDescription = if (open) "expanded" else "collapsed" },
+                    clickLabel = if (open) "collapse" else "expand") {
+                    BasicText("alerts go to another phone", Modifier.fillMaxWidth(), type.murmur)
+                }
+                if (open) {
+                    BasicText(if (failed) "could not move alerts" else "moving alerts here stops them on the other phone.",
+                        style = type.body)
+                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                        WordButton("move", moveAlerts, label = "move alerts to this phone")
+                        WordButton("keep", { unfolded = false }, label = "keep alerts on the other phone")
                     }
                 }
             }
-        }) { Text(label) }
+        }
     }
 }

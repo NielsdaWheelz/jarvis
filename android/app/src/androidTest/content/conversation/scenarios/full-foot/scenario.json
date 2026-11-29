@@ -15,34 +15,8 @@
       "then": [
         {
           "status": 200,
-          "etag": "7af61503802e935846705aadc75d3320cfdc85a4d1d8fd7082b306ac459d8344",
+          "etag": "600099e44b2079fe560cfe7c86f16aed5653f6c86c5380f3cabddac73c55d373",
           "body": "presence.json"
-        }
-      ]
-    },
-    {
-      "on": "GET /api/workspace/approvals",
-      "then": [
-        {
-          "status": 200,
-          "body": "approvals.json"
-        }
-      ]
-    },
-    {
-      "on": "POST /api/workspace/approvals/428241f3-c36f-5594-a390-d55d437a12be",
-      "then": [
-        {
-          "status": 204
-        }
-      ]
-    },
-    {
-      "on": "GET /api/messages/d9c04b0f-5d57-5055-b08d-8edc0c1d74b7",
-      "then": [
-        {
-          "status": 200,
-          "body": "message-dentist-block.json"
         }
       ]
     },
@@ -56,11 +30,11 @@
       ]
     },
     {
-      "on": "GET /api/messages/e49a6460-3165-5f39-aa43-44356dcec979",
+      "on": "GET /api/messages/24f876af-03a6-5bd4-ae92-b3ea570aa668",
       "then": [
         {
           "status": 200,
-          "body": "message-fr-move-block.json"
+          "body": "message-supervision-wait.json"
         }
       ]
     },

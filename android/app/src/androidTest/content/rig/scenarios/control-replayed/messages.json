@@ -1,0 +1,45 @@
+{
+  "items": [
+    {
+      "id": "5d0f8a2e-3b1c-4e6f-9a7d-2c8b1e4f6a03",
+      "role": "owner",
+      "source": "web",
+      "at": "2026-11-28T14:30:04.207551Z",
+      "text": "pause",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "cd196aef-01ae-5e6c-af92-6f6c203b3126",
+      "role": "assistant",
+      "source": "native_control",
+      "at": "2026-11-28T14:30:04.213144Z",
+      "text": "paused.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": null,
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    }
+  ],
+  "next_before": null,
+  "new": [],
+  "new_total": 0,
+  "owed": [],
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
+}

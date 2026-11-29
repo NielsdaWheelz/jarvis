@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Protocol, cast
-from uuid import UUID
 
 from llm_agent_kernel import (
     CancellationToken,
@@ -43,7 +42,6 @@ from jarvis.read_tools import AUTOMATIC_READ_TOOL_IDS
 from jarvis.receipt_tools import RECEIPT_READ_ID
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
 from jarvis.work_tools import WORK_READ_IDS
-from jarvis.workspace_blocks import WorkspaceBlocks
 from jarvis.workspace_host import WORKSPACE_READ_IDS, WorkspaceHost, bind_workspace_read
 from jarvis.workspace_mcp import WorkspaceError
 
@@ -107,14 +105,12 @@ class ReadToolDispatcher:
         memory: MemoryService,
         cutoff: int,
         workspace: WorkspaceHost | None = None,
-        workspace_blocks: WorkspaceBlocks | None = None,
     ) -> None:
         self._host_secrets = tuple(value for value in host_secrets if value)
         self._recorder = recorder
         self._memory = memory
         self._cutoff = cutoff
         self._workspace = workspace
-        self._workspace_blocks = workspace_blocks
 
     async def save_note(
         self,
@@ -254,12 +250,6 @@ class ReadToolDispatcher:
                     await access.require_current(None)
                     return completed_tool_result(result, HostRef(str(position)))
         except WorkspaceError as exc:
-            if self._workspace_blocks is not None and isinstance(
-                lineage, NativeDispatchLineage
-            ):
-                await self._workspace_blocks.observe(
-                    exc, invocation_id=UUID(lineage.invocation_id), tool_id=str(tool_id)
-                )
             return host_rejected(exc.kind)
         except (
             ExecutorConfigurationDefect,

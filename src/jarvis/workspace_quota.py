@@ -21,7 +21,7 @@ class GmailQuota:
         self._project_id = project_id
 
     async def debit(self, tool: str) -> None:
-        weight = GMAIL_TOOL_WEIGHTS[tool]
+        weight = GMAIL_TOOL_WEIGHTS.get(tool, 1)
         async with self._database.begin() as conn:
             await conn.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:project, 0))"),

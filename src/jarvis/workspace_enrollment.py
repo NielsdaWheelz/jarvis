@@ -26,6 +26,7 @@ from jarvis._atomic_json import read_private_json
 from jarvis.workspace_mcp import (
     DRIVE_SCOPE,
     SCOPES,
+    SHEETS_READ_SCOPES,
     WorkspaceError,
     workspace_http_attempt,
 )
@@ -42,7 +43,7 @@ ENROLLMENT_SCOPES = SCOPES | IDENTITY_SCOPES
 _AGENT_SCOPES = ENROLLMENT_SCOPES | {DRIVE_SCOPE}
 # Existing credentials can still carry the retired draft-disposal scope.
 _LEGACY_GMAIL_TRASH_SCOPE = "https://www.googleapis.com/auth/gmail.messages.delete"
-_AGENT_GRANTED_SCOPES = _AGENT_SCOPES | {_LEGACY_GMAIL_TRASH_SCOPE}
+_AGENT_GRANTED_SCOPES = _AGENT_SCOPES | SHEETS_READ_SCOPES | {_LEGACY_GMAIL_TRASH_SCOPE}
 type HumanWorkspaceProduct = Literal["gmail", "drive"]
 OWNER_DRAFT_SCOPES = IDENTITY_SCOPES | {"https://www.googleapis.com/auth/gmail.compose"}
 _HUMAN_SCOPES = {

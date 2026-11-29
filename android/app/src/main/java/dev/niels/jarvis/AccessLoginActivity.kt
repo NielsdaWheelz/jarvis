@@ -6,14 +6,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,16 +71,9 @@ internal class AccessLoginActivity : ComponentActivity() {
                     }
                 }
             }
-            JarvisPaper {
-                Surface(Modifier.fillMaxSize()) {
-                    Column(
-                        Modifier.safeDrawingPadding().padding(24.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(state.detail)
-                        TextButton(onClick = ::finish) { Text("back") }
-                    }
+            Paper {
+                Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
+                    BasicText(state.detail, style = type.murmur)
                 }
             }
         }
@@ -113,7 +103,7 @@ internal class AccessAttempt : ViewModel() {
             try {
                 state.value = State(request = access.authorizationRequest())
             } catch (error: IOException) {
-                failed(error.message ?: "jarvis access is unavailable")
+                failed(error)
             }
         }
     }
@@ -126,9 +116,21 @@ internal class AccessAttempt : ViewModel() {
                 access.complete(response)
                 state.value = State(finished = true)
             } catch (error: IOException) {
-                failed(error.message ?: "jarvis access is unavailable")
+                failed(error)
             }
         }
+    }
+
+    private fun failed(error: IOException) {
+        val words = when (val detail = error.message) {
+            "access setup required", "access discovery did not match jarvis", "secure sign-in is unavailable",
+            "access discovery is invalid", "jarvis access is unavailable", "empty access discovery",
+            "access returned an invalid grant", "access did not grant this account",
+            "access returned an incomplete grant", "access endpoint did not match jarvis",
+            "this phone could not save access securely" -> detail
+            else -> "sign-in could not finish"
+        }
+        failed(words)
     }
 
     fun failed(detail: String) {

@@ -5,7 +5,6 @@
     { "on": "GET /api/messages", "then": [{ "status": 200, "body": "messages.json" }] },
     { "on": "POST /api/shown", "then": [{ "status": 204 }] },
     { "on": "POST /api/shown/clear", "then": [{ "status": 204 }] },
-    { "on": "GET /api/workspace/approvals", "then": [{ "status": 200, "body": "approvals.json" }] },
     { "on": "GET /api/push/phone", "then": [{ "status": 200, "etag": "9bc7a7fd-7186-4113-80f2-103bfc5bbe8b", "body": "phone.json" }] },
     { "on": "GET /api/todos?all=true", "then": [{ "status": 200, "body": "todos.json" }] },
     { "on": "GET /api/home", "then": [{ "status": 200, "body": "home.json" }] },

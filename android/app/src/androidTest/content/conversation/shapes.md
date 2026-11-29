@@ -3,15 +3,10 @@
 paths are under `src/jarvis/` (server) and
 `android/app/src/main/java/dev/niels/jarvis/` (parsers). `make.py` writes
 every body from one invented day; `check.py` mirrors the parser rules below
-and the server's cross-route invariants: owed lists, no owner message after
-an owed final (this content's convention), the question form of an owed final, open blocks owed, the chat token,
-new ⊆ tracked, the cursor, presence etags recomputed as rfc 8785, one body
-per etag across a test's turns, an attempt arming after a read that saw
-none, a round opening inside its attempt, the expiry ceiling, single-message
-bodies equal to their page items, a live round's block and nothing after it,
-an expired block at revision 2 or more and reported no sooner than 120 s on,
-a replaced grant's fenced sources, each datetime in its route's form (the
-table below), a todo served wherever a row names it, every todo result an
+and the server's cross-route invariants: the owed lists and rendered question,
+the chat token, the new set, cursors, presence etags, each single-message
+body matching its page item, dated block history, datetime forms, todo refs,
+every todo result an
 answered final with its todo's ref, its first line as label and an origin,
 every weekday right for its date, and no citation glued to its neighbour.
 both run with `python3 -I` from this directory; neither is part of the rig.
@@ -45,7 +40,6 @@ the service has two json encoders, and each fixture follows its route's.
 | `GET /api/messages/{id}` | `dict[str, Any]` (home_http.py:340) | `at` | `Z` |
 | `PUT /api/messages/{submission}`, `GET /api/submissions/{id}` | `dict[str, Any]` (home_http.py:200, 224) | `message.at` | `Z` |
 | `GET /api/presence` | `JSONResponse` of strings (home_http.py:242-254; presence.py:242-250) | `as_of`, `until`, `work.since` | `+00:00` |
-| `GET /api/workspace/approvals` | `list[dict[str, object]]` of strings `display()` formats (home_http.py:239; workspace_mcp.py:470-480) | `expires_at` | `+00:00` |
 | `GET /api/messages/{id}/sources/{slot}` | `dict[str, Any]` of `_utc` strings (home_http.py:347; citation_sources.py:38-45) | `observed_at`, `segments[].observed_at` | `Z`, always six fraction digits |
 | `GET /api/todos?all=true` | `dict[str, Any]` holding a datetime and a date (home_http.py:408; work.py:164-199) | `as_of`; `today`, `due_date` | `Z`; `YYYY-MM-DD` |
 | `GET /api/todos/{id}` | `model_dump(mode="json")` (home_http.py:413-418) | `as_of`, `record.created_at`, `updated_at`, `wake_at` | `Z` |
@@ -72,14 +66,12 @@ the service has two json encoders, and each fixture follows its route's.
 | a result's `label`: the first non-blank line of the response's own text, stripped, cut to 120 characters, raw markdown included (a long first line can end inside a link) | native_journal.py:1723-1725; home_reads.py:362 | TodoViewer.kt:214-231 |
 | a todo is written only inside an attempt, so before that attempt's final; creation sets `created_at` = `updated_at` | work.py:279, 290; home_http.py:532-534 (no todo write) | |
 | a progress note is a live attempt's commentary, recorded before the tool call it precedes | native_journal.py:1421-1447 | |
-| `workspace_block` `{id, revision, product, operation, reason, state, remedy, retry_at}`; `operation` is google's tool name; `consent_expired` → `needs_owner` / `answer_google`; `label_still_present` → `needs_owner` / `verify`; each transition is revision + 1 | home_reads.py:86-90; workspace_blocks.py:40-63, 87-104, 327-456 | Workspace.kt:153-235 |
-| a google round's block: recorded as the round is presented, before it shows, `consent_required` / `needs_owner` / `answer_google`, revision 1, created then; a choice → `checking`, a deny → `denied` / `none`, the expiry or an interruption → `consent_expired`, each revision + 1. so a live round always has an owed block, and an expired one is at least revision 2 and 120 s old | workspace_mcp.py:51, 582-640; tool_composition.py:99-106; workspace_consent.py:58-104; workspace_blocks.py:886-912 | |
+| a dated workspace block includes product, operation, recorded state, state, reason, revision, remedy, retry time and a server-written history. open recorded states project as superseded, with remedy none. | home_reads._dated_workspace_block | Conversation.kt |
 | a block row's text: `{product} operation blocked.` for a read or write; `gmail hit a problem checking for new mail.` for the mail source, which records `unlabel_message` when its pending label stays on (event_polling.py:162-176) | workspace_blocks.py:423-428; events.py:594-627 | |
-| a block closed by a replaced grant: `superseded`, reason `source_changed`, remedy `none`, revision + 1, from the block runner with no attempt and no new row | workspace_blocks.py:581-603, 936-944 | |
 | a replaced grant fences every source recorded under the old one: its slots project `unavailable` on the next read | citation_sources.py:602-609; home_reads.py:270-293, 340-341; home_http.py:283-306 | MessageMarkdown.kt:301-311 |
 | a proposal: `action_id, status, decision, owner_message_id, title, detail, status_label, draft_revision_id` for a historical mail send; `title` is `send draft · ` and the subject as gmail has it | home_reads.py:653-671, 795-854 | Home.kt:841-866 |
 | a failure's words | native_failure_notice.py:239-262 | |
-| owed: every `owner_input` final whose attempt still holds a waiting owner-input request, with no pending owner message newer; then every `needs_owner` block, a live round's among them; newest first. an opening batch carries the waiting inputs, but settlement restamps only those its final names, so an attempt that omits a wait leaves the earlier final owed beside its own. this content owes at most one final, the newest | home_reads.py:150-179; messages.py:38-43, 687-729; native_journal.py:1861, 2018; definitions.py:262-265; 0125:92-94 | ChatShown.kt:138, 357-358 |
+| owed lists unanswered owner-input finals, newest first. | home_reads._OWED | ChatShown.kt |
 | an owed final's text: a `needs_input` renders `{context}\n\ni need one detail: {question}`; a `partial`, `partial result — {limitation}\n\n{text}\n\n{question}` | terminal.py:202-205, 263-279 | |
 | `GET /api/messages/{id}` → the page's item itself, or 404 | home_http.py:340-345; home_reads.py:441-466 | Home.kt `MessageDetail` |
 | `new` ordered by chat time | home_reads.py:182-198 | |
@@ -100,24 +92,25 @@ the service has two json encoders, and each fixture follows its route's.
 |---|---|---|
 | exactly `as_of, state, until, reason, draining, work, you, queued, workers, owed, chat` | presence.py:242-264; home_http.py:254 | Presence.kt:137-183 |
 | `work` `{since, triggers, activity, mode}`, triggers in the order `you, mail, todo, result, recovery`; activity a family or `other` | presence.py:31-48, 247-258 | Presence.kt:144-151 |
-| `owed` `{kind: owner_input, href: /m/{id}}` from the same owed query, blocks included under that kind, then `{kind: google, href: null}` while a round is open; so a live round shows twice, its block first | presence.py:201-206; home_reads.py:166-169 | Presence.kt:165-179 |
+| owed lists owner-input replies newest first, each with a message href. | home_reads._OWED, presence.py | Presence.kt |
 | `chat` = sha256 of `{newest at isoformat}~{id}~{row count}` | home_reads.py:248-259 | compared for equality only, Presence.kt:377 |
 | ETag `"` + sha256 of the rfc 8785 canonical body without `as_of` + `"`; 304 on a match | home_http.py:242-253 | Presence.kt:289-313 |
 
 etags were computed with the pinned `llm_tools.canonical_json_bytes`
 (rfc8785), so they equal what the server would send for these bodies.
 
-## google's question
+## native turn
 
-| shape | server | parser |
-|---|---|---|
-| `GET /api/workspace/approvals` → `[]` or one `{id, product, operation, prompt, choices[{value, label}], expires_at}` | home_http.py:239-240; workspace_mcp.py:470-480, 520-530 | Workspace.kt:55-71 |
-| `operation` is google's tool name (`create_event`, `update_event`); product one of `gmail, calendar, drive, docs` | workspace_mcp.py:45, 582-616 | |
-| choices drawn from six values and always include `ALLOW_ONCE` and `DENY_ONCE` | workspace_mcp.py:148-156, 430-440 | |
-| prompt = google's message, a blank line, google's question | workspace_mcp.py:441-448 | |
-| expiry at most 120 s after the round opens | workspace_mcp.py:51, 597-616 | Workspace.kt:67 (an expired round is dropped) |
-| a round asks for one tool call, and an attempt has at most three rounds sharing those 120 s; so four seminars are asked as one weekly `create_event` | workspace_mcp.py:51-52, 590-603 | |
-| `POST /api/workspace/approvals/{id}` `{choice}` → 204, 409, 410 | home_http.py:92-95, 256-263; workspace_mcp.py:532-559 | Workspace.kt:105-128 |
+the v2 history handler includes `permission` on every page and `agy_queued`
+on its head. a pending permission carries the literal action, optional target
+and offered pairs of id and label. an explicit choice posts its option id to
+the permission under its submission. the service answers 200 for the accepted
+choice or its same-option replay, and 409 for a stale or conflicting choice.
+the disabled provider returns `null` for permission and `false` for the queue.
+
+## owner controls
+
+explicit pause and resume each send one `PUT /api/messages/{submission_id}` with the control as the only field. a replay reuses the same id and body.
 
 ## sources
 

@@ -208,5 +208,7 @@
     "0a685639-b4ad-4fa7-842c-4d526571a4e3",
     "e8a1ec0b-1d94-490f-86f5-4f6b3bf0813c"
   ],
-  "owed_total": 2
+  "owed_total": 2,
+  "agy_queued": false,
+  "permission": null
 }

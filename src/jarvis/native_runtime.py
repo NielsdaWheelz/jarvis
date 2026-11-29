@@ -7,14 +7,12 @@ import logging
 from collections import Counter
 from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 from uuid import UUID, uuid4
 
 from llm_agent_kernel import (
-    AppendInputs,
     CancellationToken,
     Checkpoint,
     HostInput,
@@ -28,7 +26,6 @@ from llm_agent_kernel import (
     NativeSubmissionConflict,
     NativeUncertain,
     NoNewInput,
-    OwnerPermit,
     Preempt,
     ProviderSessionLease,
     input_batch,
@@ -36,7 +33,6 @@ from llm_agent_kernel import (
     run_native,
 )
 from llm_tools import (
-    FrozenToolPlan,
     InvocationPosition,
     ParsedJson,
     PromptAttribute,
@@ -51,12 +47,10 @@ from llm_tools import (
 from provider_runtime.agent_runtime import (
     AgentMessage,
     AgentNotSubmitted,
-    AgentRuntimeDefect,
     AgentRuntimeError,
     AgentSubmissionRejected,
     AgentTerminal,
     AgentToolUse,
-    InvalidAgentRequest,
     NativeTerminalEvidence,
     OutputSchemaMismatch,
 )
@@ -66,10 +60,17 @@ from universal_memory import MemoryError, render_ready_view
 
 from jarvis.actions import ActionStore, retired_worker_predicate
 from jarvis.admission import ExactToolBudgetFactory, JarvisOwner
+from jarvis.antigravity_personal import (
+    ACP_REQUEST_SCHEMA,
+    Permissions,
+    recover_interactive,
+    run_owner_chat,
+)
 from jarvis.codex_config import NATIVE_ROUTES, NativeRoute
 from jarvis.db import (
     action,
     active_native_attempt,
+    agy_chat_turn,
     message,
     native_attempt,
     native_input_delivery,
@@ -103,7 +104,6 @@ from jarvis.native_journal import (
     never_submitted,
     park_unadmitted_input,
     recover_sealed_turn,
-    settle_undispatched_antigravity,
 )
 from jarvis.ownership import (
     DeploymentOwnershipDefect,
@@ -111,7 +111,6 @@ from jarvis.ownership import (
 )
 from jarvis.read_positions import PostgresReadRecorder
 from jarvis.receipt_tools import original_read_position, receipt_scope
-from jarvis.settings import Settings
 from jarvis.stock_observations import StockObservationWriter
 from jarvis.terminal import render_terminal
 from jarvis.tool_results import completed_tool_result, memory_view_section
@@ -134,32 +133,6 @@ class NativeRunOutcome:
     deferral: DeferredRoute | None = None
 
 
-def _host_inputs(
-    values: tuple[StoredMessage, ...],
-    receipts: PromptSections,
-    omitted_waiting: int,
-) -> tuple[HostInput, ...]:
-    inputs = tuple(map(host_input, values))
-    first, *rest = inputs
-    context = PromptSection(
-        PromptSectionKind("request_context"),
-        (
-            PromptAttribute(
-                PromptAttributeName("omitted_waiting_inputs"), str(omitted_waiting)
-            ),
-        ),
-        None,
-    )
-    return (
-        HostInput(
-            first.input_id,
-            PromptSections((context, *receipts.sections, *first.sections.sections)),
-            first.source_timestamp,
-        ),
-        *rest,
-    )
-
-
 async def opening_memory_prefix(memory: MemoryService) -> tuple[int, PromptSections]:
     view = await memory.library.ready_view()
     return view.admitted_through, PromptSections(
@@ -167,42 +140,40 @@ async def opening_memory_prefix(memory: MemoryService) -> tuple[int, PromptSecti
     )
 
 
-async def fit_native_inputs(
+async def fit_native_input(
     owner: JarvisOwner,
     store: MessageStore,
     definition: NativeDefinition,
-    values: tuple[StoredMessage, ...],
+    event: StoredMessage,
     as_of: datetime,
     *,
     prefix: PromptSections,
-    exclude_ids: tuple[UUID, ...],
-    steer: bool = False,
-    connection: AsyncConnection | None = None,
-) -> tuple[tuple[HostInput, ...], PromptSections, NativeRequestFit]:
-    while True:
-        omitted = await store.waiting_input_count(
-            owner.scope_id,
-            exclude_ids=(*exclude_ids, *(item.id for item in values)),
-            connection=connection,
-        )
-        receipts = await native_receipt_context(
-            owner,
-            input_ids=tuple(InputId(str(item.id)) for item in values),
-            connection=connection,
-        )
-        framed = _host_inputs(values, receipts, omitted)
-        current = input_batch(
-            framed, as_of, render_source_timestamps=True, render_batch_as_of=True
-        )
-        projected = PromptSections((*prefix.sections, current))
-        fit = native_request_fit(
-            definition,
-            projected,
-            operation="steer" if steer else "start",
-        )
-        if fit.fits or len(values) == 1:
-            return framed, projected, fit
-        values = values[:-1]
+    connection: AsyncConnection,
+) -> tuple[HostInput, PromptSections, NativeRequestFit]:
+    item = host_input(event)
+    waiting = await store.waiting_input_count(owner.scope_id, connection=connection)
+    receipts = await native_receipt_context(
+        owner, input_ids=(item.input_id,), connection=connection
+    )
+    context = PromptSection(
+        PromptSectionKind("request_context"),
+        (PromptAttribute(PromptAttributeName("omitted_waiting_inputs"), str(waiting)),),
+        None,
+    )
+    framed = HostInput(
+        item.input_id,
+        PromptSections((context, *receipts.sections, *item.sections.sections)),
+        item.source_timestamp,
+    )
+    current = input_batch(
+        (framed,), as_of, render_source_timestamps=True, render_batch_as_of=True
+    )
+    projected = PromptSections((*prefix.sections, current))
+    return (
+        framed,
+        projected,
+        native_request_fit(definition, projected, operation="start"),
+    )
 
 
 class NativeInputs:
@@ -211,21 +182,11 @@ class NativeInputs:
         *,
         owner: JarvisOwner,
         store: MessageStore,
-        definition: NativeDefinition,
         memory_cutoff: int,
         cancellation: CancellationToken,
-        maximum_batch_size: int,
-        accept_steers: bool,
     ) -> None:
         self.owner, self.store = owner, store
-        self.definition = definition
-        self.memory_cutoff = memory_cutoff
-        # The kernel can prepare a steer before submit, but sends it only after
-        # this opening request was accepted on the same native turn.
-        self._pending: tuple[UUID, ...] = ()
-        self._opening_only: set[UUID] = set()
-        self.cancellation, self.maximum_batch_size = cancellation, maximum_batch_size
-        self.accept_steers = accept_steers
+        self.memory_cutoff, self.cancellation = memory_cutoff, cancellation
 
     async def poll(self, request: NativeRequest, through_checkpoint: Checkpoint | None):
         del through_checkpoint
@@ -248,52 +209,7 @@ class NativeInputs:
                 or attempt["fenced_at"] is not None
             ):
                 return Preempt("owner_fenced")
-            if not self.accept_steers:
-                return NoNewInput()
-            deliveries = {
-                row.message_id: row.state
-                for row in await connection.execute(
-                    select(
-                        native_input_delivery.c.message_id,
-                        native_input_delivery.c.state,
-                    ).where(
-                        native_input_delivery.c.attempt_id == UUID(request.attempt_id)
-                    )
-                )
-            }
-        if self._pending:
-            if any(
-                deliveries.get(i) not in {"recorded", "rejected"} for i in self._pending
-            ):
-                return NoNewInput()
-            self._pending = ()
-        known = tuple(
-            self._opening_only.union(deliveries, map(UUID, request.input_ids))
-        )
-        values = await self.store.pending_inputs(
-            source_conversation_id=self.owner.scope_id,
-            limit=self.maximum_batch_size,
-            exclude_ids=known,
-            steer=True,
-        )
-        if not values:
-            return NoNewInput()
-        as_of = datetime.now(UTC)
-        inputs, _, size = await fit_native_inputs(
-            self.owner,
-            self.store,
-            self.definition,
-            values,
-            as_of,
-            prefix=PromptSections(()),
-            exclude_ids=known,
-            steer=True,
-        )
-        if not size.fits:
-            self._opening_only.add(values[0].id)
-            return NoNewInput()
-        self._pending = tuple(UUID(item.input_id) for item in inputs)
-        return AppendInputs(inputs, Checkpoint(str(inputs[-1].input_id)), as_of)
+        return NoNewInput()
 
     async def require_live_request(
         self, lineage: NativeDispatchLineage, request_ref: UUID
@@ -333,7 +249,6 @@ class NativeRunner:
     def __init__(
         self,
         *,
-        settings: Settings,
         store: MessageStore,
         opening_reads: AsyncEngine,
         owner: JarvisOwner,
@@ -350,7 +265,7 @@ class NativeRunner:
         recover_action: RecoverAction | None = None,
         neon_control: NeonControl | None = None,
     ) -> None:
-        self.settings, self.store, self.owner = settings, store, owner
+        self.store, self.owner = store, owner
         self.opening_reads = opening_reads
         self.kernel, self.definitions = kernel_runtime, definitions
         self.route_selector = route_selector
@@ -362,8 +277,30 @@ class NativeRunner:
         self._session: ProviderSessionLease | None = None
         self._journal: PostgresNativeJournal | None = None
         self._dispatchers: list[WriteToolDispatcher] = []
+        self.permissions = Permissions(owner)
+        self._owner_present_until = 0.0
         self.notify_delivery: Callable[[], None] = lambda: None
         self.notify_work: Callable[[], None] = lambda: None
+
+    def owner_attached(self) -> bool:
+        return asyncio.get_running_loop().time() < self._owner_present_until
+
+    async def observe_owner(self) -> None:
+        self._owner_present_until = asyncio.get_running_loop().time() + 8.0
+        async with self.owner.database.connect() as connection:
+            queued = await connection.scalar(
+                select(agy_chat_turn.c.app_turn_id)
+                .where(
+                    agy_chat_turn.c.conversation_id == self.owner.scope_id,
+                    agy_chat_turn.c.state == "queued",
+                )
+                .limit(1)
+            )
+        if queued is not None:
+            self.notify_work()
+
+    def track_dispatcher(self, dispatcher: WriteToolDispatcher) -> None:
+        self._dispatchers.append(dispatcher)
 
     async def record(self, attempt_id: str, message: AgentMessage) -> None:
         if self._journal is None:
@@ -384,6 +321,7 @@ class NativeRunner:
             if cancellation.cancelled or await self.store.paused(self.owner.scope_id)
             else self.route_selector
         )
+        await recover_interactive(self)
         await recover_native_products(
             self.owner,
             route_selector=route_selector,
@@ -394,66 +332,58 @@ class NativeRunner:
         if cancellation.cancelled or await self.store.paused(self.owner.scope_id):
             return NativeRunOutcome("stopped")
         excluded: list[NativeRoute | None] = []
-        excluded_inputs: list[UUID] = []
         retry_at: datetime | None = None
         first_deferral = None
-        all_deferred = True
         while True:
-            pending = await self.store.pending_inputs(
+            pending = await self.store.next_pending_input(
                 source_conversation_id=self.owner.scope_id,
-                limit=self.settings.maximum_batch_size,
-                exclude_ids=tuple(excluded_inputs),
                 exclude_retry_routes=tuple(excluded),
             )
-            if not pending:
+            if pending is None:
+                if (
+                    self.owner_attached()
+                    and not cancellation.cancelled
+                    and await run_owner_chat(self, cancellation)
+                ):
+                    return NativeRunOutcome("progressed")
                 return NativeRunOutcome(
-                    "blocked" if excluded or excluded_inputs else "no_work",
+                    "blocked" if excluded else "no_work",
                     retry_at,
-                    first_deferral if all_deferred else None,
+                    first_deferral,
                 )
             await self.owner.require_current(
                 self.owner.permit("jarvis-codex-admission")
             )
             if cancellation.cancelled or await self.store.paused(self.owner.scope_id):
                 return NativeRunOutcome("stopped")
-            first = pending[0]
-            pinned = _retry_pin(first)
+            pinned = _retry_pin(pending)
             selected = await self.route_selector.choose_route("main", pinned=pinned)
             if cancellation.cancelled or await self.store.paused(self.owner.scope_id):
                 return NativeRunOutcome("stopped")
             if isinstance(selected, DeferredRoute):
                 outcome = selected
             else:
-                cohort = tuple(item for item in pending if _retry_pin(item) == pinned)
-                outcome = await self._run_selected(
-                    cohort, selected, pinned, cancellation
-                )
+                outcome = await self._run_selected(pending, selected, cancellation)
             if isinstance(outcome, NativeRunOutcome):
                 if outcome.status != "blocked" or retry_at is None:
                     return outcome
                 return NativeRunOutcome(
                     "blocked", min(retry_at, outcome.retry_at or retry_at)
                 )
-            if outcome is None:
-                all_deferred = False
-            else:
-                if first_deferral is None:
-                    first_deferral = self.route_selector.describe_deferral(
-                        outcome, pinned
-                    )
-                deadline = outcome.reset_at
-                if deadline is not None and deadline > datetime.now(UTC):
-                    retry_at = deadline if retry_at is None else min(retry_at, deadline)
+            if first_deferral is None:
+                first_deferral = self.route_selector.describe_deferral(outcome, pinned)
+            deadline = outcome.reset_at
+            if deadline is not None and deadline > datetime.now(UTC):
+                retry_at = deadline if retry_at is None else min(retry_at, deadline)
             excluded.append(pinned)
 
     async def _run_selected(
         self,
-        pending: tuple[StoredMessage, ...],
+        pending: StoredMessage,
         selected: SelectedRoute,
-        pinned: NativeRoute | None,
         cancellation: CancellationToken,
-    ) -> NativeRunOutcome | DeferredRoute | None:
-        template = self.definitions.main
+    ) -> NativeRunOutcome | DeferredRoute:
+        definition = with_main_provider(self.definitions.main, selected.provider)
         plan = self.definitions.plans["main"]
         try:
             pending_publication = await self.memory.pending_publication()
@@ -467,139 +397,59 @@ class NativeRunner:
         as_of = datetime.now(UTC)
         attempt_id = str(uuid4())
         permit = self.owner.permit("jarvis-native:" + attempt_id)
-        try:
-            async with self.opening_reads.begin() as connection:
-                await connection.execute(
-                    sql_text(
-                        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-                    )
-                )
-                while True:
-                    definition = with_main_provider(template, selected.provider)
-                    try:
-                        projection = await fit_native_inputs(
-                            self.owner,
-                            self.store,
-                            definition,
-                            pending,
-                            as_of,
-                            prefix=source,
-                            exclude_ids=(),
-                            connection=connection,
-                        )
-                    except InvalidAgentRequest:
-                        if selected.route != "agy_neon":
-                            raise
-                        projection = None
-                    if projection is not None and projection[2].fits:
-                        await self.owner.require_current(permit)
-                        if cancellation.cancelled or await self.store.paused(
-                            self.owner.scope_id
-                        ):
-                            return NativeRunOutcome("stopped")
-                        if await self._acquire_route(
-                            selected, definition, plan, permit
-                        ):
-                            break
-                    if pinned is not None or selected.route != "agy_neon":
-                        break
-                    next_route = await self.route_selector.choose_route(
-                        "main", after=selected
-                    )
-                    if isinstance(next_route, DeferredRoute):
-                        return (
-                            DeferredRoute.opening_failure(selected.route)
-                            if projection is not None and projection[2].fits
-                            else None
-                        )
-                    selected = next_route
-            overflow = None if projection is None else projection[2].overflow
-            if projection is None or overflow is not None:
-                reason = "antigravity cannot carry this input intact"
-                if overflow is not None:
-                    actual, limit, unit = overflow
-                    reason = f"the opening needed {actual} {unit}, limit {limit}"
-                parked = await park_unadmitted_input(self.owner, pending[0].id, reason)
-                if parked:
-                    self.notify_delivery()
-                return NativeRunOutcome("progressed" if parked else "blocked")
-            if self._session is None:
-                return DeferredRoute.opening_failure(selected.route)
-            inputs, projected, _ = projection
-            request = NativeRequest(
-                attempt_id,
-                permit,
-                "thread",
-                tuple(item.input_id for item in inputs),
-                projected,
-                projected,
-                plan,
-                "restart_reasoning",
-                None,
-                Checkpoint(str(inputs[-1].input_id)),
+        async with self.opening_reads.begin() as connection:
+            await connection.execute(
+                sql_text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             )
-            outcome = await self._run_opened(
-                selected,
+            event, projected, fit = await fit_native_input(
+                self.owner,
+                self.store,
                 definition,
-                request,
-                cutoff,
-                pinned,
-                cancellation,
+                pending,
+                as_of,
+                prefix=source,
+                connection=connection,
             )
-            if outcome != "retry_stock":
-                return outcome
-            fallback = await self.route_selector.choose_route("main", after=selected)
-            if isinstance(fallback, DeferredRoute):
-                return DeferredRoute.opening_failure(selected.route)
-            definition = with_main_provider(template, fallback.provider)
-            if not native_request_fit(definition, projected).fits:
-                return None
-            attempt_id = str(uuid4())
-            permit = self.owner.permit("jarvis-native:" + attempt_id)
-            request = replace(request, attempt_id=attempt_id, permit=permit)
-            await self.owner.require_current(permit)
-            if cancellation.cancelled or await self.store.paused(self.owner.scope_id):
-                return NativeRunOutcome("stopped")
-            if not await self._acquire_route(fallback, definition, plan, permit):
-                return DeferredRoute.opening_failure(fallback.route)
-            outcome = await self._run_opened(
-                fallback,
-                definition,
-                request,
-                cutoff,
-                pinned,
-                cancellation,
+        if fit.overflow is not None:
+            actual, limit, unit = fit.overflow
+            parked = await park_unadmitted_input(
+                self.owner,
+                pending.id,
+                f"the opening needed {actual} {unit}, limit {limit}",
             )
-            if outcome == "retry_stock":
-                raise NativeDefect("stock returned an Antigravity non-entry")
-            return outcome
-        finally:
-            session, self._session = self._session, None
-            if session is not None:
-                await self.kernel.provider.discard(session)
-
-    async def _acquire_route(
-        self,
-        selected: SelectedRoute,
-        definition: NativeDefinition,
-        plan: FrozenToolPlan,
-        permit: OwnerPermit,
-    ) -> bool:
+            if parked:
+                self.notify_delivery()
+            return NativeRunOutcome("progressed" if parked else "blocked")
+        await self.owner.require_current(permit)
+        if cancellation.cancelled or await self.store.paused(self.owner.scope_id):
+            return NativeRunOutcome("stopped")
+        request = NativeRequest(
+            attempt_id,
+            permit,
+            "thread",
+            (event.input_id,),
+            projected,
+            projected,
+            plan,
+            "restart_reasoning",
+            None,
+            Checkpoint(str(event.input_id)),
+        )
         try:
             self._session = await self.kernel.provider.acquire_native(
                 definition, plan, permit, None
             )
-        except (AgentRuntimeDefect, AgentRuntimeError, OSError) as error:
-            if isinstance(error, AgentRuntimeDefect) and selected.route != "agy_neon":
-                raise
+        except (AgentRuntimeError, OSError) as error:
             self.route_selector.opening_failed(selected.route)
             LOGGER.warning(
                 "native opening blocked: route=%s type=%s",
                 selected.route,
                 type(error).__name__,
             )
-            return False
-        return True
+            return DeferredRoute.opening_failure(selected.route)
+        return await self._run_opened(
+            selected, definition, request, cutoff, cancellation
+        )
 
     async def _run_opened(
         self,
@@ -607,9 +457,8 @@ class NativeRunner:
         definition: NativeDefinition,
         request: NativeRequest,
         cutoff: int,
-        pinned: NativeRoute | None,
         cancellation: CancellationToken,
-    ) -> NativeRunOutcome | DeferredRoute | Literal["retry_stock"]:
+    ) -> NativeRunOutcome | DeferredRoute:
         session = self._session
         if session is None:
             raise NativeDefect("supervision requires an acquired native session")
@@ -619,7 +468,6 @@ class NativeRunner:
         terminal = None
         native_inputs = None
         observations = None
-        antigravity = None
         try:
             try:
                 ref = session.session.ref
@@ -629,11 +477,6 @@ class NativeRunner:
                     definition.provider.transport,
                 ):
                     raise NativeDefect("acquired session changed the selected route")
-                antigravity = (
-                    self.kernel.runtime.antigravity_lease(session.session)
-                    if selected.route == "agy_neon"
-                    else None
-                )
                 journal = PostgresNativeJournal(
                     self.owner.database,
                     definition=definition,
@@ -641,7 +484,6 @@ class NativeRunner:
                     owner=self.owner,
                     memory=self.memory,
                     neon_control=self.neon_control,
-                    antigravity=antigravity,
                     on_armed=self.presence.arm,
                     workspace_grant=(
                         self.workspace.enrollment if self.workspace else None
@@ -651,11 +493,8 @@ class NativeRunner:
                 native_inputs = NativeInputs(
                     owner=self.owner,
                     store=self.store,
-                    definition=definition,
                     memory_cutoff=cutoff,
                     cancellation=cancellation,
-                    maximum_batch_size=self.settings.maximum_batch_size,
-                    accept_steers=selected.route != "agy_neon",
                 )
                 dispatcher = self.dispatcher_factory(native_inputs, journal)
                 dispatcher.on_effect_settled = self.notify_work
@@ -683,11 +522,6 @@ class NativeRunner:
                     messages=self,
                     cancellation=cancellation,
                     on_stock_tool=stock_tool,
-                    on_child=(
-                        None
-                        if antigravity is None
-                        else partial(journal.record_neon_child, request)
-                    ),
                 )
             except DeploymentOwnershipDefect:
                 raise
@@ -696,14 +530,6 @@ class NativeRunner:
             except NeonOpeningUnavailable:
                 self.route_selector.opening_failed(selected.route)
                 LOGGER.warning("paid native control unavailable before submission")
-                if (
-                    pinned is None
-                    and selected.route == "agy_neon"
-                    and not cancellation.cancelled
-                    and self.neon_control is not None
-                    and await self.neon_control.available()
-                ):
-                    return "retry_stock"
                 return DeferredRoute.opening_failure(selected.route)
             except NativeDefect as error:
                 log_native_failure(LOGGER, error, attempt_id=attempt_id, boundary="run")
@@ -733,16 +559,6 @@ class NativeRunner:
                 if deferred is not None:
                     # Recheck admission on the next pass. Personal may have reset.
                     return NativeRunOutcome("progressed")
-            if (
-                pinned is None
-                and isinstance(terminal, AgentNotSubmitted)
-                and antigravity is not None
-                and antigravity.joined
-                and journal is not None
-                and journal.sdk_upstream_entries == 0
-                and await settle_undispatched_antigravity(self.owner, request)
-            ):
-                return "retry_stock"
             if (
                 terminal is None
                 or isinstance(terminal, AgentNotSubmitted | AgentSubmissionRejected)
@@ -914,6 +730,8 @@ async def recover_native_products(
                 .where(
                     native_attempt.c.conversation_id == owner.scope_id,
                     active_native_attempt,
+                    native_attempt.c.request["schema_version"].as_string()
+                    != ACP_REQUEST_SCHEMA,
                 )
                 .values(fenced_at=func.now())
                 .returning(native_attempt.c.id)
@@ -936,6 +754,8 @@ async def recover_native_products(
                         .where(
                             native_attempt.c.conversation_id == owner.scope_id,
                             native_attempt.c.terminal_at.is_not(None),
+                            native_attempt.c.request["schema_version"].as_string()
+                            != ACP_REQUEST_SCHEMA,
                             native_attempt.c.product_outcome.is_(None),
                             true()
                             if settle_losses
@@ -1520,7 +1340,7 @@ __all__ = [
     "NativeInputs",
     "NativeRunOutcome",
     "NativeRunner",
-    "fit_native_inputs",
+    "fit_native_input",
     "native_receipt_context",
     "opening_memory_prefix",
     "recover_native_products",

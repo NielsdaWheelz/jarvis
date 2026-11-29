@@ -18,7 +18,7 @@ shell's output for now = saturday 28 november 2026, 14:30.
 
 | slot | form | example |
 |---|---|---|
-| `{title}` | the docket's title, by the one rule stated in conversation/copy.md, docket (spec §3, foot 4): a reply's first line as plain text, a block's `{product} · {operation, _ as space}: {its needs-you words}`, `a reply` until read. on hours two lines at most, then `…`; spoken whole | `two plumbers can come before the 10th: orchard lane plumbing on wednesday 2 december …`; `gmail · unlabel message: jarvis’s label is still on the message. take it off in gmail` |
+| `{title}` | the docket's title, by the one rule stated in conversation/copy.md, docket (spec §3, foot 4): the reply's first line as plain text, or `a reply` until read. on hours two lines at most, then `…`; spoken whole | `two plumbers can come before the 10th: orchard lane plumbing on wednesday 2 december …` |
 | `{label}` | a result's server label as plain text by the same rule, and a link the 120-character cut left open keeps its text and loses its marks; empty: `a reply`. the server takes the first nonblank line of the response's own text, stripped, at most 120 characters (`native_journal.py:1722-1724`): for a partial result that is its text's first line, not the rendered `partial result — …` line | `found the photo rules` |
 | `{todo}` | the todo's title as written | `renew passport` |
 | `{home}` | the home's slug, dashes as spaces, as the conversation's delivered edition | `the week ahead` |
@@ -28,15 +28,14 @@ what a reply's first line is. every owed final is rendered by
 `render_terminal` (`src/jarvis/terminal.py:263`): a `needs_input` with context
 opens with its context, one without opens `i need one detail: `, and a
 `partial` opens `partial result — {limitation}`. the title is that line, its
-prefix kept. a block's stored text (`gmail hit a problem checking for new
-mail.`, `workspace_blocks.py:424-427`) is its entry in the stream, never its
-title.
+prefix kept. adr 0134 projects workspace blocks as dated notices in the
+conversation. they have no owed row on hours.
 
 ## page
 
 | where | words | spoken if different |
 |---|---|---|
-| top of hours | `{day head}`: `saturday 28 november` | |
+| top of hours | `{day head}` in masthead type, weekday on the first line and date on the second. `saturday` above `28 november` | `saturday 28 november`, one heading |
 
 the board draws it and the lead kept it (2026-11-28): the leaf is a day, and
 `today` and `monday` in its rows read against it.
@@ -48,19 +47,16 @@ the board draws it and the lead kept it (2026-11-28): the leaf is a day, and
 | heading, rubric small caps | `owed` | |
 | heading, when no row is owed | absent | |
 | row, a reply; follows to its message | `{title}`, then `{stamp}` at the end: `i need one detail: which seminar, the reading group or the methods seminar?` · `14:05`; from an earlier day, `27 nov` | `needs a reply, {stamp}: {title}`, the docket's form; action: `go to it` |
-| row, a workspace block; follows to its message | `{title}`, then `{stamp}`: `gmail · unlabel message: jarvis’s label is still on the message. take it off in gmail` · `11:42` | `needs a reply, 11:42: gmail, unlabel message: jarvis’s label is still on the message. take it off in gmail`; action: `go to it` |
 | row, its message not yet read | `a reply`, no stamp | `needs a reply`; action: `go to it` |
 | row mark | rubric `¶` | not spoken |
 | the title's read (`GET /api/messages/{id}`, not polled) had no answer or a 5xx. these three rows are the title read's one failure rule (conversation/copy.md, docket), on the row's second line | `a reply`, then `jarvis did not answer` and `again` | `needs a reply, jarvis did not answer`; `again`: `try again` |
 | that read answered 404 | `a reply`, then `this message is no longer available` (the message plate's words); no `again`, and the row is not pressable | `needs a reply, this message is no longer available` |
 | that read answered anything else, or an answer that does not parse | `a reply`, then `jarvis sent an answer this phone cannot use`; no `again` | `needs a reply, jarvis sent an answer this phone cannot use` |
-| presence's `google` wait | no row of its own; the foot's consent line carries it | |
-| the round's block, which the server records as the round opens (`consent_required`) | no row while the consent line shows: the line is the round (spec §3, foot 4; conversation/copy.md, docket). hours learns a block's state from the message it reads for the title; while the consent line shows, an owed row whose message is not yet read is not drawn, so the round's block never shows and then goes. with no consent line, an unread row stands as `a reply` at once. after the round, the block is a row only while it still needs you: expired, `calendar · create event: google’s question expired before you answered` | |
 
 an unread row has no stamp: presence's `owed` names only the message
 (`/m/{id}`), so its time is unknown until the read. `again` follows the
 spec's rule (§3 freshness): offered only where a retry can succeed.
-a 426 is the page's (`update jarvis to continue`).
+a 426 uses the shell's `update jarvis to continue` and makes the page and foot inert.
 
 ## the home page
 
@@ -237,8 +233,7 @@ them.
 |---|---|---|
 | check ahead and check passed, as the tests find them (HoursTest, AcrossTest) | one node whose text is the whole line: `next check 15:30`, `check was due 09:00`. the time's fixed cells (paper's `Time`, which sets its own text) sit inside the line and do not split it: the line sets its text to the joined words | |
 
-test 17 (WholeTest) unfolds rows by these, as the shelf's work rows and the
-consent line already write them.
+test 17 (WholeTest) unfolds rows by these, as for the shelf's work rows.
 
 | where | words | spoken if different |
 | --- | --- | --- |

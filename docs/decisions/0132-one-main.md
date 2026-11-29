@@ -1,6 +1,6 @@
 # adr 0132. one main for every wake
 
-**owner-selected design, november 27, 2026.** this is the target and implementation contract.
+**owner-selected design, november 27, 2026.** [adr 0134](0134-google-workspace-catchup.md) supersedes this decision’s event admission, workspace consent and recovery, and main route selection. the following records the earlier contract.
 production selects `810a78d` at postgres schema `0029`. the cut started from
 installed `6e6c8a4` on `0028` and source baseline `5be8429`.
 

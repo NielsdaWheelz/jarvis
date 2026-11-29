@@ -8,23 +8,9 @@ audience: product, engineering, design, operations, and future coding agents
 
 ## one main turn and workspace recovery
 
-[adr 0132](docs/decisions/0132-one-main.md) is the successor design for all
-owner-facing wakes. main has one tool and execution contract whether the input
-comes from the owner, an event, a timer or recovery. jarvis may use every
-supported operation automatically within its enrolled connections. jarvis
-can ask to send a verified draft. the signed-in owner approves each exact
-send in the mail viewer under [adr 0133](docs/decisions/0133-viewer-approved-send.md).
-agent draft creation is supported. [agent deletion and replacement](docs/issues/gmail-agent-draft-discard.md)
-are deferred to a separate pr.
-the agent may read events involving another person. creating, changing or
-deleting those events is prohibited. all wakes share the gmail allowance.
-special google checks become ordinary scheduled todos. workspace blocks have a private record,
-one phone notice when the owner can act, and recovery through the operation
-that encountered the block. the adr owns the detailed guarantees and limits.
-it supersedes conflicting target rules in sections 4, 5, 7 and 9 and the
-special workspace-check, restricted recovery and local approval designs at
-implementation. the installed predecessor remains the operational contract
-until the matched cut.
+the [repo law](README.md#repo-law) and [adr 0134](docs/decisions/0134-google-workspace-catchup.md) govern the candidate. every distinct event opens a main turn with the same authority. the ai chooses its work, response and verification. the owner acts only for sending email and for calendar changes involving another person. ordinary google operations use the enrolled self endpoint. protected sends use the existing [owner mail viewer](docs/decisions/0133-viewer-approved-send.md).
+
+adr 0134 supersedes earlier batching, mid-turn steering, workspace consent, retry and main routing rules wherever they appear below. the model can create solo events. existing-event mutations need a provider-enforced participant check at mutation time. personal stock and paid stock qualify for main. the installed release keeps its own contract until activation.
 
 ## proposed native antigravity route
 
@@ -1124,8 +1110,7 @@ Discord is a client and delivery surface, not the canonical conversation store.
 Every owner message and every Jarvis response MUST be persisted in `message`.
 main opens a fresh native session for each top-level turn from a frozen fitting
 ready view, explicit backlog, exact current requests and operative control/effect
-facts. main can page and open its original causal receipts. its steering and
-tool loop stay together. loss fences old callbacks. adr 0086 governs delayed
+facts. main can page and open its original causal receipts. later events queue separately. loss fences old callbacks. adr 0086 governs delayed
 reopening, quarantine and original seal settlement. entered effects keep their
 dispatchers. native history is disposable.
 
@@ -1133,13 +1118,7 @@ Inbound owner messages are stored with `processed_at = NULL` before processing
 and deduplicated by their source identity. On startup, the adapter MAY use
 Discord history after the latest stored source message ID for bounded catch-up.
 A terminal action also creates the idempotent host-authored waking row specified
-in section 5.4. Owner and host rows share the same checkpoint mechanism; only
-owner-authored Discord text is eligible for stop/pause/resume interception.
-the native input adapter selects one bounded, non-empty batch and its frozen plan:
-owner rows and `source = action` resolution rows receive the full Main plan,
-while a `source = schedule_wake` row receives the read-only proactive plan.
-Owner work has priority. Incompatible rows remain unclaimed for a later run;
-the kernel has no run-class abstraction and never infers authority from text.
+in section 5.4. owner and host rows share one admission path, ordered by arrival. distinct events queue individually for the same frozen main plan. normal chat includes every word the owner types. the private presence header submits its typed pause or resume separately.
 the original native terminal commits before application decoding. validated
 input dispositions and any response commit atomically; an approval proposal
 alone never completes its owner request. the transaction writes the settled run ID,
@@ -1247,11 +1226,7 @@ execute later; resumed work requires fresh consent. no file-backed pause exists.
 
 ## 5. Authority and approvals
 
-under [adr 0132](docs/decisions/0132-one-main.md), every wake has the same read
-and write authority. jarvis can create gmail drafts and change verified solo
-calendar events. google may request its own decision. the owner approves
-each send in the viewer under [adr 0133](docs/decisions/0133-viewer-approved-send.md).
-these rules supersede the predecessor's authority below at the stopped cut.
+[adr 0134](docs/decisions/0134-google-workspace-catchup.md) defines current authority for all event sources. ordinary operations require zero owner intervention. each send uses the [owner viewer](docs/decisions/0133-viewer-approved-send.md). calendar changes involving another person belong to the owner. the remainder of section 5 records predecessor contracts and their historical receipts.
 
 ### 5.1 Automatic operations
 
@@ -1661,8 +1636,7 @@ the application's required commentary format and reserves input dispositions
 for final output. its revision and digest automatically rotate the definition
 fingerprint; jarvis neither copies its text nor supplies a manual base revision.
 
-main uses one fresh lease per top-level turn. compatible steering stays on that
-lease. connection, process or owner loss fences old callback authority. recover
+main uses one fresh lease per top-level turn. later arrivals get separate turns. connection, process or owner loss fences old callback authority. recover
 an original seal locally before current model or tool construction. adr 0086
 governs definite rejection, one delayed fresh opening and operator quarantine.
 accepted actions and unknown billed-once reads retain their original barriers.

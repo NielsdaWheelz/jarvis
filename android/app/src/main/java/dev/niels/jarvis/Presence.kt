@@ -25,6 +25,7 @@ private const val tickMillis = 3000L
 private const val readMillis = 2500L
 
 private enum class Phase { IDLE, QUEUED, WORKING, STANDBY, RETRYING, PAUSED }
+internal enum class OwnerControl(val wire: String) { PAUSE("pause"), RESUME("resume") }
 internal enum class PresenceMark { NONE, RECEIVED, OWNER, QUIET, OWED, REST }
 
 private data class WorkSample(
@@ -59,21 +60,21 @@ private data class OwnerWork(val phase: Phase, val ahead: Int)
 private data class Sample(
     val at: Instant, val phase: Phase, val until: Instant?, val reason: String?,
     val draining: Boolean, val work: WorkSample?, val owner: OwnerWork?,
-    val workers: Int, val owed: List<Route.Message?>, val chat: String,
+    val workers: Int, val owed: List<String>,
 ) {
-    val statusWords get() = when (phase) {
+    fun statusWords(spoken: Boolean = false): String = when (phase) {
         Phase.PAUSED -> if (draining) "pausing" else "paused"
         Phase.STANDBY -> if (reason == "quota") {
-            "out of quota" + (until?.let { " · reset reported ${shortTime(it)}" } ?: "")
-        } else "can't reach the model" + (until?.let { " · next try ${shortTime(it)}" } ?: "")
-        Phase.RETRYING -> "next try ${shortTime(checkNotNull(until))}"
+            "out of quota" + (until?.let { " · reset reported ${at(it, spoken = spoken)}" } ?: "")
+        } else "can't reach the model" + (until?.let { " · next try ${at(it, spoken = spoken)}" } ?: "")
+        Phase.RETRYING -> "next try ${at(checkNotNull(until), spoken = spoken)}"
         else -> ""
     }
 
     val tailWords get() = when (owner?.phase) {
         Phase.WORKING -> work?.takeIf { it.forOwner }?.words ?: "working"
         Phase.QUEUED -> if (owner.ahead > 0 || work != null) "received · after current work" else "received"
-        Phase.STANDBY, Phase.RETRYING, Phase.PAUSED -> statusWords
+        Phase.STANDBY, Phase.RETRYING, Phase.PAUSED -> statusWords()
         else -> null
     }
 
@@ -106,26 +107,26 @@ private data class Sample(
             val queued = getJSONObject("queued")
             val workers = getInt("workers")
             require(queued.getInt("you") >= 0 && queued.getInt("other") >= 0 && workers >= 0)
+            getString("chat") // required by the presence contract
             val owed = getJSONArray("owed").objects().map {
                 when (it.getString("kind")) {
-                    "google" -> {
-                        require(it.isNull("href"))
-                        null
-                    }
                     "approval", "owner_input" -> {
                         val href = it.getString("href")
                         val id = href.removePrefix("/m/")
                         require(href == "/m/$id" && canonicalUuid(id))
-                        Route.Message(id)
+                        id
                     }
                     else -> throw IllegalArgumentException("invalid owed kind")
                 }
             }
             Sample(Instant.parse(getString("as_of")), phase, until, reason, draining, work, owner,
-                workers, owed, getString("chat"))
+                workers, owed)
         }
     }
 }
+
+private fun lastHeardWords(heard: Instant?, spoken: Boolean = false) =
+    heard?.let { "last heard ${at(it, spoken = spoken)}" } ?: "not heard yet"
 
 internal data class PresenceTail(
     val words: String,
@@ -161,6 +162,8 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val unpaired = mutableSetOf<String>()
 
+    val owed: List<String> get() = sample?.owed.orEmpty()
+    val control get() = if (sample?.phase == Phase.PAUSED) OwnerControl.RESUME else OwnerControl.PAUSE
     val hasReading get() = sample != null && !stale
     val mark get() = when {
         stale -> PresenceMark.NONE
@@ -174,8 +177,8 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     }
     val legend get() = when (mark) {
         PresenceMark.NONE -> if (stale) lastHeardWords(lastHeard) else ""
-        PresenceMark.REST -> sample?.statusWords.orEmpty()
-        PresenceMark.OWNER -> sample?.work?.words.orEmpty()
+        PresenceMark.REST -> sample?.statusWords().orEmpty()
+        PresenceMark.OWNER -> ""
         PresenceMark.QUIET -> sample?.work?.let { work ->
             listOfNotNull(work.triggerWords, work.words).joinToString(" · ")
         } ?: sample?.workers?.let { if (it == 1) "1 worker running" else "$it workers running" }.orEmpty()
@@ -183,24 +186,29 @@ internal class Presence(private val receiptPending: () -> Boolean) {
         PresenceMark.RECEIVED -> ""
     }
     val description get() = when (mark) {
-        PresenceMark.NONE -> legend
-        PresenceMark.OWNER -> "jarvis is $legend for you"
+        PresenceMark.NONE -> if (stale) "jarvis, ${lastHeardWords(lastHeard, spoken = true)}" else "jarvis"
+        PresenceMark.OWNER -> when (val words = sample?.work?.words) {
+            null, "thinking" -> "jarvis is thinking about your message"
+            "working" -> "jarvis is working on your message"
+            else -> "jarvis is $words for you"
+        }
         PresenceMark.RECEIVED -> "jarvis has received your message"
         PresenceMark.OWED -> "jarvis is waiting on you"
-        PresenceMark.REST -> when (sample?.phase) {
-            Phase.PAUSED -> "jarvis is $legend"
-            Phase.STANDBY -> if (sample?.reason == "quota") "jarvis is $legend" else "jarvis $legend"
-            else -> "jarvis will try again at ${sample?.until?.let(::shortTime).orEmpty()}"
+        PresenceMark.REST -> {
+            val state = sample?.statusWords(spoken = true).orEmpty().replace(" · ", ", ")
+            when {
+                sample?.phase == Phase.RETRYING -> "jarvis is retrying, $state"
+                sample?.reason == "unavailable" -> "jarvis $state"
+                else -> "jarvis is $state"
+            }
         }
-        PresenceMark.QUIET -> sample?.work?.let {
-            "jarvis is ${it.words}" + (it.triggerWords?.let { trigger -> " · $trigger" } ?: "")
-        } ?: if (sample?.workers == 1) "1 worker is running" else "${sample?.workers} workers are running"
-    }
-
-    fun nextOwed(current: Route): Route.Message? {
-        val owed = sample?.owed.orEmpty()
-        val next = owed.indexOfFirst { it == current } + 1
-        return owed.getOrNull(if (next < owed.size) next else 0)
+        PresenceMark.QUIET -> sample?.work?.let { work ->
+            val trigger = when (val words = work.triggerWords) {
+                "a result came back" -> "after a result came back"
+                else -> words
+            }
+            if (trigger == null) "jarvis is ${work.words}, unprompted" else "$trigger, jarvis is ${work.words}"
+        } ?: "jarvis has $legend"
     }
 
     private fun announce(words: String) {
@@ -233,12 +241,16 @@ internal class Presence(private val receiptPending: () -> Boolean) {
         val headers = etag?.let { mapOf("If-None-Match" to it) }.orEmpty()
         val (code, payload, tag) = try {
             withContext(Dispatchers.IO) {
-                api.request("/api/presence", headers = headers, retryAuthentication = false, timeoutMillis = readMillis)
+                api.request("/api/presence", headers = headers, timeoutMillis = readMillis)
                     .use { response ->
+                        if (response.code == 426) throw ViewerUpdateRequired()
                         val decoded = if (response.code == 200) Sample.decode(response.json()) else null
                         Triple(response.code, decoded, response.header("ETag"))
                     }
             }
+        } catch (update: ViewerUpdateRequired) {
+            history.rejectAccess(update)
+            return null
         } catch (signedOut: SignInRequired) {
             history.rejectAccess(signedOut)
             markStale()
@@ -254,7 +266,10 @@ internal class Presence(private val receiptPending: () -> Boolean) {
         } ?: Triple(0, null, null)
         val checked = when (code) {
             304 -> sample
-            200 -> payload?.takeIf { tag != null && tag.startsWith('"') && tag.endsWith('"') }?.also { etag = tag }
+            200 -> payload?.takeIf { tag != null && tag.startsWith('"') && tag.endsWith('"') }?.also {
+                etag = tag
+                refreshAll = true
+            }
             404 -> {
                 unsupported = true
                 etag = null
@@ -279,7 +294,7 @@ internal class Presence(private val receiptPending: () -> Boolean) {
         }
         if (sample?.phase != checked.phase) {
             when (checked.phase) {
-                Phase.STANDBY -> announce(checked.statusWords.substringBefore(" · "))
+                Phase.STANDBY -> announce(checked.statusWords().substringBefore(" · "))
                 Phase.RETRYING -> announce("retrying")
                 Phase.PAUSED -> announce("paused")
                 else -> Unit
@@ -296,7 +311,6 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     suspend fun poll(api: HomeApi, history: ChatHistory, page: suspend (String?, Long?) -> ChatPage) {
         unsupported = false
         var readVisit: Int? = null
-        var pairedToken: String? = null
         while (true) {
             val began = elapsedRealtime()
             val sampledEpoch = receiptEpoch
@@ -318,15 +332,13 @@ internal class Presence(private val receiptPending: () -> Boolean) {
             }
             val visit = history.visit
             val revisit = refreshAll || readVisit != visit
-            val tokenChanged = checked != null && checked.chat != pairedToken
             refreshAll = false
-            val paired = history.refresh(revisit, recheckRetained = tokenChanged) { before ->
+            val paired = history.refresh(revisit) { before ->
                 page(before, readMillis)
             }
             var arrivals = emptySet<String>()
             if (paired) {
                 readVisit = visit
-                if (checked != null) pairedToken = checked.chat
                 val read = checkNotNull(history.latest.data)
                 arrivals = read.arrivals
                 unpaired += arrivals

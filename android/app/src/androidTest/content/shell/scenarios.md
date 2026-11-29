@@ -57,7 +57,6 @@ this copy's target; where it differs from today's client, copy.md's
 | `presence-workers` | idle, two workers running | test 14 | `QUIET` · `2 workers running` · `jarvis has 2 workers running` | `conversation` |
 | `presence-one-worker` | idle, one worker running | test 14 | `QUIET` · `1 worker running` · `jarvis has 1 worker running` | `conversation` |
 | `presence-owed` | owed day | test 14 | `OWED` · `waiting on you` · `jarvis is waiting on you` | as `leaves-and-back` |
-| `presence-owed-google` | a send at 14:29:40 waiting on google's consent to create the three other december seminars as one weekly event (the night board's state); the round's block, recorded as the round opened, is new and owed beside presence's `google` | test 14 | `OWED` · `waiting on you` · `jarvis is waiting on you`; tail `updating the calendar` | `conversation, 1 new`, then `conversation` once the block is sampled |
 | `presence-standby-quota` | a send at 14:27:40 held for quota until tuesday 1 december, 09:00 | test 14 | `REST` ring · `out of quota · reset reported 1 dec 09:00` · `jarvis is out of quota, reset reported 1 december 09:00`; the tail has the same words | `conversation` |
 | `presence-standby-quota-unknown` | a mail input held for quota, no reset known | test 14 | `REST` · `out of quota` · `jarvis is out of quota` | `conversation` |
 | `presence-standby-unavailable` | a mail input held, model unreachable | test 14 | `REST` · `can't reach the model` · `jarvis can't reach the model` | `conversation` |
@@ -66,11 +65,13 @@ this copy's target; where it differs from today's client, copy.md's
 | `dense-head-index` | away morning; the quota ran out after 13:02 and a mail input waits for monday's reset. start it with `link = "/todos"` | test 17 | `REST` · `out of quota · reset reported 30 nov 09:00` (42 characters, the longest legend this server gives, tied by `a result came back · updating the calendar`) · `jarvis is out of quota, reset reported 30 november 09:00` | `conversation, 11 new`, drawn `11`, held while hours is the page |
 | `recreation` | owed day, and a table plate on the 09:12 reply | test 18 | as `leaves-and-back` | hidden under the plate (§3); after it, as `leaves-and-back` |
 | `signed-out` | no session | test 20 | `NONE`, wordmark faded · `not heard yet` · `jarvis, not heard yet` | page `signed out`, `exit` spoken `sign in` |
-| `update-required` | every gated request the app makes answers 426 | test 20 | `NONE` · none · `jarvis` | page `update jarvis to continue`, nothing pressable |
+| `held-before-update` | ordinary message put returns 503, its receipt returns 404, the next put returns 426 | test 20 | idle | the rejected retry preserves the submission |
+| `update-recovers` | message reads return 426, 503, 503, 200 | test 20 | idle | update words hold until success |
+| `update-required` | message reads and writes return 426 | test 20 | `NONE` · none · `jarvis` | page `update jarvis to continue`, nothing pressable |
 
 test 14's head half needs every scenario named `presence-*` plus
 `stale-presence`. the received, owner-working, owner-thinking, owner-other,
-owed-google, standby-quota and retrying scenarios also carry a tail, for the
+standby-quota and retrying scenarios also carry a tail, for the
 conversation half of test 14. `pausing` has no scenario: this server cannot
 produce it (copy.md, unreachable).
 
@@ -109,7 +110,7 @@ has one entry, so it repeats from the first read, except:
   server cannot produce.
 - **times** in the bodies take the form each route sends (shapes.md, times):
   `Z` in the message page and the message read, `+00:00` in presence and the
-  consent round. the client reads both with `Instant.parse`.
+  cursor. the client reads both with `Instant.parse`.
 - **etags**: scripted labels are bare; the rig serves them quoted
   (Fixtures.kt:122) and answers 304 to a matching `If-None-Match` on presence
   alone (101-103). so every repeated presence read is a 304, and the client's
@@ -121,32 +122,10 @@ has one entry, so it repeats from the first read, except:
   README). with no bearer `HomeApi` throws before any request (HomeApi.kt:65),
   so the journal stays empty throughout. the login starts, automatic and by
   `exit`, are intents: assert them with `intended(...)`, not the journal.
-- **`update-required`** scripts 426 for the gated requests the app can make:
-  `GET /api/messages` (presence's loop reads it on any leaf), `GET /api/home`
-  (hours), `GET /api/artifacts` (shelf), `POST /api/shown` and `POST
-  /api/shown/clear` (the conversation). a test that stays on the conversation
-  meets only the first; the rest answer a leaf change. the server also
-  gates every other non-GET `/api/` route and `GET /api/messages/*`,
-  `/api/submissions/*`, `/api/artifacts/*` (home_http.py:151-171); one of
-  those, unscripted, gets the rig's 500 and fails the test by name, not a
-  426. presence, consent, phone, todos and drive answer from the base, as
-  the server would answer them. this server never sends the app a 426
-  (shapes.md, failures): the scenario stands for a newer server.
-- **`presence-owed-google` is live for about 113 s after launch**: the rig
-  sets the device clock to the scenario's now, 14:30:00, just before each
-  launch (Rig.kt:158-165); the round expires at 14:31:53.006771, 120 s after
-  it opened, the server's cap (workspace_mcp.py:51, 597-612); and the client
-  drops a round once the device clock passes it (Workspace.kt:67). so the
-  foot shows the consent line from the first consent read (every 1.5 s) for
-  about 113 s, and a test finishes its consent assertions inside that
-  window. the head's `¶` comes from presence's owed entries, the round's
-  block (`owner_input`, recorded as the round is presented,
-  workspace_consent.py:58-69) and `google`. past the window this static
-  fixture keeps both, where the server would drop `google` (presence.py:94,
-  205-206) and move the block to `consent_expired`, still owed: past it,
-  the foot and the block's words disagree with the server. no
-  fixture can stretch the round past the cap; check.py holds it between 60
-  and 120 s at launch.
+- **`update-required`** refuses reads of history, home and artifacts, message puts
+  and shown reports. checking a held submission still returns 404. after the
+  refusal, the test taps the former retry and field positions, sends ctrl-enter,
+  reads the whole interface and checks the durable draft and request journal.
 - **`recreation`**: the table plate is
   `/m/601f6ea4-c1fa-55e6-aa1b-e01af6bd6c23/table/1/d89045d2f5f156e7c46305b3284594501b9a1fc926efe093fa234e0cef952fed`
   (the flight table in the 09:12 reply; digest per MessageDocument.kt:57-65,
@@ -186,11 +165,6 @@ has one entry, so it repeats from the first read, except:
   21:33 reply, which all 24 scenarios with a conversation carry, `cold-start`
   among them. a check that no node says back must match whole labels of
   pressable nodes, not substrings of text.
-- **the consent round's words** (`presence-owed-google`) are google's,
-  shown verbatim. they are invented in sentence case, as google writes
-  afaict, in the template the conversation's rounds use: a two-paragraph
-  prompt of 195 characters, so a client that lowercases them or a panel
-  that fits only a short prompt shows here, inside the window above.
 - **borrowed days**: `presence-workers` and `presence-quiet-result` use the
   answered day, which has no reply that started the workers or the action.
   the head names a category, so test 14 does not care; the page explains

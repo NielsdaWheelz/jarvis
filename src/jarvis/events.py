@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal, cast
+from typing import Literal
 from uuid import UUID, uuid4
 
 from llm_agent_kernel import input_batch
@@ -51,7 +51,6 @@ from jarvis.event_tools import (
 from jarvis.input_framing import host_input
 from jarvis.messages import append_waking_input
 from jarvis.ownership import Database, lock_conversation
-from jarvis.workspace_blocks import WorkspaceBlocks
 from jarvis.workspace_mcp import WorkspaceError
 
 
@@ -114,12 +113,9 @@ class EventStore:
         self,
         database: Database,
         conversation_id: str,
-        *,
-        workspace_blocks: WorkspaceBlocks | None = None,
     ) -> None:
         self._database = database
         self._conversation_id = conversation_id
-        self._blocks = workspace_blocks
         self.account: str | None = None
         self.notify_changed: Callable[[], None] = lambda: None
         self.notify_input: Callable[[], None] = lambda: None
@@ -238,20 +234,6 @@ class EventStore:
             cursor = await self._load_cursor(connection)
             if cursor is None or not cursor.enabled:
                 return None
-            if (
-                self._blocks is not None
-                and cursor.error is not None
-                and cursor.next_poll_at is not None
-                and await self._blocks.source_unblocked(
-                    connection, cursor.error.episode_id
-                )
-            ):
-                return replace(
-                    cursor,
-                    next_poll_at=None
-                    if self._blocks.approval_busy()
-                    else datetime.now(UTC),
-                )
             return cursor
 
     async def admission(self, cursor: Cursor) -> bool:
@@ -470,26 +452,6 @@ class EventStore:
             now,
         )
 
-    async def attended(
-        self, cursor: Cursor, episode: UUID, tool: str, key: str
-    ) -> bool:
-        if (
-            self._blocks is None
-            or cursor.error is None
-            or cursor.error.episode_id != episode
-        ):
-            return False
-        async with self._database.connect() as conn:
-            return await self._blocks.source_attended(
-                conn, episode, tool, key, cursor.account_id, cursor.progress
-            )
-
-    async def previously_denied(self, episode: UUID, tool: str, key: str) -> bool:
-        if self._blocks is None:
-            return False
-        async with self._database.connect() as conn:
-            return await self._blocks.source_denied(conn, episode, tool, key)
-
     async def commit_progress(
         self,
         cursor: Cursor,
@@ -579,54 +541,22 @@ class EventStore:
                         failure.retry_at or now,
                     )
                 )
-                if previous is None:
+                if previous is None or previous.code != error.code:
+                    tag = (
+                        str(error.episode_id)
+                        if previous is None
+                        else f"{error.episode_id}:{error.code}:{now.isoformat()}"
+                    )
                     published = (
                         await self._status_fact(
                             connection,
                             current,
                             "outage",
-                            str(error.episode_id),
+                            tag,
                             now,
                             error=error,
                         )
                         or published
-                    )
-            if self._blocks is not None:
-                active_episode = (
-                    current.error.episode_id if current.error is not None else episode
-                )
-                completed_issues: set[UUID] = set()
-                failures = list(partial)
-                if failure is not None and failure.issue is not None:
-                    failures.append(failure.issue)
-                for issue in failures:
-                    if issue.request is None or active_episode is None:
-                        continue
-                    completed_issues.add(
-                        await self._blocks.record(
-                            connection,
-                            origin="source",
-                            origin_id=active_episode,
-                            ref={
-                                "account": current.account_id,
-                                "label_id": current.progress["label_id"],
-                            },
-                            product="gmail",
-                            operation=issue.request.operation,
-                            key=issue.request.target_key,
-                            grant_id=issue.request.grant_id,
-                            reason="exhausted"
-                            if issue.kind == "temporary"
-                            and values["next_poll_at"] is None
-                            else issue.kind,
-                            retry_at=cast(datetime | None, values["next_poll_at"])
-                            if failure is not None
-                            else None,
-                        )
-                    )
-                if complete and active_episode is not None:
-                    await self._blocks.source_complete(
-                        connection, active_episode, completed_issues
                     )
             await connection.execute(
                 update(event_cursor)
@@ -636,8 +566,6 @@ class EventStore:
         if published:
             self.notify_input()
         self.notify_changed()
-        if self._blocks is not None:
-            self._blocks.notify_delivery()
         return True
 
     async def recover_mutation(self, action_id: UUID) -> ToolResult | None:

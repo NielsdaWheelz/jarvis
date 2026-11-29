@@ -24,7 +24,7 @@
       "then": [
         {
           "status": 200,
-          "etag": "eeb3281859e6379054ad25e0e7b5ae228e1ee923794e7b5690805475e4104664",
+          "etag": "3e5e34cee806252025c6e69f182521aa7a91d55ef0fa23dacc86baf339e4c9cc",
           "body": "presence.json"
         }
       ]

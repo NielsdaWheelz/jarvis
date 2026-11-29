@@ -23,7 +23,6 @@ DriveCall = Callable[[Product, str, Obj], Awaitable[Obj]]
 DriveMaterialize = Callable[[BinaryIO, int, str], Awaitable[Path]]
 DriveTransfer = Callable[[Obj, BinaryIO, int], Awaitable[Obj]]
 NATIVE_MIME = "application/vnd.google-apps."
-FOLDER = NATIVE_MIME + "folder"
 
 
 class DriveFile(BaseModel):
@@ -39,7 +38,6 @@ class DriveFile(BaseModel):
     owner: str | None
     visibility: str | None
     shared_drive: DriveId | None
-    inherited_disabled: bool | None
     trashed: bool | None
     capabilities: dict[str, bool] | None
     url: str | None
@@ -76,7 +74,6 @@ class DriveFile(BaseModel):
                 "owner": raw.get("owner") or None,
                 "visibility": raw.get("visibility") or None,
                 "shared_drive": raw.get("sharedDriveId") or None,
-                "inherited_disabled": raw.get("inheritedPermissionsDisabled"),
                 "trashed": raw.get("trashed"),
                 "capabilities": raw.get("capabilities"),
                 "url": workspace_link(raw.get("viewUrl"), "drive", identified),
@@ -84,40 +81,16 @@ class DriveFile(BaseModel):
         )
 
 
-def file_wire(id: str, *, rich: bool = True) -> Obj:
-    return {"fileId": id, "excludeContentSnippets": True, "includeRichMetadata": rich}
-
-
 async def metadata(call: DriveCall, id: str) -> DriveFile:
-    item = DriveFile.observed(
-        await call("drive", "get_file_metadata", file_wire(id)), id
+    raw = await call(
+        "drive",
+        "get_file_metadata",
+        {"fileId": id, "excludeContentSnippets": True, "includeRichMetadata": True},
     )
+    item = DriveFile.observed(raw, id)
     if item.trashed is True:
         raise WorkspaceError("not_found")
     return item
-
-
-class DriveRevision(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    etag: DriveToken | None
-    head_revision_id: DriveToken | None
-
-
-async def drive_revision(call: DriveCall, id: str) -> DriveRevision:
-    """Read the exact v2 conditional write token and binary revision identity."""
-    observed = await call("drive", "get_file_revision", {"fileId": id})
-    if observed.get("id") != id:
-        raise WorkspaceError("invalid_response")
-    try:
-        return DriveRevision.model_validate(
-            {
-                "etag": observed.get("etag"),
-                "head_revision_id": observed.get("headRevisionId"),
-            }
-        )
-    except ValueError:
-        raise WorkspaceError("invalid_response") from None
 
 
 def file_href(subject: str, id: str) -> str:
@@ -151,61 +124,6 @@ def permissions(raw: Obj, source: str) -> tuple[DrivePermission, ...]:
             )
         )
     return tuple(sorted(values, key=lambda p: canonical_json_bytes(p.model_dump())))
-
-
-async def document(call: DriveCall, id: str) -> Obj:
-    body = await call("docs", "get_document", {"documentId": id})
-    if body.get("documentId") != id:
-        raise WorkspaceError("source_changed")
-    document_tabs(body)
-    return body
-
-
-def document_tabs(document: Obj) -> dict[str, Obj]:
-    raw = document.get("tabs")
-    if not isinstance(raw, list) or not raw:
-        raise WorkspaceError("document_structure_unavailable")
-    tabs: dict[str, Obj] = {}
-    pending = list(reversed(cast(list[object], raw)))
-    while pending:
-        item = pending.pop()
-        if not isinstance(item, dict):
-            raise WorkspaceError("document_structure_unavailable")
-        tab = cast(Obj, item)
-        properties = tab.get("tabProperties")
-        content = tab.get("documentTab")
-        children = tab.get("childTabs", [])
-        if (
-            not isinstance(properties, dict)
-            or not isinstance(content, dict)
-            or not isinstance(children, list)
-        ):
-            raise WorkspaceError("document_structure_unavailable")
-        id = cast(Obj, properties).get("tabId")
-        data = cast(Obj, content)
-        body = data.get("body")
-        if (
-            not isinstance(id, str)
-            or not id
-            or id in tabs
-            or not isinstance(body, dict)
-            or not isinstance(cast(Obj, body).get("content"), list)
-        ):
-            raise WorkspaceError("document_structure_unavailable")
-        tabs[id] = data
-        pending.extend(reversed(cast(list[object], children)))
-    return tabs
-
-
-def document_revision(document: Obj, id: str) -> str:
-    revision = document.get("revisionId")
-    if (
-        document.get("documentId") != id
-        or not isinstance(revision, str)
-        or not (0 < len(revision.encode()) <= 1024)
-    ):
-        raise WorkspaceError("revision_unavailable")
-    return revision
 
 
 async def fetch_binary(

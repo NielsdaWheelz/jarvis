@@ -49,6 +49,7 @@ from jarvis.actions import (
 )
 from jarvis.admission import JarvisOwner
 from jarvis.agent_control import AgentController
+from jarvis.antigravity_personal import HostConfig, recover_interactive
 from jarvis.codex_config import NEON_CONTROL_SOCKET, CodexHostConfig
 from jarvis.config import ConfigurationError
 from jarvis.connectors import GoogleTokenManager
@@ -152,7 +153,6 @@ from jarvis.tool_composition import (
 )
 from jarvis.tool_results import memory_result_size, memory_view_size
 from jarvis.work import WorkStore
-from jarvis.workspace_blocks import WorkspaceBlocks
 from jarvis.workspace_enrollment import enroll_workspace
 from jarvis.workspace_host import WorkspaceHost, current_workspace_read
 from jarvis.workspace_mcp import WorkspaceError
@@ -463,7 +463,6 @@ async def _compose_main(
     work: WorkStore,
     events: EventStore,
     event_admitted: Callable[[], Awaitable[bool]],
-    workspace_blocks: WorkspaceBlocks,
     memory: MemoryService,
     tokens: GoogleTokenManager,
     google_api_http: httpx.AsyncClient,
@@ -499,7 +498,6 @@ async def _compose_main(
         work=work,
         events=events,
         event_admitted=event_admitted,
-        workspace_blocks=workspace_blocks,
         editor_stamp=editor_stamp,
     )
     definitions = build_definitions(
@@ -611,16 +609,9 @@ async def _serve(
                         owner_timezone=settings.owner_timezone,
                     )
                     await work.recompute_calendar_wakes()
-                    workspace_blocks = WorkspaceBlocks(database, settings.owner_scope)
-                    workspace_blocks.current_grant = lambda: (
-                        enrollment.grant_id
-                        if (enrollment := tokens.enrollment()) is not None
-                        else None
-                    )
                     events = EventStore(
                         database,
                         settings.owner_scope,
-                        workspace_blocks=workspace_blocks,
                     )
 
                     async def event_admitted() -> bool:
@@ -641,7 +632,6 @@ async def _serve(
                         work=work,
                         events=events,
                         event_admitted=event_admitted,
-                        workspace_blocks=workspace_blocks,
                         memory=memory,
                         tokens=tokens,
                         google_api_http=google_api_http,
@@ -649,7 +639,6 @@ async def _serve(
                         brave_http=brave_http,
                         editor_stamp=editor_stamp,
                     )
-                    clients.push_async_callback(composition.workspace_approvals.close)
                     _require_mail_cut(
                         await historical_mail(actions),
                         settings.runtime_state_directory / CUT_RECEIPT,
@@ -705,20 +694,10 @@ async def _serve(
                         events=events,
                         attachments=composition.attachments,
                         mail_files=composition.mail_files,
-                        workspace_writes=composition.workspace_writes,
-                        workspace_grant=tokens.enrollment,
                         plan=definitions.plans["main"],
                         source_conversation_id=settings.owner_scope,
                         delegation_changed=agents.delegations.notify_changed,
-                        workspace_blocks=workspace_blocks,
                         presence=presence,
-                    )
-
-                    workspace_blocks.verify_action = (
-                        lambda identifier,
-                        attended: action_recovery.verify_workspace_action(
-                            identifier, consent_allowed=attended
-                        )
                     )
 
                     async def recover_original(
@@ -731,7 +710,6 @@ async def _serve(
                             )
 
                     runner = NativeRunner(
-                        settings=settings,
                         store=store,
                         opening_reads=engine,
                         owner=owner,
@@ -750,7 +728,6 @@ async def _serve(
                                 actions=actions,
                                 workspace_writes=composition.workspace_writes,
                                 workspace_grant=tokens.enrollment,
-                                workspace_blocks=workspace_blocks,
                                 attachments=composition.attachments,
                                 mail_files=composition.mail_files,
                                 agents=agents,
@@ -766,7 +743,6 @@ async def _serve(
                                     memory=memory,
                                     cutoff=checkpoint.memory_cutoff,
                                     workspace=workspace,
-                                    workspace_blocks=workspace_blocks,
                                 ),
                                 source_conversation_id=settings.owner_scope,
                                 host_secrets=settings.host_secrets,
@@ -782,8 +758,6 @@ async def _serve(
                     service = JarvisService(
                         settings=settings,
                         database=database,
-                        workspace_blocks=workspace_blocks,
-                        workspace_approvals=composition.workspace_approvals,
                         workspace=workspace,
                         paused=paused,
                         delivery=delivery,
@@ -806,6 +780,7 @@ async def _serve(
                     if shutdown.is_set():
                         return
                     await actions.require_worker_cutover_drained()
+                    await recover_interactive(runner)
                     recovered_actions = await recover_startup_actions(
                         action_recovery=action_recovery,
                         paused=paused,
@@ -829,11 +804,11 @@ async def _serve(
                         pages=DEFAULT_EXPORT,
                         phone=phone,
                         presence=service.presence,
-                        workspace_approvals=composition.workspace_approvals,
-                        workspace_blocks=workspace_blocks,
                         source_enrollment=tokens.enrollment,
                         mail_editor=editor,
                         drive_reader=drive_reader,
+                        observe_chat=runner.observe_owner,
+                        permissions=runner.permissions,
                     )
                     await run_service(service, app, settings.home_socket_path, shutdown)
             finally:
@@ -1195,7 +1170,6 @@ async def check_activation(
                         work=WorkStore(database, scope),
                         events=EventStore(database, scope),
                         event_admitted=event_admitted,
-                        workspace_blocks=WorkspaceBlocks(database, scope),
                         memory=memory,
                         tokens=google_tokens(settings, http),
                         google_api_http=http,
@@ -1500,7 +1474,13 @@ async def _action_activation_verdicts(
                         and wait_reason == "approval"
                     )
                 )
-                if status == "uncertain":
+                if stored.workspace_effect is not None:
+                    verdict = "compatible"
+                    detail = (
+                        "startup settles the frozen google position from local evidence"
+                    )
+                    proof = False
+                elif status == "uncertain":
                     proof = False
                     if archived_worker_action(stored):
                         verdict = "compatible"
@@ -1880,6 +1860,19 @@ def _parser() -> argparse.ArgumentParser:
     memory_commands.add_parser(
         "retry-compression", help="retry a corrected parked compression"
     )
+    route = commands.add_parser("owner-chat-route", help="choose the owner chat agent")
+    subcommands = route.add_subparsers(dest="route_command", required=True)
+    change = subcommands.add_parser("set")
+    change.add_argument("route", choices=("main", "antigravity_personal"))
+    change.add_argument("--model")
+    change.add_argument("--effort")
+    change.add_argument("--emergency", action="store_true")
+    subcommands.add_parser(
+        "fresh-session", help="retire the current subscriber session"
+    )
+    resolve = subcommands.add_parser("resolve", help="clear a reconciled unknown turn")
+    resolve.add_argument("message_id", type=UUID)
+    resolve.add_argument("--discard-queued", action="store_true")
     commands.add_parser("list-parked", help="inspect parked inputs and their commands")
     release = commands.add_parser(
         "release-parked",
@@ -1887,6 +1880,47 @@ def _parser() -> argparse.ArgumentParser:
     )
     release.add_argument("message_ids", metavar="MESSAGE_ID", type=UUID, nargs="+")
     return parser
+
+
+async def owner_chat_operator(arguments: argparse.Namespace) -> None:
+    from jarvis.antigravity_personal import resolve_unknown, retire_binding
+
+    destination = os.environ.get("JARVIS_MIGRATION_DATABASE_URL")
+    scope = os.environ.get("JARVIS_OWNER_SCOPE")
+    if not destination or not scope:
+        raise StartupDefect(
+            "owner-chat-route requires the operator database and owner scope"
+        )
+    engine = create_engine(destination)
+    try:
+        if arguments.route_command == "fresh-session":
+            await retire_binding(engine, scope)
+        elif arguments.route_command == "resolve":
+            await resolve_unknown(
+                engine,
+                scope,
+                arguments.message_id,
+                discard_queued=arguments.discard_queued,
+            )
+        else:
+            selection = None
+            if arguments.route == "antigravity_personal":
+                if not arguments.model or not arguments.effort or arguments.emergency:
+                    raise StartupDefect("select a qualified model and effort")
+                selection = (arguments.model, arguments.effort)
+                if selection not in HostConfig.load().qualified:
+                    raise StartupDefect(
+                        "the host has no qualification for this model and effort"
+                    )
+            elif arguments.model is not None or arguments.effort is not None:
+                raise StartupDefect("main supplies its own model and effort")
+            await MessageStore(engine).set_owner_chat_route(
+                scope,
+                selection,
+                emergency=arguments.emergency,
+            )
+    finally:
+        await engine.dispose()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1919,6 +1953,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "memory retry armed; "
                     "original boundaries and completed progress preserved"
                 )
+            return 0
+        if arguments.command == "owner-chat-route":
+            asyncio.run(owner_chat_operator(arguments))
             return 0
         if arguments.command == "list-parked":
             print(asyncio.run(list_parked(PausedSettings.from_env())))

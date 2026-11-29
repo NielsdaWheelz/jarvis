@@ -63,6 +63,7 @@ from jarvis.workspace_enrollment import (
 from jarvis.workspace_mcp import (
     ARRIVAL_SCOPES,
     DRIVE_SCOPE,
+    SHEETS_READ_SCOPES,
     WorkspaceCredential,
     WorkspaceError,
     workspace_http_attempt,
@@ -376,7 +377,8 @@ class GoogleTokenManager:
             if (
                 not incremental_drive
                 and self.human_product is None
-                and not tokens.scopes <= ENROLLMENT_SCOPES
+                and not tokens.scopes
+                <= ENROLLMENT_SCOPES | (SHEETS_READ_SCOPES - {DRIVE_SCOPE})
             ):
                 raise WorkspaceError("oauth_token_scope_invalid")
             previous = self.enrollment()
@@ -389,7 +391,10 @@ class GoogleTokenManager:
                     previous.account.casefold(),
                 ):
                     raise WorkspaceError("oauth_enrollment_identity_changed")
-                if tokens.scopes - {DRIVE_SCOPE} != previous.scopes - {DRIVE_SCOPE}:
+                if (
+                    tokens.scopes - SHEETS_READ_SCOPES
+                    != previous.scopes - SHEETS_READ_SCOPES
+                ):
                     raise WorkspaceError("oauth_enrollment_scopes_changed")
                 account = previous.account
                 pending_label_id = previous.pending_label_id
@@ -437,7 +442,7 @@ class GoogleTokenManager:
                 self._force_refresh = False
                 if (
                     previous is not None
-                    and DRIVE_SCOPE in previous.scopes - enrolled.scopes
+                    and SHEETS_READ_SCOPES & (previous.scopes - enrolled.scopes)
                     and self.on_drive_loss is not None
                 ):
                     self.on_drive_loss(previous.grant_id)
@@ -468,7 +473,9 @@ class GoogleTokenManager:
             current = self.enrollment()
             if current is None or current.grant_id != grant_id:
                 raise WorkspaceError("grant_unavailable")
-            return WorkspaceCredential(token, current.scopes, current.pending_label_id)
+            return WorkspaceCredential(
+                token, current.scopes, current.pending_label_id, current.account
+            )
 
     async def _current_access_token(self, current: WorkspaceEnrollment) -> str:
         now = self._now()
@@ -595,8 +602,9 @@ class GoogleTokenManager:
                 except ValueError:
                     raise _GoogleRefreshRejected("Google OAuth scope changed") from None
                 if (
-                    refreshed_scopes != current.scopes
-                    and refreshed_scopes != current.scopes - {DRIVE_SCOPE}
+                    refreshed_scopes - SHEETS_READ_SCOPES
+                    != current.scopes - SHEETS_READ_SCOPES
+                    or DRIVE_SCOPE in refreshed_scopes - current.scopes
                 ):
                     raise _GoogleRefreshRejected("Google OAuth scope changed")
         except GoogleCredentialDefect:
@@ -628,7 +636,10 @@ class GoogleTokenManager:
             "key_version": self._active_key_version,
         }
         replace_private_json(self._state_path, updated)
-        if DRIVE_SCOPE in current.scopes - refreshed_scopes and self.on_drive_loss:
+        if (
+            SHEETS_READ_SCOPES & (current.scopes - refreshed_scopes)
+            and self.on_drive_loss
+        ):
             self.on_drive_loss(current.grant_id)
         self._access_token = token
         self._expires_at = refreshed_expiry

@@ -24,17 +24,8 @@
       "then": [
         {
           "status": 200,
-          "etag": "dc5f7edd5535be6050b8d7c3682f382b54f9fc11dbf2f16e18ad5e48ff6b2af8",
+          "etag": "eeb3281859e6379054ad25e0e7b5ae228e1ee923794e7b5690805475e4104664",
           "body": "presence.json"
-        }
-      ]
-    },
-    {
-      "on": "GET /api/messages/e49a6460-3165-5f39-aa43-44356dcec979",
-      "then": [
-        {
-          "status": 200,
-          "body": "message-fr-move-block.json"
         }
       ]
     },

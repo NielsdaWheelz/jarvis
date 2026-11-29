@@ -201,10 +201,6 @@ class _Message[ResponseT: _StrictModel](_StrictModel):
                 "jarvis_input_dispositions_duplicate",
                 "input dispositions must be unique",
             )
-        if self.waits_for_owner and not self.has_question:
-            raise ValueError(
-                "owner_input wait requires a needs_input or partial question"
-            )
         return self
 
     @property

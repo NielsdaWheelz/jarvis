@@ -89,6 +89,24 @@ class HoursTest {
         node(hasContentDescription("open the week ahead in the browser"))
     }
 
+    @Test fun aRecoveredViewerKeepsPollingAfterATransientHomeFailure() {
+        rig.start("rig/base")
+        rig.waitUntil("authorized initial history") { rig.journal.any { it.path == "/api/messages" && it.served?.status == 200 } }
+        rig.serve("rig/secondary-read-recovers")
+        rig.tap(tab("hours"))
+        rig.waitUntil("the home read requires a viewer update") { rig.nodes(hasText("update jarvis to continue")).isNotEmpty() }
+        check(eventually(10_000) { rig.journal.count { it.path == "/api/home" } >= 2 }) { "the restored hours never read home again" }
+        val second = rig.journal.filter { it.path == "/api/home" }[1]
+        val transient = eventually(3_000) { exists(hasText("jarvis did not answer", substring = true)) }
+        val recovered = eventually(8_000) { exists(homeLine) }
+        val home = rig.journal.filter { it.path == "/api/home" }.map { it.served?.status }
+        val authorized = rig.journal.filter { it.path == "/api/messages" && it.atMillis > second.atMillis }.map { it.served?.status }
+        android.util.Log.i("home-recovery", "home=$home history after 503=$authorized transient=$transient")
+        assertEquals("home statuses, with later history reads $authorized", listOf(426, 503, 200), home.take(3))
+        assertTrue("the restored leaf did not show the transient home failure", transient)
+        assertTrue("the third home response did not become the published home line", recovered)
+    }
+
     @Test fun aPublishedHomeOpensNothingByItself() {
         rig.start("hours/home-line")
         assertTrue("the conversation was never read", eventually(10_000) { rig.journal.any { it.toString() == "GET /api/messages" } })

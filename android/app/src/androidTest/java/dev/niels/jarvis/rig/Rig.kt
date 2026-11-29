@@ -21,11 +21,14 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import android.view.inspector.WindowInspector
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.ViewRootForTest
@@ -37,8 +40,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.toSize
-import androidx.core.view.ViewCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.children
@@ -47,6 +49,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.intent.IntentCallback
 import androidx.test.runner.intent.IntentMonitorRegistry
 import androidx.test.runner.intent.IntentStubberRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.google.firebase.FirebaseApp
@@ -84,6 +87,10 @@ data class Display(val fontScale: Float = 1f, val dark: Boolean = false, val ani
 
 /** the point [x] of the way across this and [y] of the way down it. */
 fun Rect.at(x: Float, y: Float) = Offset(left + width * x, top + height * y)
+
+/** whole layout bounds, including a lazy item's current placement transform. in a [Rig.look]. */
+val SemanticsNode.unclippedInRoot: Rect
+    get() = layoutInfo.coordinates.let { it.findRootCoordinates().localBoundingBoxOf(it, clipBounds = false) }
 
 /** placed, as every node around it is, with some of it inside its window. in a [Rig.look]. */
 fun SemanticsNode.isDisplayed() = generateSequence(layoutInfo) { it.parentInfo }.all { it.isPlaced } && !boundsInRoot.isEmpty
@@ -170,7 +177,7 @@ class Rig : TestRule {
             require(link.startsWith("/")) { "a link is a path on the jarvis origin, not $link" }
             Intent(Intent.ACTION_VIEW, Uri.parse(origin + link))
         }
-        // fixture instants, such as an approval's expiry, are read against the device clock:
+        // fixture instants, such as a quota reset, are read against the device clock:
         // it is the scenario's now at launch. automatic time would move it.
         shell("settings put global auto_time 0")
         val set = shell("cmd alarm set-time ${fixtures.now.toEpochMilli()}")
@@ -267,7 +274,8 @@ class Rig : TestRule {
         }
 
     /** where [node] lies on the screen in px, whole, however much of it shows. in a [look]. */
-    fun onScreen(node: SemanticsNode) = Rect(node.positionOnScreen, node.size.toSize())
+    fun onScreen(node: SemanticsNode) =
+        node.unclippedInRoot.translate(node.layoutInfo.coordinates.findRootCoordinates().localToScreen(Offset.Zero))
 
     /** what shows of [node], on the screen in px: empty when nothing does. in a [look]. */
     fun shownOnScreen(node: SemanticsNode) = node.boundsInWindow.translate(node.positionOnScreen - node.positionInWindow)
@@ -390,7 +398,10 @@ class Rig : TestRule {
         }
     }
 
-    fun keyboardUp(): Boolean = look { ViewCompat.getRootWindowInsets(activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
+    fun keyboardUp(): Boolean = look {
+        val decor = activity.window.decorView as ViewGroup
+        decor.children.filterIsInstance<KeyboardFrame>().single().visible
+    }
 
     /** closes the keyboard and returns once it is down. */
     fun keyboardDown() {
@@ -410,14 +421,14 @@ class Rig : TestRule {
                 val view = scrolling.layoutInfo.coordinates.let { it.boundsInParent().translate(it.parentLayoutCoordinates?.positionInRoot() ?: Offset.Zero) }
                 val across = scrolling.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange)
                 val along = scrolling.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
-                val at = node.positionInRoot
+                val at = node.unclippedInRoot
                 // the least scroll that lines an edge up, none when the node already spans the view, turned for a reversed axis.
                 fun least(a: Float, b: Float, reversed: Boolean?) = when {
                     reversed == null || sign(a) != sign(b) -> 0f
                     else -> (if (abs(a) < abs(b)) a else b) * if (reversed) -1 else 1
                 }
-                val x = least(at.x - view.left, at.x + node.size.width - view.right, across?.reverseScrolling)
-                val y = least(at.y - view.top, at.y + node.size.height - view.bottom, along?.reverseScrolling)
+                val x = least(at.left - view.left, at.right - view.right, across?.reverseScrolling)
+                val y = least(at.top - view.top, at.bottom - view.bottom, along?.reverseScrolling)
                 if (abs(x) < 1 && abs(y) < 1) break
                 val consumed = scrolling.config[SemanticsActions.ScrollByOffset](Offset(x, y))
                 check(consumed != Offset.Zero) { "${matcher.description} is clipped and its parent cannot scroll it into view" }
@@ -426,7 +437,33 @@ class Rig : TestRule {
         }
     }
 
+    /** place even an uncomposed row by the displayed lazy list's own key mapping. */
+    fun scrollToKey(key: String) {
+        val list = SemanticsMatcher("the displayed list containing $key") { node ->
+            node.isDisplayed() && (node.config.getOrNull(SemanticsProperties.IndexForKey)?.invoke(key) ?: -1) >= 0
+        }
+        waitUntil("the list containing $key") { nodes(list, merged = false).size == 1 }
+        look {
+            val config = nodes(list, merged = false).single().config
+            check(config[SemanticsActions.ScrollToIndex].action!!.invoke(config[SemanticsProperties.IndexForKey](key)))
+        }
+    }
+
     // the activity's life.
+
+    fun share(vararg files: String) {
+        val folder = app.cacheDir.resolve("verified").apply { mkdirs() }
+        val streams = ArrayList(files.map { file ->
+            val copy = folder.resolve(file)
+            instrumentation.context.assets.open("conversation/files/$file").use { from -> copy.outputStream().use { from.copyTo(it) } }
+            FileProvider.getUriForFile(app, "dev.niels.jarvis.files", copy)
+        })
+        app.startActivity(
+            Intent(Intent.ACTION_SEND_MULTIPLE).setClassName(app, "dev.niels.jarvis.ShareActivity").setType("*/*")
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, streams)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
+        )
+    }
 
     /** recreates the activity in front, as a configuration change does, and returns with the new one in front. */
     fun recreate() {
@@ -458,6 +495,13 @@ class Rig : TestRule {
         override fun evaluate() {
             // the login activity would call the real issuer; browsers, settings and the permission prompt leave the
             // app. each is recorded and answered as cancelled.
+            val keyboard = ActivityLifecycleCallback { screen, stage ->
+                if (stage == Stage.CREATED && screen !is CoverActivity) {
+                    val decor = screen.window.decorView as ViewGroup
+                    decor.addView(KeyboardFrame(screen), 0, ViewGroup.LayoutParams(0, 0))
+                }
+            }
+            ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(keyboard)
             IntentMonitorRegistry.getInstance().addIntentCallback(record)
             IntentStubberRegistry.load { intent ->
                 if (intent.component?.className in stay + covers) null else Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
@@ -478,6 +522,7 @@ class Rig : TestRule {
                     }
                 },
                 {
+                    ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(keyboard)
                     IntentMonitorRegistry.getInstance().removeIntentCallback(record)
                     IntentStubberRegistry.reset()
                 },
@@ -549,5 +594,35 @@ class Rig : TestRule {
 
         private val stay = setOf(MainActivity::class.java.name, ShareActivity::class.java.name, SpecimenActivity::class.java.name)
         private val covers = setOf(CoverActivity::class.java.name, FloatingCoverActivity::class.java.name)
+    }
+}
+
+// During a transition rootWindowInsets already reports the destination. A zero-size sibling of the app's
+// content receives the displayed frame without replacing its callbacks or consuming its insets.
+private class KeyboardFrame(context: Context) : View(context) {
+    private val ime = WindowInsets.Type.ime()
+    private var transition: WindowInsetsAnimation? = null
+    private var frameVisible = false
+    val visible get() = if (transition == null) rootWindowInsets?.isVisible(ime) == true else frameVisible
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_STOP) {
+            override fun onPrepare(animation: WindowInsetsAnimation) {
+                if (animation.typeMask and ime != 0) {
+                    frameVisible = visible
+                    transition = animation
+                }
+            }
+
+            override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>): WindowInsets {
+                if (transition != null) frameVisible = insets.isVisible(ime)
+                return insets
+            }
+
+            override fun onEnd(animation: WindowInsetsAnimation) {
+                if (transition === animation) transition = null
+            }
+        })
     }
 }

@@ -46,9 +46,11 @@
         "product": "calendar",
         "operation": "update_event",
         "reason": "consent_expired",
-        "state": "needs_owner",
-        "remedy": "answer_google",
-        "retry_at": null
+        "recorded_state": "needs_owner",
+        "state": "superseded",
+        "remedy": "none",
+        "retry_at": null,
+        "history": "the approval request expired"
       },
       "ref": null,
       "present": null,
@@ -66,6 +68,23 @@
       "source": "native_final",
       "at": "2026-11-27T07:55:11.407233Z",
       "text": "google’s question expired before you answered, so tuesday’s supervision has not moved. i can ask google again whenever you are ready.",
+      "workspace_block": null,
+      "ref": null,
+      "present": null,
+      "sources": [],
+      "artifact_links": [],
+      "drafts": [],
+      "draft_revision_id": null,
+      "draft_revision_error": null,
+      "files": [],
+      "proposals": []
+    },
+    {
+      "id": "24f876af-03a6-5bd4-ae92-b3ea570aa668",
+      "role": "assistant",
+      "source": "native_final",
+      "at": "2026-11-27T07:56:00.413102Z",
+      "text": "ines can move the supervision.\n\ni need one detail: which morning should i request?",
       "workspace_block": null,
       "ref": null,
       "present": null,
@@ -226,37 +245,11 @@
       "proposals": []
     },
     {
-      "id": "06399933-67bc-53d0-9b7e-2ff259936226",
-      "role": "assistant",
-      "source": "workspace_block",
-      "at": "2026-11-28T12:20:02.733190Z",
-      "text": "gmail hit a problem checking for new mail.",
-      "workspace_block": {
-        "id": "06399933-67bc-53d0-9b7e-2ff259936226",
-        "revision": 1,
-        "product": "gmail",
-        "operation": "unlabel_message",
-        "reason": "label_still_present",
-        "state": "needs_owner",
-        "remedy": "verify",
-        "retry_at": null
-      },
-      "ref": null,
-      "present": null,
-      "sources": null,
-      "artifact_links": [],
-      "drafts": [],
-      "draft_revision_id": null,
-      "draft_revision_error": null,
-      "files": [],
-      "proposals": []
-    },
-    {
       "id": "73cbbaf5-f2dc-5aa4-85ae-f0335f296bbd",
       "role": "assistant",
       "source": "native_final",
       "at": "2026-11-28T12:20:15.019584Z",
-      "text": "the plumber can come monday at 08:00 or wednesday at 13:00. which should i confirm?\n\nhe needs about two hours and someone at home to let him in.",
+      "text": "the plumber offered two appointments.\n\ni need one detail: which visit should i book?",
       "workspace_block": null,
       "ref": null,
       "present": null,
@@ -474,8 +467,10 @@
   "new_total": 0,
   "owed": [
     "da9b5286-06f1-5874-9d60-5c12cedeafa7",
-    "06399933-67bc-53d0-9b7e-2ff259936226",
-    "e49a6460-3165-5f39-aa43-44356dcec979"
+    "73cbbaf5-f2dc-5aa4-85ae-f0335f296bbd",
+    "24f876af-03a6-5bd4-ae92-b3ea570aa668"
   ],
-  "owed_total": 3
+  "owed_total": 3,
+  "agy_queued": false,
+  "permission": null
 }

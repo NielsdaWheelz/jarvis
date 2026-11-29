@@ -20,7 +20,8 @@ class ScenariosTest {
 
     @Test fun eachLoadsOverTheBase() {
         // the units of spec §9 that write content; a directory packaging dropped would pass unseen.
-        assertEquals(setOf("conversation", "hours", "rig", "shelf", "shell"), scenarios.map { it.substringBefore('/') }.toSet())
+        val required = setOf("conversation", "hours", "rig", "shelf", "shell")
+        assertEquals("missing scenario units", emptySet<String>(), required - scenarios.map { it.substringBefore('/') }.toSet())
         val refused = scenarios.mapNotNull { name -> refusal { Fixtures(Rig.bearer).use { it.serve(name) } }?.let { "$name: $it" } }
         assertEquals("of ${scenarios.size} scenarios", emptyList<String>(), refused)
     }

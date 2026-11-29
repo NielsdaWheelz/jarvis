@@ -19,13 +19,18 @@ for file in /etc/jarvis/database-runtime.env /etc/jarvis/jarvis.env \
   fi
 done
 
+if [[ ! -e /etc/jarvis/antigravity-personal.json ]]; then
+  ! systemctl is-active --quiet jarvis-agy-personal.socket
+  [[ ! -S /run/jarvis-agy-personal/agent.sock ]]
+fi
+
 systemctl is-active --quiet jarvis-home-tunnel.service
 [[ "$(stat -c '%U:%G:%a' /run/jarvis-home)" == jarvis:jarvis-home:2750 ]]
 [[ "$(stat -c '%U:%G:%a' /run/jarvis-home/http.sock)" == jarvis:jarvis-home:660 ]]
 for path in /api/home /api/artifacts; do
   sudo -n -u jarvis-tunnel curl -fsS --max-time 5 --noproxy '*' \
     --unix-socket /run/jarvis-home/http.sock \
-    --header 'X-Jarvis-Viewer-Contract: one-main-v1' \
+    --header 'X-Jarvis-Viewer-Contract: one-main-v2' \
     "http://jarvis.nielseriknandal.com$path" >/dev/null
 done
 sudo -n -u jarvis-memory test ! -w /run/jarvis-home/http.sock
@@ -123,7 +128,7 @@ for ((i=0; i<host_count; i++)); do
   [[ "$(stat -c '%a:%h:%s' "$root/app-server.sock")" == 0:1:0 ]]
   [[ "$(stat -c '%a' "$root")" == 710 ]]
   [[ "$(stat -c '%a' "$root/exec")" == 700 ]]
-  [[ "$(systemctl show --property=ProtectHome --value "$unit")" == read-only ]]
+  [[ "$(systemctl show --property=ProtectHome --value "$unit")" == tmpfs ]]
   [[ "$(systemctl show --property=ProtectSystem --value "$unit")" == strict ]]
   [[ "$(systemctl show --property=ProcSubset --value "$unit")" == all ]]
   [[ "$(systemctl show --property=ProtectProc --value "$unit")" == ptraceable ]]
@@ -133,21 +138,22 @@ for ((i=0; i<host_count; i++)); do
   [[ " $host_write_paths " == *" /var/lib/jarvis-notes "* ]]
   host_pid="$(systemctl show --property=MainPID --value "$unit")"
   [[ "$host_pid" =~ ^[1-9][0-9]*$ ]]
-  if ((i == 0)); then
-    [[ "$(systemctl show -p ProtectKernelTunables --value "$unit")" == yes ]]
-    [[ "$(systemctl show -p ProtectKernelLogs --value "$unit")" == yes ]]
-    [[ "$(systemctl show -p RestrictAddressFamilies --value "$unit")" == 'AF_INET AF_INET6 AF_UNIX' ]]
-  else
-    [[ "$(systemctl show -p ProtectKernelTunables --value "$unit")" == no ]]
-    [[ "$(systemctl show -p ProtectKernelLogs --value "$unit")" == no ]]
-    [[ "$(systemctl show -p SystemCallFilter --value "$unit")" == '~syslog:EPERM' ]]
-    [[ "$(systemctl show -p PrivateDevices --value "$unit")" == yes ]]
-    [[ "$(systemctl show -p RestrictAddressFamilies --value "$unit")" == 'AF_INET AF_INET6 AF_NETLINK AF_UNIX' ]]
-    [[ " $(systemctl show -p BindReadOnlyPaths --value "$unit") " == *' /sys:/sys:rbind '* ]]
-    nsenter --target "$host_pid" --mount --root "$release/.venv/bin/python" -c \
-      'import os; raise SystemExit(not bool(os.statvfs("/sys").f_flag & os.ST_RDONLY))'
-  fi
+  [[ "$(systemctl show -p ProtectKernelTunables --value "$unit")" == no ]]
+  [[ "$(systemctl show -p ProtectKernelLogs --value "$unit")" == no ]]
+  [[ "$(systemctl show -p SystemCallFilter --value "$unit")" == '~syslog:EPERM' ]]
+  [[ "$(systemctl show -p PrivateDevices --value "$unit")" == yes ]]
+  [[ "$(systemctl show -p RestrictAddressFamilies --value "$unit")" == 'AF_INET AF_INET6 AF_NETLINK AF_UNIX' ]]
+  [[ " $(systemctl show -p BindReadOnlyPaths --value "$unit") " == *' /sys:/sys:rbind '* ]]
+  nsenter --target "$host_pid" --mount --root "$release/.venv/bin/python" -c \
+    'import os; raise SystemExit(not bool(os.statvfs("/sys").f_flag & os.ST_RDONLY))'
+  profile=personal
+  if ((i == 1)); then profile=neon; fi
+  nsenter --target "$host_pid" --mount cmp -s \
+    "/etc/jarvis/codex-$profile-requirements.toml" /etc/codex/requirements.toml
   host_user="$(systemctl show -p User --value "$unit")"
+  stock_profile="/var/lib/$(basename "$root")-profile"
+  [[ "$(stat -c '%U:%G:%a' "$stock_profile")" == "$host_user:codex-clients:700" ]]
+  sudo -n -u jarvis test ! -x "$stock_profile"
   pids+=("$host_pid")
   users+=("$host_user")
   sudo -n -u "$host_user" -g codex-clients test -w "$pages"
@@ -302,10 +308,6 @@ if ((host_count == 2)) || [[ "$agy_active" == true ]]; then
       test ! -w "$control"
     sudo -n -u "${users[i]}" test ! -r /run/credentials/jarvis-neon-adapter.service/gemini-api-key
   done
-  if ((host_count == 2)); then
-    nsenter --target "${pids[1]}" --mount cmp -s \
-      /etc/jarvis/codex-neon-requirements.toml /etc/codex/requirements.toml
-  fi
 else
   ! systemctl is-active --quiet "$adapter"
 fi

@@ -2,6 +2,14 @@
   "now": "2026-11-28T14:30:00Z",
   "routes": [
     {
+      "on": "POST /api/shown",
+      "then": [
+        {
+          "status": 204
+        }
+      ]
+    },
+    {
       "on": "GET /api/messages",
       "then": [
         {

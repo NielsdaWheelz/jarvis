@@ -130,24 +130,15 @@
       "proposals": []
     },
     {
-      "id": "7054ebd9-a573-5a1a-98cf-dc9465cf9866",
+      "id": "f075f06c-860d-529d-907c-9f25cc1f1856",
       "role": "assistant",
-      "source": "workspace_block",
+      "source": "native_final",
       "at": "2026-11-28T14:29:56.908254Z",
-      "text": "calendar operation blocked.",
-      "workspace_block": {
-        "id": "7054ebd9-a573-5a1a-98cf-dc9465cf9866",
-        "revision": 1,
-        "product": "calendar",
-        "operation": "update_event",
-        "reason": "consent_required",
-        "state": "needs_owner",
-        "remedy": "answer_google",
-        "retry_at": null
-      },
+      "text": "moved to room 204. the note to marta is ready to read.",
+      "workspace_block": null,
       "ref": null,
       "present": null,
-      "sources": null,
+      "sources": [],
       "artifact_links": [],
       "drafts": [],
       "draft_revision_id": null,
@@ -159,11 +150,11 @@
   "next_before": null,
   "new": [
     "01aee8fa-487a-53aa-bb28-4a445844d0c8",
-    "7054ebd9-a573-5a1a-98cf-dc9465cf9866"
+    "f075f06c-860d-529d-907c-9f25cc1f1856"
   ],
   "new_total": 2,
-  "owed": [
-    "7054ebd9-a573-5a1a-98cf-dc9465cf9866"
-  ],
-  "owed_total": 1
+  "owed": [],
+  "owed_total": 0,
+  "agy_queued": false,
+  "permission": null
 }

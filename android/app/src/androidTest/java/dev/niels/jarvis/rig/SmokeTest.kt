@@ -42,7 +42,7 @@ import dev.niels.jarvis.AccessLoginActivity
 import dev.niels.jarvis.HomeApi
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -103,12 +103,13 @@ class SmokeTest {
     }
 
     @Test fun animatorScaleZeroEndsComposeAnimationsAtOnce() {
-        val millis = tweenMillis(Display(animatorScale = 0f))
-        assertTrue("a two-second tween took $millis ms at animator scale 0", millis < 250)
+        val (_, frames) = tween(Display(animatorScale = 0f))
+        assertEquals("the first frame must complete the tween at animator scale 0", listOf(1f), frames)
     }
 
     @Test fun animatorScaleOneRunsThemWhole() {
-        val millis = tweenMillis(Display(animatorScale = 1f))
+        val (millis, frames) = tween(Display(animatorScale = 1f))
+        assertTrue("a real tween must interpolate", frames.any { it > 0f && it < 1f })
         assertTrue("a two-second tween took $millis ms at animator scale 1", millis >= 1_950)
     }
 
@@ -244,23 +245,24 @@ class SmokeTest {
         return draws
     }
 
-    // a two-second tween in the app's window, measured on the wall.
-    private fun tweenMillis(display: Display): Long {
-        val elapsed = AtomicLong(-1)
+    // The animation callback sees exactly what Compose drew, even when the emulator scheduled its first frame late.
+    private fun tween(display: Display): Pair<Long, List<Float>> {
+        val result = AtomicReference<Pair<Long, List<Float>>>()
         rig.start("rig/smoke", display = display)
         rig.look {
             val probe = ComposeView(rig.activity).apply {
                 setContent {
                     LaunchedEffect(Unit) {
                         val began = SystemClock.elapsedRealtime()
-                        Animatable(0f).animateTo(1f, tween(2_000, easing = LinearEasing))
-                        elapsed.set(SystemClock.elapsedRealtime() - began)
+                        val frames = mutableListOf<Float>()
+                        Animatable(0f).animateTo(1f, tween(2_000, easing = LinearEasing)) { frames.add(value) }
+                        result.set(SystemClock.elapsedRealtime() - began to frames)
                     }
                 }
             }
             rig.activity.addContentView(probe, ViewGroup.LayoutParams(1, 1))
         }
-        rig.waitUntil("the tween to end") { elapsed.get() >= 0 }
-        return elapsed.get()
+        rig.waitUntil("the tween to end") { result.get() != null }
+        return result.get()
     }
 }

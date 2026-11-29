@@ -1,8 +1,16 @@
 # Jarvis
 
+## repo law
+
+every distinct event starts a turn. every turn gives the ai the same authority and capabilities. the ai owns all product judgment. it decides what an event means, whether and how to act, and whether and how to respond.
+
+the owner’s input is required only for sending email and for creating, editing or deleting a calendar event involving another person. the ai has standing authority for everything else.
+
+maintainers supply tools, report what actually happened, and enforce those two permissions where an action takes effect. never use code, prompts or configuration to prescribe how the ai handles a task or to guarantee a particular outcome. examples create no rules. [workspace implementation and qualification](docs/decisions/0134-google-workspace-catchup.md)
+
 jarvis is a persistent personal assistant with a private web home at
 `jarvis.nielseriknandal.com` and a signed android client. the home opens a
-published page or the todo overview. chat holds the conversation and approvals.
+published page or the todo overview. chat holds the conversation. the mail viewer handles sending.
 the enrolled phone receives firebase notices that open the corresponding reply.
 [installed android and web handoff](docs/decisions/0105-native-android.md#installed-phone-follow-up-on-november-24-utc)
 
@@ -27,7 +35,7 @@ both processes run the same release. [memory contract](docs/universal-memory.md)
 
 canonical requests and receipts commit before recoverable memory projection.
 each new top-level turn gets its frozen ready view, exact requests, operative
-commitments and an inventory of original receipts. main opens them with `receipt.read`. its active loop and compatible steering stay together. native
+commitments and an inventory of original receipts. main opens them with `receipt.read`. later arrivals start separate turns. native
 codex/claude/nexus chats manage their own context and choose shared reads. the
 [current memory delivery](docs/memory-delivery.md) adds future-only automatic
 capture of the configured owner's nexus librarian runs and completes the live
@@ -62,16 +70,7 @@ or invented provenance.
 
 main uses native declared host callbacks through `llm-agent-kernel`,
 `provider-runtime` and `llm-tools`. public progress persists before delivery;
-final dispositions complete, continue, wait or stop named delivered requests.
-independent work can continue while another request awaits approval. ordinary
-`stop` reaches main; exact administrative pause/resume remains host-owned.
-
-deterministic tool policy distinguishes automatic and consent-needed work.
-main interprets canonical owner conversation and records approve/deny through
-one atomic local callback. the first decision receipt survives retries; it proves
-a decision, not execution success. buttons, preview attachments and the separate
-model write gate are removed. immutable action arguments, serial execution,
-original receipts and causal effect/read barriers remain.
+a terminal reply closes its delivered event unless main chooses to continue, wait or stop. normal chat always goes to main. the presence header sends typed administrative pause and resume controls. workspace writes carry immutable arguments and an invocation identity. the owner sends reviewed drafts in the mail viewer.
 
 a fresh lease serves each top-level turn. connection or owner loss fences old
 callbacks and recovers original sealed results or fresh reasoning from canonical
@@ -280,10 +279,8 @@ these describe current source trade-offs; installed behavior is qualified separa
 - Raw memory grows indefinitely in v1. There is deliberately no deletion,
   redaction, forgetting, or destructive consolidation path; storage and search
   cost grow with use until a later accepted design addresses every durable copy.
-- main interprets conversational consent using canonical owner messages. host code
-  proves owner identity, current admission and the immutable first decision; it
-  does not prove that the model interpreted the owner's meaning correctly.
-- owner speech and approvals share one web conversation. the newest published home
+- main interprets owner speech. google tools use the enrolled agent grant and the separate mail viewer records the exact owner-approved send.
+- owner speech shares one web conversation. the newest published home
   opens on a fresh visit. open tabs retain the revision they were reading.
 - Public search queries are disclosed to Brave, and public page reads disclose
   the requested URL and host IP to the destination. The tools send no connector

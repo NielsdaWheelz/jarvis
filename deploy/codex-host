@@ -306,6 +306,9 @@ def start(config: CodexHostConfig, account: StockHost) -> None:
             f"model_catalog_json={json.dumps(str(catalog))}",
             "-c",
             'service_tier="default"',
+            # Stock adds codex_apps independently of the declared MCP servers.
+            "-c",
+            "features.apps=false",
             *overrides,
             "app-server",
             "--listen",

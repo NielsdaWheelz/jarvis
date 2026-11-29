@@ -23,18 +23,42 @@ avd=jarvis-rig
 image='system-images;android-36;google_apis;arm64-v8a'
 port=47100  # the fixture server, on the device's loopback
 
+# the instance named by this command line ("$@"), held by this command alone: a second
+# command on it refuses (lockf exits 75) rather than resetting, reinstalling or stopping
+# the device under this one.
 instance() {
-  [[ "${1:-}" =~ ^[0-5]$ ]] || usage
-  n=$1
+  [[ "${2:-}" =~ ^[0-5]$ ]] || usage
+  n=$2
   serial="emulator-$((5570 + 2 * n))"
+  mkdir -p "$state"
+  [[ "${RIG_HOLDS:-}" == "$n" ]] || RIG_HOLDS=$n exec lockf -k -t 0 "$state/instance-$n.lock" "$0" "$@"
 }
 
 listed() { "$adb" devices | awk -v serial="$serial" '$1 == serial { found = 1 } END { exit !found }'; }
 
-# an emulator on this machine that is not a jarvis-rig instance belongs to other work.
-ours() { [[ "$("$adb" -s "$serial" emu avd name 2>/dev/null | head -1 | tr -d '\r')" == "$avd" ]]; }
+transport() { "$adb" devices -l | awk -v serial="$serial" '$1 == serial { print $NF }'; }
 
-on() { "$adb" -s "$serial" shell "$@"; }
+# every adb call names the instance, and a failed one says so. adb loses an emulator now
+# and then (its server log shows it for every emulator on this host): the call fails
+# having printed nothing, 255 for a shell, and the emulator returns on a new transport. a
+# device command's own failure keeps the transport.
+device() {
+  local before status=0
+  before="$(transport)"
+  "$adb" -s "$serial" "$@" || status=$?
+  if ((status == 0)); then return 0; fi
+  if [[ "$(transport)" == "$before" ]]; then
+    echo "rig: adb $1 on $serial exited $status" >&2
+  else
+    echo "rig: adb lost $serial during adb $1" >&2
+  fi
+  return "$status"
+}
+
+# an emulator on this machine that is not a jarvis-rig instance belongs to other work.
+ours() { [[ "$(device emu avd name 2>/dev/null | head -1 | tr -d '\r')" == "$avd" ]]; }
+
+on() { device shell "$@"; }
 
 create() {
   echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n "$avd" -k "$image" -d pixel_6 \
@@ -60,7 +84,6 @@ showDeviceFrame=no'
 }
 
 boot() {
-  mkdir -p "$state"
   [[ -d "$ANDROID_AVD_HOME/$avd.avd" ]] || create
   # a session of its own, so the instance outlives this shell.
   perl -MPOSIX -e 'setsid(); exec @ARGV or die' -- "$ANDROID_HOME/emulator/emulator" -avd "$avd" -read-only \
@@ -88,7 +111,9 @@ prepare() {
   on svc power stayon true
   on input keyevent KEYCODE_WAKEUP
   on wm dismiss-keyguard
-  [[ "$(on getprop persist.sys.timezone | tr -d '\r')" == Etc/UTC ]] || { echo "instance $n is not in utc" >&2; exit 1; }
+  local zone
+  zone="$(on getprop persist.sys.timezone | tr -d '\r')"
+  [[ "$zone" == Etc/UTC ]] || { echo "instance $n runs in $zone, not utc" >&2; exit 1; }
 }
 
 up() {
@@ -102,7 +127,7 @@ up() {
 down() {
   listed || { echo "instance $n is not running"; return; }
   ours || { echo "$serial is not a $avd instance; leaving it alone" >&2; exit 1; }
-  "$adb" -s "$serial" emu kill >/dev/null
+  device emu kill >/dev/null
   local deadline=$((SECONDS + 60))
   while listed; do
     ((SECONDS < deadline)) || { echo "instance $n did not stop" >&2; exit 1; }
@@ -132,24 +157,29 @@ run() {
   ' rig "$android" "$port" "$state" "$apks"
   # the app's process binds the orchestrator and the test services; android 11 hides
   # packages from one another unless installed queryable.
-  for apk in "$apks"/*.apk; do "$adb" -s "$serial" install -r -t --force-queryable "$apk" >/dev/null; done
-  "$adb" -s "$serial" logcat -c
-  local output
+  for apk in "$apks"/*.apk; do device install -r -t --force-queryable "$apk" >/dev/null; done
+  device logcat -c
+  local output status=0
   output="$(on "CLASSPATH=\$(pm path androidx.test.services) app_process / androidx.test.services.shellexecutor.ShellMain \
     am instrument -w -e clearPackageData true ${filter:+-e class $filter} \
     -e targetInstrumentation dev.niels.jarvis.test/androidx.test.runner.AndroidJUnitRunner \
-    androidx.test.orchestrator/androidx.test.orchestrator.AndroidTestOrchestrator" | tr -d '\r')"
-  "$adb" -s "$serial" logcat -d >"$apks/logcat.txt"
+    androidx.test.orchestrator/androidx.test.orchestrator.AndroidTestOrchestrator" | tr -d '\r')" || status=$?
+  # what the tests printed and the device logged is evidence however the call ended. the
+  # device keeps its log across a lost transport, which returns within seconds.
+  local deadline=$((SECONDS + 30))
+  until [[ "$(device get-state 2>/dev/null)" == device ]] || ((SECONDS > deadline)); do sleep 1; done
+  device logcat -d >"$apks/logcat.txt" || echo "rig: the logcat from $serial is incomplete" >&2
   printf '%s\n' "$output"
   echo "logcat: $apks/logcat.txt"
-  grep -q -E '^OK \([1-9]' <<<"$output"
+  ((status == 0)) || { echo "rig: no verdict: the instrument call exited $status" >&2; exit "$status"; }
+  grep -q -E '^OK \([1-9]' <<<"$output" || { echo 'rig: the tests did not pass' >&2; exit 1; }
 }
 
 case "${1:-}" in
-  up) instance "${2:-}"; up ;;
-  down) instance "${2:-}"; down ;;
-  test) instance "${2:-}"; run "${3:-}" ;;
-  shots) instance "${2:-}"; echo 'rig shots: not written' >&2; exit 1 ;;
+  up) instance "$@"; up ;;
+  down) instance "$@"; down ;;
+  test) instance "$@"; run "${3:-}" ;;
+  shots) instance "$@"; echo 'rig shots: not written' >&2; exit 1 ;;
   gates) echo 'rig gates: not written' >&2; exit 1 ;;
   *) usage ;;
 esac

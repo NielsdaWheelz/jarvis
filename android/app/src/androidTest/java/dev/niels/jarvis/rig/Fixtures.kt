@@ -40,8 +40,8 @@ class Request(
 
 /**
  * the answer at [index] of the `then` of the route [on] in [scenario]. [status] is the one
- * sent, 304 when the request named the answer's etag; [body] is the file as the scenario
- * names it, null when no body was sent.
+ * sent, 304 when a presence read named the answer's etag; [body] is the file as the
+ * scenario names it, null when no body was sent.
  */
 data class Served(val scenario: String, val on: String, val index: Int, val status: Int, val body: String?)
 
@@ -52,8 +52,8 @@ data class Served(val scenario: String, val on: String, val index: Int, val stat
  * last one repeats. loads run on the test's thread, answers on the server's.
  */
 internal class Fixtures(private val bearer: String) : Closeable {
-    // one body per etag on a route, across every scenario of the test: a matching
-    // If-None-Match must never freeze the app on another body.
+    // one body per etag on a route, across every scenario of the test, as on the server:
+    // a 304 must never leave the app on another body, nor an If-Match name two states.
     private val representations = mutableMapOf<Pair<String, String>, ByteString?>()
     private val base = load("rig/base")
     private val server = MockWebServer()
@@ -97,8 +97,10 @@ internal class Fixtures(private val bearer: String) : Closeable {
                     val pick = found?.let { (scenario, route) ->
                         val index = route.take()
                         val answer = route.answers[index]
-                        val fresh = answer.etag != null && request.headers.values("If-None-Match")
-                            .flatMap { it.split(',') }.any { it.trim().removePrefix("W/") in setOf("\"${answer.etag}\"", "*") }
+                        // the server answers a conditional read on presence alone (home_http.py read_presence).
+                        val fresh = "$method $path" == "GET /api/presence" && answer.etag != null &&
+                            request.headers.values("If-None-Match").flatMap { it.split(',') }
+                                .any { it.trim().removePrefix("W/") in setOf("\"${answer.etag}\"", "*") }
                         Pick(
                             Served(scenario.name, route.on, index, if (fresh) 304 else answer.status, answer.body?.file.takeUnless { fresh }),
                             answer,

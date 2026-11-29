@@ -37,7 +37,7 @@ class SmokeTest {
         rig.compose.waitUntil(10_000) { rig.compose.onAllNodesWithText(reply, substring = true).fetchSemanticsNodes().isNotEmpty() }
         val read = rig.journal.first { it.toString() == "GET /api/messages" }
         assertEquals("Bearer ${Rig.bearer}", read.headers["Authorization"])
-        assertEquals("messages.json", read.served?.body)
+        assertEquals(Served("rig/smoke", "GET /api/messages", 0, 200, "messages.json"), read.served)
     }
 
     @Test fun signedOutShowsNoReply() {

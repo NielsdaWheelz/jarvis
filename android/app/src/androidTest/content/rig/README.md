@@ -10,9 +10,22 @@ through the orchestrator, clearing app data before each test; `down N` stops it;
 `gates` are not written. instance N is the read-only avd `jarvis-rig` at
 `emulator-<5570+2N>`: 1080 × 2340 at 450 dpi (384 dp), gesture navigation, utc, adb
 without root. a short name means `dev.niels.jarvis.rig.Name`; logcat lands in
-`app/build/rig/instance-N/`. an instance serves one agent at a time: `test` and every
-launch reset its display and clock. install nothing else on it: a debug apk built without
-the property names the real host, and play services fetches it to verify app links.
+`app/build/rig/instance-N/`. an instance takes one command at a time; a second refuses
+with lockf's "already locked". `test` and every launch reset its display and clock, so
+agents may take turns on one. install nothing else on it: a debug apk built without the
+property names the real host, and play services fetches it to verify app links.
+
+`test` exits 0 only when at least one test ran and every one passed; otherwise its
+last lines say why. "rig: the tests did not pass" (1) is red: a test failed, the rig
+refused a request, or none ran. "no verdict" is void, not red: the instrument call
+ended before the tests did, with the status it gives. "already locked" (75) is a busy
+instance. a build error is gradle's own; a failed adb call reads "rig: adb … exited N",
+or "rig: adb lost emulator-N during adb …" when the emulator came back on a new
+transport. adb loses an emulator now and then (its server log, `$TMPDIR/adb.$UID.log`,
+shows it for every emulator on this host): the call fails having printed nothing, 255
+for a shell. rerun a void or lost run. once the tests start, their output is printed
+and logcat saved however the run ends; a loss during the dump says the logcat is
+incomplete.
 
 **a test** lives in `dev.niels.jarvis.rig` (a test's top-level class in
 `dev.niels.jarvis` replaces the app's class of that name). `SmokeTest` is this, plus
@@ -21,6 +34,7 @@ the tap on today's chat button that the cut removes:
 ```kotlin
 class ReplyTest {
     @get:Rule val rig = Rig()
+    private val reply = "the boiler service is booked for tuesday at 09:00."
 
     @Test fun coldStartShowsTheReply() {
         rig.start("rig/smoke")
@@ -80,7 +94,8 @@ file or a `now` unlike the base's makes `start` or `serve` throw. `on` is `METHO
 ids the app makes up; an exact route wins and overlapping wildcards are refused. an
 answer has `status` and optionally `body` (a file beside `scenario.json`;
 `../../../rig/scenarios/base/todos.json` reaches the base), `etag` (bare; served quoted;
-a matching `If-None-Match` gets 304) and `holdMillis`; the body's extension gives its
+a matching `If-None-Match` gets 304 on `GET /api/presence` alone, as on the server) and
+`holdMillis`; the body's extension gives its
 type. statuses are 2xx and 4xx/5xx, never 401 or 403: the app answers those and 3xx by
 refreshing its bearer at the real issuer. only a 200 carries an etag; a 204 carries no
 body; an etag names one body on its route across every scenario a test serves. a test's
@@ -128,4 +143,6 @@ recreation, not process death. firebase is absent: no push arrives. cleartext re
 **what it cannot say.** a dropped connection (a 503 stands in; Drafts.kt holds both
 alike); response headers such as `Retry-After`; an answer that echoes an id the app made
 up (a receipt names the fixture's id, which the app does not compare); a request whose
-body is cancelled mid-upload (the server dispatches only whole requests).
+body is cancelled mid-upload (the server dispatches only whole requests); a write the
+server would answer 422, such as `/api/shown` with ids outside 1 to 200 canonical uuids
+(a fixture answers any body: assert the journal's).

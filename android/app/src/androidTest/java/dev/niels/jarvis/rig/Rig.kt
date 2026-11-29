@@ -108,7 +108,9 @@ class Rig : TestRule {
         // Routes.origin is a constant, inlined into this test apk when it was compiled.
         // the installed app's own origin is what it will call, so read that one.
         val origin = Class.forName("dev.niels.jarvis.BuildConfig").getField("JARVIS_ORIGIN").get(null) as String
-        check(origin.toHttpUrl().let { it.scheme == "http" && it.host == "127.0.0.1" }) { "the installed app calls $origin; run it with android/rig test" }
+        check(origin.toHttpUrl().let { it.scheme == "http" && it.host == "127.0.0.1" }) {
+            "the installed app calls $origin; run it with android/rig test"
+        }
         check(FirebaseApp.getApps(app).isEmpty()) { "the installed app configures firebase; android/rig builds it without" }
         check(app.noBackupFilesDir.list().isNullOrEmpty()) { "app data survived an earlier test; run it with android/rig test" }
         check(ZoneId.systemDefault().normalized() == ZoneOffset.UTC) { "the device runs in ${ZoneId.systemDefault()}, not utc; run android/rig up" }

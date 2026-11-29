@@ -342,7 +342,8 @@ the lead's rulings (spec §3, §11) settle the earlier list. what remains:
 
 test 17 (WholeTest) tells the page from the foot, and a cut a scroll can undo
 from one it cannot, by this. spec §3's frame does the rest: the head stands
-above the page, the foot below.
+above the page, the foot below. ShotsTest times the main and play boards from
+the moment the page's scroll range last moved.
 
 | where | words | spoken if different |
 | --- | --- | --- |

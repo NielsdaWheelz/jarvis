@@ -84,8 +84,8 @@ import org.junit.runners.Parameterized
  * (shell/dense-head-index); hours with its rows unfolded, then a message plate (hours/hours-dense-day); the
  * conversation with the foot full (conversation/full-foot); the shelf, then a work's plate (shelf/shelf-full). the
  * four claims are read at every station of the walk, every screenful of a leaf or plate included, and each claim's
- * offences are reported apart, each with the first station it was seen at. dark moves no node; it is walked because
- * the spec names it.
+ * offences are reported apart, each named once, with where it was first seen. dark moves no node; it is walked
+ * because the spec names it.
  *
  * nothing clipped, as the tree shows it: no node is drawn smaller than it is laid out (its bounds in the window with
  * clipping against its position and size without), unless a container that scrolls along that axis cuts it, so the
@@ -103,8 +103,10 @@ import org.junit.runners.Parameterized
  * pressable is a click, a long click or a field; at least 48dp is the node's laid-out size both ways (not compose's
  * enlarged touch bounds); labelled is a content description that is not blank. the foot is spec §3's frame read from
  * the page down: every node outside the page (shell/copy.md, added by the tests) and below its top. it must end above
- * the keyboard, and its height is at most 40% of the window above the keyboard. under a plate it is not read, since
- * there it is the leaf's foot less the index.
+ * the keyboard. its height, from its highest node or the page's end, whichever is higher, down to the keyboard's top
+ * or the navigation bar's, is at most 40% of the window above the keyboard. under a plate it is not read, since there
+ * it is the leaf's foot less the index; nor on hours or the shelf with the keyboard up, since §3's foot differs
+ * between leaves only by the docket, the conversation's, and the full foot is read there both ways.
  */
 @RunWith(Parameterized::class)
 class WholeTest(private val name: String, private val surface: String, private val display: Display) {
@@ -113,9 +115,13 @@ class WholeTest(private val name: String, private val surface: String, private v
     private val density = instrumentation.targetContext.resources.displayMetrics.density
     private lateinit var decor: View
 
-    // for each claim, its offences, each with the first station it was seen at.
+    // for each claim, its offences, each named once with where it was first seen.
     private val found = Claim.entries.associateWith { linkedMapOf<String, String>() }
     private var stations = 0
+
+    private fun note(claim: Claim, offence: Offence, where: String) {
+        found.getValue(claim).putIfAbsent(offence.what, if (offence.measure.isEmpty()) where else "${offence.measure}; $where")
+    }
 
     @Test fun layoutHolds() {
         try {
@@ -135,7 +141,7 @@ class WholeTest(private val name: String, private val surface: String, private v
     }
 
     private fun report() = found.entries.joinToString("\n") { (claim, offences) ->
-        claim.words + ": " + if (offences.isEmpty()) "none seen" else offences.entries.joinToString("") { (offence, station) -> "\n  $offence ($station)" }
+        claim.words + ": " + if (offences.isEmpty()) "none seen" else offences.entries.joinToString("") { (what, first) -> "\n  $what ($first)" }
     }
 
     // shell scenarios.md: the longest legend this server gives, and `11` beside the conversation sort, held on hours.
@@ -182,8 +188,9 @@ class WholeTest(private val name: String, private val surface: String, private v
         press(hasContentDescription("write to jarvis about renew passport"))
         await("the foot to read § renew passport") { exists(hasContentDescription("about renew passport")) }
         share("passport-photo.jpg", "referee-report-draft.pdf")
-        await("the share to land on the conversation") { shownLeaf() == "conversation" }
         // a slip is read, not pressed: found by its words, or by its spoken `{name}, {size}` where they are cleared.
+        // the share lands with the field focused (spec §6), so the keyboard may rise, and §3 hides the index under
+        // it: the leaf it landed on is read below, once the keyboard is down.
         await("both files to stand in the foot") { exists(slip("passport-photo.jpg")) && exists(slip("referee-report-draft.pdf")) }
         val field = rig.compose.onNode(hasSetTextAction() and hasContentDescription("to jarvis"))
         field.performClick()
@@ -194,6 +201,7 @@ class WholeTest(private val name: String, private val surface: String, private v
         station("the foot full, keyboard up", plate = false)
         Espresso.closeSoftKeyboard()
         await("the keyboard to fall") { !keyboardUp() }
+        await("the share to have landed on the conversation") { shownLeaf() == "conversation" }
         await("the docket to show") { exists(labelled("needs a reply")) }
         station("the foot full, keyboard down", plate = false)
         press(consent)
@@ -241,10 +249,10 @@ class WholeTest(private val name: String, private val surface: String, private v
                 Claim.Clipped to clipped(shown),
                 Claim.Small to small(shown, density),
                 Claim.Unlabelled to unlabelled(shown),
-                Claim.Foot to if (plate) emptyList() else tallFoot(shown, above(decor)),
+                Claim.Foot to if (plate) emptyList() else tallFoot(shown, Window(decor)),
             )
         }
-        for ((claim, offences) in seen) for (offence in offences) found.getValue(claim).putIfAbsent(offence, where)
+        for ((claim, offences) in seen) for (offence in offences) note(claim, offence, where)
         if (!display.dark) save(where)
     }
 
@@ -257,7 +265,10 @@ class WholeTest(private val name: String, private val surface: String, private v
         var screen = 0
         do {
             station("$where, screen $screen", plate = false)
-            for (title in unfold.filter { it !in unfolded && exists(labelled(it) and stated("collapsed")) }) {
+            // one at a time, looking again after each: an unfolded row can push the next one off the screen, where
+            // the list lets it go. it is then found on a later screen.
+            while (true) {
+                val title = unfold.firstOrNull { it !in unfolded && exists(labelled(it) and stated("collapsed")) } ?: break
                 unfold(title)
                 unfolded += title
                 station("$where, $title unfolded", plate = false)
@@ -268,8 +279,8 @@ class WholeTest(private val name: String, private val surface: String, private v
             "$where: never found folded (a label beginning with the title, state collapsed): ${unfold - unfolded.toSet()}"
         }
         val unmerged = roots(merged = false)
-        val buried = rig.compose.runOnUiThread { buried(unmerged.flatMap(::shown), above(decor)) }
-        for (offence in buried) found.getValue(Claim.Clipped).putIfAbsent(offence, "$where, at its end")
+        val buried = rig.compose.runOnUiThread { buried(unmerged.flatMap(::shown), Window(decor).above) }
+        for (offence in buried) note(Claim.Clipped, offence, "$where, at its end")
     }
 
     private fun walkPlate(where: String) {
@@ -407,29 +418,35 @@ class WholeReadersTest {
 
     @Test fun aSoundFrameShowsNone() = assertEquals(emptyList<String>(), read(faulty = false))
 
-    // the frame read as a walk reads a leaf: at its top, at its end, and with the keyboard up.
-    private fun read(faulty: Boolean): List<String> = ActivityScenario.launch(SpecimenActivity::class.java).use { window ->
+    // the frame read as a walk reads a leaf: at its top, at its end, with the keyboard up and with it down again.
+    private fun read(faulty: Boolean): List<String> = ActivityScenario.launch(SpecimenActivity::class.java).use { scenario ->
         lateinit var decor: View
-        window.onActivity {
+        scenario.onActivity {
             it.enableEdgeToEdge()
             it.setContent { Frame(faulty) }
             decor = it.window.decorView
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("row 0").fetchSemanticsNodes().isNotEmpty() }
         val seen = mutableListOf<String>()
-        fun station(readers: (Shown, Int) -> List<String>) {
+        fun station(readers: (Shown, Window) -> List<Offence>) {
             steady(compose)
             val unmerged = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes()
             val merged = compose.onAllNodes(isRoot()).fetchSemanticsNodes()
-            seen += compose.runOnUiThread { readers(Shown(unmerged.flatMap(::shown), merged.flatMap(::shown)), above(decor)) }
+            val offences = compose.runOnUiThread { readers(Shown(unmerged.flatMap(::shown), merged.flatMap(::shown)), Window(decor)) }
+            seen += offences.map { "${it.what}: ${it.measure}" }
         }
-        station { shown, above -> clipped(shown) + small(shown, density) + unlabelled(shown) + tallFoot(shown, above) }
+        fun keyboardUp() = compose.runOnUiThread { ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
+        station { shown, window -> clipped(shown) + small(shown, density) + unlabelled(shown) + tallFoot(shown, window) }
         val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
         list.performSemanticsAction(SemanticsActions.ScrollToIndex) { it(40) }
-        station { shown, above -> buried(shown.unmerged, above) }
+        station { shown, window -> buried(shown.unmerged, window.above) }
         compose.onNode(hasSetTextAction()).performClick()
-        compose.waitUntil(15_000) { compose.runOnUiThread { ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.ime()) == true } }
-        station { shown, above -> tallFoot(shown, above) }
+        compose.waitUntil(15_000) { keyboardUp() }
+        station { shown, window -> tallFoot(shown, window) }
+        // as the walk lowers it before reading the foot with the keyboard down.
+        Espresso.closeSoftKeyboard()
+        compose.waitUntil(10_000) { !keyboardUp() }
+        station { shown, window -> tallFoot(shown, window) }
         seen
     }
 }
@@ -492,6 +509,18 @@ private enum class Claim(val words: String) {
     Foot("the foot at most 40% of the window above the keyboard"),
 }
 
+// what is wrong, in words that stay the same however far the leaf is scrolled, so it is named once; and the
+// measurements of the first sighting.
+private class Offence(val what: String, val measure: String = "")
+
+// the window in px from its top: above, the keyboard's top, or the window's foot when it is down; floor, where the
+// app's own drawing ends, the keyboard's top or the navigation bar's. main thread.
+private class Window(decor: View) {
+    private val insets = ViewCompat.getRootWindowInsets(decor)
+    val above = decor.height - (insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0)
+    val floor = minOf(above, decor.height - (insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0))
+}
+
 // where screenshots wait on the device for `android/rig shots` to pull them.
 private const val kept = "/data/local/tmp/rig-shots"
 
@@ -547,20 +576,16 @@ private fun words(node: SemanticsNode): String = node.config.getOrNull(Semantics
     ?: node.config.getOrNull(SemanticsProperties.EditableText)?.text
     ?: ""
 
-// a node without words of its own is placed by those of the nearest node around it that has some.
+// a node without words of its own is named by those of the nearest node around it that has some.
 private fun describe(node: SemanticsNode): String {
     val words = words(node).replace('\n', ' ')
     if (words.isNotBlank()) return "\"${words.take(60)}\""
     val around = lineage(node).drop(1).map(::words).firstOrNull(String::isNotBlank)?.replace('\n', ' ')
-    return "a node at ${node.boundsInWindow.topLeft}" + (around?.let { " inside \"${it.take(40)}\"" } ?: "")
+    return "a node without words" + (around?.let { " inside \"${it.take(40)}\"" } ?: "")
 }
 
 private fun pressable(node: SemanticsNode) = SemanticsActions.OnClick in node.config ||
     SemanticsActions.OnLongClick in node.config || SemanticsActions.SetText in node.config
-
-// the window's height above the keyboard, in px; all of it when the keyboard is down. main thread.
-private fun above(decor: View) =
-    decor.height - (ViewCompat.getRootWindowInsets(decor)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0)
 
 // the page (shell/copy.md, added by the tests): of the nodes that scroll sideways inside no other such node and
 // outside any plate, the one nearest the top. spec §3's frame puts only the head above it.
@@ -576,7 +601,7 @@ private fun foot(nodes: List<SemanticsNode>, pager: SemanticsNode): List<Semanti
         bounds.width > 0 && bounds.height > 0 && bounds.bottom > pager.boundsInWindow.top + 1
 }
 
-private fun clipped(shown: Shown): List<String> {
+private fun clipped(shown: Shown): List<Offence> {
     val page = pager(shown.unmerged)?.id
     fun scrolls(node: SemanticsNode, sideways: Boolean) = if (sideways) {
         SemanticsProperties.HorizontalScrollAxisRange in node.config && node.id != page
@@ -586,7 +611,7 @@ private fun clipped(shown: Shown): List<String> {
     return shown.unmerged.flatMap { node ->
         val laid = Rect(node.positionInWindow, node.size.toSize())
         val drawn = node.boundsInWindow
-        val offences = mutableListOf<String>()
+        val offences = mutableListOf<Offence>()
         if (laid.width > 0 && laid.height > 0) {
             val gone = drawn.width <= 0 || drawn.height <= 0
             val sides = gone || abs(drawn.left - laid.left) > 1 || abs(drawn.right - laid.right) > 1
@@ -597,7 +622,7 @@ private fun clipped(shown: Shown): List<String> {
             } else {
                 (!sides || ancestors.any { scrolls(it, sideways = true) }) && (!ends || ancestors.any { scrolls(it, sideways = false) })
             }
-            if (!excused) offences += "${describe(node)} is cut: drawn $drawn of $laid"
+            if (!excused) offences += Offence("${describe(node)} is cut", "drawn $drawn of $laid")
         }
         // a plain string's layout for speech is rebuilt, at the full width of its constraints and in a default style,
         // so only a layout as wide as its own box can describe what is drawn; for a plain string that fits it still
@@ -606,7 +631,7 @@ private fun clipped(shown: Shown): List<String> {
         node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
         for (layout in layouts.filter { abs(it.size.width - it.multiParagraph.width) <= 1 && it.lineCount > 0 }) {
             if (layout.didOverflowHeight && !layout.isLineEllipsized(layout.lineCount - 1)) {
-                offences += "${describe(node)} runs past its box without an ellipsis"
+                offences += Offence("${describe(node)} runs past its box without an ellipsis", "at ${node.boundsInWindow}")
             }
         }
         offences
@@ -615,36 +640,41 @@ private fun clipped(shown: Shown): List<String> {
 
 // at a leaf's end the page's lowest words or pressable thing ends above the foot and the keyboard: there no scroll
 // brings out what lies under them.
-private fun buried(nodes: List<SemanticsNode>, above: Int): List<String> {
+private fun buried(nodes: List<SemanticsNode>, above: Int): List<Offence> {
     val pager = pager(nodes) ?: return emptyList()
     val floor = minOf(above.toFloat(), foot(nodes, pager).minOfOrNull { it.boundsInWindow.top } ?: Float.MAX_VALUE)
     val last = nodes.filter { node ->
         lineage(node).drop(1).any { it.id == pager.id } && (words(node).isNotBlank() || pressable(node)) && node.boundsInWindow.height > 0
     }.maxByOrNull { it.boundsInWindow.bottom } ?: return emptyList()
     if (last.boundsInWindow.bottom <= floor + 1) return emptyList()
-    return listOf("${describe(last)}, the leaf's last, ends under the foot: at %.0f px, the foot from %.0f".format(last.boundsInWindow.bottom, floor))
+    return listOf(Offence("${describe(last)}, the leaf's last, ends under the foot", "at %.0f px, the foot from %.0f".format(last.boundsInWindow.bottom, floor)))
 }
 
-private fun small(shown: Shown, density: Float): List<String> = shown.merged.filter(::pressable).mapNotNull { node ->
+private fun small(shown: Shown, density: Float): List<Offence> = shown.merged.filter(::pressable).mapNotNull { node ->
     val least = 48 * density - 1
     if (node.size.width >= least && node.size.height >= least) return@mapNotNull null
-    "${describe(node)} is %.1f × %.1f dp".format(node.size.width / density, node.size.height / density)
+    Offence("${describe(node)} is %.1f × %.1f dp".format(node.size.width / density, node.size.height / density), "at ${node.boundsInWindow}")
 }
 
-private fun unlabelled(shown: Shown): List<String> = shown.merged.filter(::pressable)
+private fun unlabelled(shown: Shown): List<Offence> = shown.merged.filter(::pressable)
     .filter { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().all(String::isBlank) }
-    .map { "${describe(it)} has no spoken label" }
+    .map { Offence("${describe(it)} has no spoken label", "at ${it.boundsInWindow}") }
 
-private fun tallFoot(shown: Shown, above: Int): List<String> {
-    val pager = pager(shown.unmerged) ?: return listOf("no node holds the leaves sideways (spec §3: three leaves on a horizontal pager)")
+// the foot runs from the top of what stands below the page, or from the page's end when that is higher (the foot's
+// own padding), down to the floor (the space under its last node is the foot's; the navigation bar is not).
+private fun tallFoot(shown: Shown, window: Window): List<Offence> {
+    val pager = pager(shown.unmerged) ?: return listOf(Offence("no node holds the leaves sideways (spec §3: three leaves on a horizontal pager)"))
     val foot = foot(shown.unmerged, pager)
-    if (foot.isEmpty()) return listOf("nothing stands outside the head and the page")
-    val top = foot.minOf { it.boundsInWindow.top }
+    if (foot.isEmpty()) return listOf(Offence("nothing stands outside the head and the page"))
+    val top = minOf(pager.boundsInWindow.bottom, foot.minOf { it.boundsInWindow.top })
     val bottom = foot.maxOf { it.boundsInWindow.bottom }
-    val offences = mutableListOf<String>()
-    if (bottom > above + 1) offences += "the foot runs %.0f px under the keyboard".format(bottom - above)
-    if (bottom - top > .4f * above + 1) {
-        offences += "the foot is %.0f%% of the window above the keyboard (%.0f of %d px)".format(100 * (bottom - top) / above, bottom - top, above)
+    val offences = mutableListOf<Offence>()
+    if (bottom > window.above + 1) offences += Offence("the foot runs %.0f px under the keyboard".format(bottom - window.above))
+    val height = window.floor - top
+    if (height > .4f * window.above + 1) {
+        offences += Offence(
+            "the foot is %.0f%% of the window above the keyboard (%.0f of %d px)".format(100 * height / window.above, height, window.above),
+        )
     }
     return offences
 }

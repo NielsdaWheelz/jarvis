@@ -14,7 +14,11 @@ estimated, not measured, on the rig's 384dp × 832dp display:
 
 **impact.** test 17's conversation cases (`conversation/full-foot`) may fail
 at every scale on a faithful build. `WholeTest` reads §3 literally, the open
-consent panel included.
+consent panel included. it measures the foot from its highest node, or the
+page's end when that is higher, down to the keyboard's top or the navigation
+bar's, so the foot's own padding counts. it does not force one design: a foot
+that scrolls within itself passes, since a node its own scroller cuts is
+excused and one wholly out of view is not foot.
 
 **resolved when** the lead rules what gives (slips side by side, fewer field
 lines at large scales, a foot that scrolls within itself, or a looser bound),

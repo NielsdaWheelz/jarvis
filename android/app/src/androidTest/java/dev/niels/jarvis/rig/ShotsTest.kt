@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.view.View
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
@@ -76,13 +78,17 @@ class ShotsTest(private val scheme: String) {
         await("the foot to read § renew passport") { exists(hasContentDescription("about renew passport")) }
         share("passport-photo.jpg")
         // a slip is read, not pressed: found by its words, or by its spoken `{name}, {size}` where they are cleared.
-        await("the share to land on the conversation") {
-            shownLeaf() == "conversation" && exists(hasText("passport-photo.jpg") or labelled("passport-photo.jpg"))
-        }
+        await("the photo to stand in the foot") { exists(hasText("passport-photo.jpg") or labelled("passport-photo.jpg")) }
         val field = rig.compose.onNode(hasSetTextAction() and hasContentDescription("to jarvis"))
         field.performClick()
         field.performTextInput(asset("conversation/scenarios/board-writing/typed.txt"))
         await("the keyboard to rise") { keyboardUp() }
+        // §3 hides the index while the keyboard is up, so the leaf the share landed on is read with it down.
+        Espresso.closeSoftKeyboard()
+        await("the keyboard to fall") { !keyboardUp() }
+        await("the share to have landed on the conversation") { shownLeaf() == "conversation" }
+        field.performClick()
+        await("the keyboard to rise again") { keyboardUp() }
         shot("writing")
     }
 
@@ -94,13 +100,18 @@ class ShotsTest(private val scheme: String) {
         shot("plate")
     }
 
-    // conversation scenarios.md, the night board: the round's block reported and dried, google's question open.
+    // conversation scenarios.md, the night board: the round's block reported and dried, google's question open. the
+    // mark dries over 700 ms once the report turns the server: the turn is first read, then 700 ms, 100 over.
     @Test fun night() {
         rig.after("POST /api/shown", "conversation/board-night-shown")
         start("conversation/board-night", link = "/todos")
         afterTheHeadPage()
         leaf("conversation")
         await("the block's report to post") { rig.journal.any { it.toString() == "POST /api/shown" } }
+        val turned = { request: Request -> request.toString() == "GET /api/messages" && request.served?.scenario == "conversation/board-night-shown" }
+        await("the reported block to be read") { rig.journal.any(turned) }
+        val read = rig.journal.first(turned).atMillis
+        await("the block's mark to dry") { SystemClock.elapsedRealtime() >= read + 800 }
         val consent = hasContentDescription("google is waiting")
         press(consent)
         await("google's question to open") { exists(consent and stated("expanded")) }
@@ -129,25 +140,38 @@ class ShotsTest(private val scheme: String) {
     }
 
     // once the screen holds still for 300 ms: a settled pager or plate. [withinASecond]: the main and play boards
-    // draw their marks only in the second after the pager settles (conversation scenarios.md), so the picture is
-    // taken in the process, where its moment is known, and a later one fails.
+    // draw their marks only in the second after the pager settles, before the dwell records them (conversation
+    // scenarios.md), so the picture is taken in the process, where its moment is known, and one taken more than a
+    // second after the page last moved fails. the page is found as shell/copy.md's row added by the tests says.
     private fun shot(state: String, withinASecond: Boolean = false) {
         var last: List<String>? = null
         var since = 0L
+        var page: Float? = null
+        var settled = 0L
         rig.compose.waitUntil("the screen to hold still for 300 ms", 15_000) {
-            val now = rig.compose.onAllNodes(SemanticsMatcher("any node") { true }, useUnmergedTree = true).fetchSemanticsNodes().map {
-                "${it.id} ${it.boundsInWindow} ${it.config.getOrNull(SemanticsProperties.ContentDescription)} ${it.config.getOrNull(SemanticsProperties.Text)}"
+            val nodes = rig.compose.onAllNodes(SemanticsMatcher("any node") { true }, useUnmergedTree = true).fetchSemanticsNodes()
+            val (now, at) = rig.compose.runOnUiThread {
+                nodes.map {
+                    "${it.id} ${it.boundsInWindow} ${it.config.getOrNull(SemanticsProperties.ContentDescription)} ${it.config.getOrNull(SemanticsProperties.Text)}"
+                } to pager(nodes)?.config?.get(SemanticsProperties.HorizontalScrollAxisRange)?.value()
             }
             val time = SystemClock.elapsedRealtime()
             if (now != last) {
                 last = now
                 since = time
             }
+            if (at != page) {
+                page = at
+                settled = time
+            }
             time - since >= 300
         }
         val picture = instrumentation.uiAutomation.takeScreenshot() ?: error("the screen could not be taken")
-        val late = SystemClock.elapsedRealtime() - since
-        check(!withinASecond || late <= 1_000) { "the $state board was taken $late ms after the screen settled; its scenario allows 1000" }
+        if (withinASecond) {
+            checkNotNull(page) { "no node holds the leaves sideways (spec §3), so the $state board cannot be timed" }
+            val late = SystemClock.elapsedRealtime() - settled
+            check(late <= 1_000) { "the $state board was taken $late ms after the page settled; its scenario allows 1000" }
+        }
         val path = "/data/local/tmp/rig-shots/boards-$state-$scheme.png"
         shell("mkdir -p /data/local/tmp/rig-shots")
         // the shell user writes it: the app may not write where the rig pulls from.
@@ -216,3 +240,13 @@ private fun labelled(prefix: String) = SemanticsMatcher("a label beginning \"$pr
 }
 
 private fun stated(state: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, state)
+
+private fun lineage(node: SemanticsNode) = generateSequence(node) { it.parent }
+
+// the page (shell/copy.md, added by the tests): of the nodes that scroll sideways inside no other such node and
+// outside any plate, the one nearest the top.
+private fun pager(nodes: List<SemanticsNode>): SemanticsNode? = nodes.filter { node ->
+    SemanticsProperties.HorizontalScrollAxisRange in node.config &&
+        lineage(node).none { SemanticsProperties.PaneTitle in it.config } &&
+        lineage(node).drop(1).none { SemanticsProperties.HorizontalScrollAxisRange in it.config }
+}.minByOrNull { it.boundsInWindow.top }

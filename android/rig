@@ -222,11 +222,13 @@ gates() {
     grep -rnoiI -e cormorant -e WorkspaceTapActivity src/main || true
     find src/main \( -iname '*cormorant*' -o -name '*WorkspaceTapActivity*' \) | sed 's/$/: a file/'
     [[ -f "$spec" ]] || { echo "docs/issues/page-and-foot.md: missing, so §8's table cannot be read"; exit; }
-    # from `enum class Sort` on, comments and arguments aside (a constructor's, an entry's): each entry's leading name.
+    # from `enum class Sort` on, comments, arguments (a constructor's, an entry's, nested) and bodies (an entry's, a
+    # member's) aside: the class body's entries run to its first `;` or its end, each by its leading name.
     sorts="$(find src/main -name '*.kt' -exec cat {} + | perl -0ne '
       next unless /enum class Sort\b(.*)/s; $_ = $1;
-      s{//[^\n]*}{}g; s{/\*.*?\*/}{}gs; s{\([^()]*\)}{}g;
-      if (/^\s*\{([^;}]*)/) { for (split /,/, $1) { print lc "$1\n" if /^\s*(\w+)/ } }' || true)"
+      s{//[^\n]*}{}g; s{/\*.*?\*/}{}gs; 1 while s{\([^()]*\)}{}g;
+      next unless s/^[^{]*\{//; 1 while s{\{[^{}]*\}}{}g;
+      if (/^([^;}]*)/) { for (split /,/, $1) { print lc "$1\n" if /^\s*(\w+)/ } }' || true)"
     [[ -n "$sorts" ]] || echo 'src/main: no enum class Sort'
     rows="$(awk '/^\| sort \| meaning \|/ { on = 1; next } on && /^\|-/ { next } on && /^\|/ { split($0, cell, "|"); print cell[2]; next } on { exit }' \
       "$spec" | tr ',' '\n' | tr -d ' ' | grep . || true)"

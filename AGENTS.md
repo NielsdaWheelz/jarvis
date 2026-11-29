@@ -9,7 +9,7 @@ These instructions govern all work in this repository.
 - Read `SPEC.md` before proposing or making implementation changes, then read
   the relevant supporting document.
 - Accepted ADRs remain binding until superseded by a new ADR.
-- the [repo law](README.md#repo-law) governs every product decision. [adr 0134](docs/google-workspace-catchup.md) governs main admission, authority and unattended workspace. it supersedes older batching, interactive approval, retry and main route instructions throughout this file. the model chooses all task behavior.
+- the [repo law](README.md#repo-law) governs every product decision. [adr 0134](docs/decisions/0134-google-workspace-catchup.md) governs main admission, authority and unattended workspace. it supersedes older batching, interactive approval, retry and main route instructions throughout this file. the model chooses all task behavior.
 - [adr 0102](docs/decisions/0102-historical-capture-cleanup.md) governs the stopped
   historical cleanup after the conversation filter. generation 2 numbers the new
   archive. keep surviving original ids, and report retirement for removed ids.

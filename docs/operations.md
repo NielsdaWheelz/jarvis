@@ -259,7 +259,7 @@ were healthy.
 
 ### main route qualification
 
-fresh main turns use the personal or paid google stock host with built-in apps disabled and an empty independently configured mcp inventory. the route selector examines the running app-server before opening a turn. a fresh request can move to the other qualified stock host. earlier route-pinned work keeps its identity. antigravity remains unavailable to main pending native tool parity. the deployment and historical sdk settlement procedures below retain their own scope. [qualified route contract](google-workspace-catchup.md)
+fresh main turns use the personal or paid google stock host with built-in apps disabled and an empty independently configured mcp inventory. the route selector examines the running app-server before opening a turn. a fresh request can move to the other qualified stock host. earlier route-pinned work keeps its identity. antigravity remains unavailable to main pending native tool parity. the installed personal stock host advertised 607 independent app tools when inspected on november 29. activate the matched launchers and application together. confirm the live stock process reports apps disabled and an empty independent mcp inventory before resuming. the historical sdk settlement procedures below retain their own scope. [qualified route contract](decisions/0134-google-workspace-catchup.md)
 
 ### private workspace handoff
 
@@ -533,7 +533,7 @@ project key restricted to embeddings. The deployment fixes
 `text-embedding-3-small` at 1,536 dimensions. Changing either requires the
 stopped rebuild procedure in SPEC 7.2.
 
-the [unattended workspace contract](google-workspace-catchup.md) uses the enrolled agent on google’s self endpoint. ordinary solo event creation is available. the native route cannot change an existing event atomically against its participant set. calendar changes involving another person belong to the owner in calendar. agent enrollment and the separate owner mail credential keep their existing boundaries. a candidate without a workspace project starts with workspace disabled.
+the [unattended workspace contract](decisions/0134-google-workspace-catchup.md) uses the enrolled agent on google’s self endpoint. ordinary solo event creation is available. the native route cannot change an existing event atomically against its participant set. calendar changes involving another person belong to the owner in calendar. agent enrollment and the separate owner mail credential keep their existing boundaries. a candidate without a workspace project starts with workspace disabled.
 
 for a workspace restore, prove exclusive custody of the pending label. if the
 old host may still be running, revoke the app at google before re-enrolling.
@@ -1021,7 +1021,7 @@ selected-only release retention remains governed by adr 0053.
 
 ## workspace actions and recovery
 
-every ordinary main event gets the same tools. `workspace.tools` returns the current enrolled inventory and the callback for each operation. ordinary google operations use `/mcp/v1self`. a provider refusal returns to main with the available evidence. retired approval cards are dated history. startup retires obsolete retry wakes and settles entered local receipts. it issues no google write for an old approval. [workspace contract](google-workspace-catchup.md)
+every ordinary main event gets the same tools. `workspace.tools` returns the current enrolled inventory and the callback for each operation. ordinary google operations use `/mcp/v1self`. a provider refusal returns to main with the available evidence. retired approval cards are dated history. startup retires obsolete retry wakes and settles entered local receipts. it issues no google write for an old approval. [workspace contract](decisions/0134-google-workspace-catchup.md)
 
 scoped stop cancels all proven unentered work of its named request, including
 pending approvals. entered effects still reconcile. a late event preserves its

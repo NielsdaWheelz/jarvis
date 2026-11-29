@@ -6,7 +6,7 @@ every distinct event starts a turn. every turn gives the ai the same authority a
 
 the owner’s input is required only for sending email and for creating, editing or deleting a calendar event involving another person. the ai has standing authority for everything else.
 
-maintainers supply tools, report what actually happened, and enforce those two permissions where an action takes effect. never use code, prompts or configuration to prescribe how the ai handles a task or to guarantee a particular outcome. examples create no rules. [workspace implementation and qualification](docs/google-workspace-catchup.md)
+maintainers supply tools, report what actually happened, and enforce those two permissions where an action takes effect. never use code, prompts or configuration to prescribe how the ai handles a task or to guarantee a particular outcome. examples create no rules. [workspace implementation and qualification](docs/decisions/0134-google-workspace-catchup.md)
 
 jarvis is a persistent personal assistant with a private web home at
 `jarvis.nielseriknandal.com` and a signed android client. the home opens a

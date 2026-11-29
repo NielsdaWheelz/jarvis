@@ -27,6 +27,8 @@ uses the receipt lookup. an entered send with unknown outcome never retries.
 a service restart expires unsubmitted approvals. existing send receipts
 remain queryable. the superseded editor operation accepts saves only.
 
+[adr 0134](0134-google-workspace-catchup.md) retains the owner send contract and exposes agent draft editing on the enrolled self endpoint.
+
 ## draft deletion
 
 draft deletion should run without a jarvis confirmation when a supported

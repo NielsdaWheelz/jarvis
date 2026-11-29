@@ -8,7 +8,7 @@ audience: product, engineering, design, operations, and future coding agents
 
 ## one main turn and workspace recovery
 
-the [repo law](README.md#repo-law) and [adr 0134](docs/google-workspace-catchup.md) govern the candidate. every distinct event opens a main turn with the same authority. the ai chooses its work, response and verification. the owner acts only for sending email and for calendar changes involving another person. ordinary google operations use the enrolled self endpoint. protected sends use the existing [owner mail viewer](docs/decisions/0133-viewer-approved-send.md).
+the [repo law](README.md#repo-law) and [adr 0134](docs/decisions/0134-google-workspace-catchup.md) govern the candidate. every distinct event opens a main turn with the same authority. the ai chooses its work, response and verification. the owner acts only for sending email and for calendar changes involving another person. ordinary google operations use the enrolled self endpoint. protected sends use the existing [owner mail viewer](docs/decisions/0133-viewer-approved-send.md).
 
 adr 0134 supersedes earlier batching, mid-turn steering, workspace consent, retry and main routing rules wherever they appear below. the model can create solo events. existing-event mutations need a provider-enforced participant check at mutation time. personal stock and paid stock qualify for main. the installed release keeps its own contract until activation.
 
@@ -1226,7 +1226,7 @@ execute later; resumed work requires fresh consent. no file-backed pause exists.
 
 ## 5. Authority and approvals
 
-[adr 0134](docs/google-workspace-catchup.md) defines current authority for all event sources. ordinary operations require zero owner intervention. each send uses the [owner viewer](docs/decisions/0133-viewer-approved-send.md). calendar changes involving another person belong to the owner. the remainder of section 5 records predecessor contracts and their historical receipts.
+[adr 0134](docs/decisions/0134-google-workspace-catchup.md) defines current authority for all event sources. ordinary operations require zero owner intervention. each send uses the [owner viewer](docs/decisions/0133-viewer-approved-send.md). calendar changes involving another person belong to the owner. the remainder of section 5 records predecessor contracts and their historical receipts.
 
 ### 5.1 Automatic operations
 

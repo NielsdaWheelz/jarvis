@@ -730,7 +730,9 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
         )
         profile = "neon" if isinstance(account, NeonHost) else "personal"
         requirements_file = f"codex-{profile}-requirements.toml"
-        (output / requirements_file).write_text(stock_requirements(account))
+        requirements = output / requirements_file
+        requirements.write_text(stock_requirements(account))
+        requirements.chmod(0o644)
         credential = (
             f"BindReadOnlyPaths=/etc/jarvis/{requirements_file}:"
             "/etc/codex/requirements.toml"

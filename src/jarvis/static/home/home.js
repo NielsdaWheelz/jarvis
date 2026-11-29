@@ -765,7 +765,9 @@ function renderMessage(m, existing) {
     const when = el("time");
     when.dateTime = date.toISOString();
     when.title = localDate.format(date);
-    stampDigits(when, stampTime(m.at));
+    const clock = stampTime(m.at);
+    if (m.source === "native_progress") when.textContent = clock;
+    else stampDigits(when, clock);
     stamp.append(el("strong", m.role === "owner" ? "you" : "jarvis", "sr-only"), when);
     node.append(stamp);
     Object.assign(node.dataset, { role: m.role, source: m.source, day: localDay });

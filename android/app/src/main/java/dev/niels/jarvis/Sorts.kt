@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -22,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** one case per row of the spec's section 8. one sort, one meaning; no sort without its row. */
 internal enum class Sort { Send, Add, Remove, Clear, Undo, Exit, Again, Find, Save, Before, After, Hours, Conversation, Shelf, About }
@@ -29,48 +31,45 @@ internal enum class Sort { Send, Add, Remove, Clear, Undo, Exit, Again, Find, Sa
 /** a sort stands alone at 24dp (foot, index, plate keys) and at 20dp in a row of type. it never grows with font scale. */
 internal enum class SortSize(val side: Dp) { Alone(24.dp), InRow(20.dp) }
 
+private const val HairWidth = 1.1f
+
 /**
  * a sort's state is its stems' weight, in grid units: hair-thin when inert, 1.75 at rest, 2.2 pressed. hairs
  * never change. the §, being type, takes the matching font weight.
  */
-internal enum class SortState(val stem: Float, val weight: Int) { Inert(1.1f, 300), Rest(1.75f, 400), Pressed(2.2f, 600) }
+internal enum class SortState(val stem: Float, val weight: Int) { Inert(HairWidth, 300), Rest(1.75f, 400), Pressed(2.2f, 600) }
 
 private enum class Nib { Stem, Hair }
 
-private const val HairWidth = 1.1f
-
 // the sorts board's paths on its 24 grid, byte for byte, its two circles written as pairs of half arcs. again
 // is undo mirrored, x to 24 - x.
-private fun strokes(sort: Sort): List<Pair<Nib, String>> = when (sort) {
-    Sort.Send -> listOf(Nib.Stem to "M12 19.5V5", Nib.Hair to "M12 4.8 6.6 10.2", Nib.Stem to "M12 4.8l5.4 5.4")
-    Sort.Add -> listOf(Nib.Stem to "M12 5.5v13", Nib.Hair to "M5.5 12h13")
-    Sort.Remove -> listOf(Nib.Stem to "M7 7l10 10", Nib.Hair to "M17 7 7 17")
-    Sort.Clear -> listOf(Nib.Hair to "M12 6 18 12 12 18 6 12Z", Nib.Stem to "M4.5 12h15")
-    Sort.Undo -> listOf(Nib.Hair to "M7.3 9.5A6 6 0 1 1 7.3 15.5", Nib.Stem to "M7.3 9.5V5.4", Nib.Hair to "M7.3 9.5h4.1")
-    Sort.Exit -> listOf(Nib.Hair to "M7 17 17 7", Nib.Hair to "M9.5 7H17", Nib.Stem to "M17 7v7.5")
-    Sort.Again -> listOf(Nib.Hair to "M16.7 9.5A6 6 0 1 0 16.7 15.5", Nib.Stem to "M16.7 9.5V5.4", Nib.Hair to "M16.7 9.5h-4.1")
-    Sort.Find -> listOf(Nib.Hair to "M4.75 10.5a5.75 5.75 0 1 0 11.5 0a5.75 5.75 0 1 0 -11.5 0", Nib.Stem to "M14.7 14.7 19.2 19.2")
-    Sort.Save -> listOf(
-        Nib.Stem to "M12 4.5V16", Nib.Stem to "M6.6 10.6 12 16", Nib.Hair to "M17.4 10.6 12 16", Nib.Hair to "M6 19.8h12",
-    )
-    Sort.Before -> listOf(Nib.Hair to "M14.5 6 9 12", Nib.Stem to "M9 12l5.5 6")
-    Sort.After -> listOf(Nib.Stem to "M9.5 6 15 12", Nib.Hair to "M15 12l-5.5 6")
-    Sort.Hours -> listOf(Nib.Hair to "M4.25 12a7.75 7.75 0 1 0 15.5 0a7.75 7.75 0 1 0 -15.5 0", Nib.Stem to "M12 12l4.2-2.4")
-    Sort.Conversation -> listOf(Nib.Stem to "M12 5.5 18.5 12 12 18.5 5.5 12Z")
-    Sort.Shelf -> listOf(Nib.Stem to "M7.5 5.5V19M11.5 7.5V19", Nib.Hair to "M14.6 19 17.6 7", Nib.Hair to "M5 20.3h14")
-    Sort.About -> emptyList()
-}
-
-private val Paths = Sort.entries.associateWith { sort ->
-    strokes(sort).map { (nib, path) -> nib to PathParser().parsePathString(path).toPath() }
+private val Paths: Map<Sort, List<Pair<Nib, Path>>> = Sort.entries.associateWith { sort ->
+    when (sort) {
+        Sort.Send -> listOf(Nib.Stem to "M12 19.5V5", Nib.Hair to "M12 4.8 6.6 10.2", Nib.Stem to "M12 4.8l5.4 5.4")
+        Sort.Add -> listOf(Nib.Stem to "M12 5.5v13", Nib.Hair to "M5.5 12h13")
+        Sort.Remove -> listOf(Nib.Stem to "M7 7l10 10", Nib.Hair to "M17 7 7 17")
+        Sort.Clear -> listOf(Nib.Hair to "M12 6 18 12 12 18 6 12Z", Nib.Stem to "M4.5 12h15")
+        Sort.Undo -> listOf(Nib.Hair to "M7.3 9.5A6 6 0 1 1 7.3 15.5", Nib.Stem to "M7.3 9.5V5.4", Nib.Hair to "M7.3 9.5h4.1")
+        Sort.Exit -> listOf(Nib.Hair to "M7 17 17 7", Nib.Hair to "M9.5 7H17", Nib.Stem to "M17 7v7.5")
+        Sort.Again -> listOf(Nib.Hair to "M16.7 9.5A6 6 0 1 0 16.7 15.5", Nib.Stem to "M16.7 9.5V5.4", Nib.Hair to "M16.7 9.5h-4.1")
+        Sort.Find -> listOf(Nib.Hair to "M4.75 10.5a5.75 5.75 0 1 0 11.5 0a5.75 5.75 0 1 0 -11.5 0", Nib.Stem to "M14.7 14.7 19.2 19.2")
+        Sort.Save -> listOf(
+            Nib.Stem to "M12 4.5V16", Nib.Stem to "M6.6 10.6 12 16", Nib.Hair to "M17.4 10.6 12 16", Nib.Hair to "M6 19.8h12",
+        )
+        Sort.Before -> listOf(Nib.Hair to "M14.5 6 9 12", Nib.Stem to "M9 12l5.5 6")
+        Sort.After -> listOf(Nib.Stem to "M9.5 6 15 12", Nib.Hair to "M15 12l-5.5 6")
+        Sort.Hours -> listOf(Nib.Hair to "M4.25 12a7.75 7.75 0 1 0 15.5 0a7.75 7.75 0 1 0 -15.5 0", Nib.Stem to "M12 12l4.2-2.4")
+        Sort.Conversation -> listOf(Nib.Stem to "M12 5.5 18.5 12 12 18.5 5.5 12Z")
+        Sort.Shelf -> listOf(Nib.Stem to "M7.5 5.5V19M11.5 7.5V19", Nib.Hair to "M14.6 19 17.6 7", Nib.Hair to "M5 20.3h14")
+        Sort.About -> emptyList()
+    }.map { (nib, path) -> nib to PathParser().parsePathString(path).toPath() }
 }
 
 private val Leaves = setOf(Sort.Hours, Sort.Conversation, Sort.Shelf)
 
 /**
- * [sort] drawn in [ink], round caps and joins, its strokes scaled with [size]. [filled] is the conversation's
- * lozenge while anything is new, and nothing else. about is set, not drawn: the face's §, roman, 19/24 of the
- * size, in dp like every sort.
+ * [sort] drawn in [ink], round caps and joins, its strokes scaled with [size], for a sort at the end of a row that
+ * is itself pressed. about is set, not drawn: the face's §, roman, at 19dp whatever the size.
  */
 @Composable
 internal fun SortGlyph(
@@ -79,14 +78,18 @@ internal fun SortGlyph(
     modifier: Modifier = Modifier,
     size: SortSize = SortSize.Alone,
     state: SortState = SortState.Rest,
-    filled: Boolean = false,
 ) {
-    require(!filled || sort == Sort.Conversation) { "only the conversation fills, and only to say new" }
+    Drawing(sort, ink, modifier, size, state, filled = false)
+}
+
+// [filled] is the conversation's lozenge while anything is new, and nothing else: only [LeafSort] asks for it.
+@Composable
+private fun Drawing(sort: Sort, ink: Color, modifier: Modifier, size: SortSize, state: SortState, filled: Boolean) {
     if (sort == Sort.About) {
         val measurer = rememberTextMeasurer()
-        val face = with(LocalDensity.current) { (size.side * (19f / 24)).toSp() }
-        // the wordmark's cut is literata at 19, the §'s own size.
-        val style = type.wordmark.copy(fontSize = face, fontWeight = FontWeight(state.weight), color = ink)
+        val face = with(LocalDensity.current) { 19.dp.toSp() }
+        // the wordmark is set in literata's 19 cut, the §'s own size; its tracking is the wordmark's alone.
+        val style = type.wordmark.copy(fontSize = face, fontWeight = FontWeight(state.weight), color = ink, letterSpacing = 0.sp)
         Spacer(modifier.size(size.side).drawBehind {
             val set = measurer.measure("§", style)
             // the §'s ink runs from .156em below its baseline to .714em above, so its middle is .279em up.
@@ -156,7 +159,7 @@ internal fun LeafSort(
     val ink = if (shown) inks.ink else inks.faded
     Pressable(label, onClick, modifier, selected = shown) { pressed ->
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-            SortGlyph(sort, ink, state = if (pressed) SortState.Pressed else SortState.Rest, filled = new > 0)
+            Drawing(sort, ink, Modifier, SortSize.Alone, if (pressed) SortState.Pressed else SortState.Rest, filled = new > 0)
             if (new > 0) BasicText("$new", style = type.row.copy(color = if (pressed) inks.ink else ink))
         }
     }

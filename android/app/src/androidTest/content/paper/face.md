@@ -76,6 +76,7 @@ carries words to it.
 | ink at 58%, words in flight (spec §3) | **4.10, fails** | 5.72 |
 | rule on paper (not text) | 1.31 | 1.45 |
 | ink on the scrimmed leaf (inert, hidden) | 2.72 | 3.44 |
+| faded on a selection, ink at 8% over paper · leaf | 4.56 · 4.84 | 5.88 · 5.33 |
 
 every board ink passes. one value of the text fails: words in flight at 58%
 ink are 4.10:1 on light paper. the nearest alpha that passes is 62% (4.62:1;
@@ -83,6 +84,11 @@ ink are 4.10:1 on light paper. the nearest alpha that passes is 62% (4.62:1;
 `Play` board draws for the field in flight; one ink fewer, and no alpha to
 keep in step with two grounds. the text wins until the lead or the owner
 rules.
+
+a selection is ink at 8% with ink handles: no board draws one, and 8% is the
+strongest tint under which faded words keep 4.5:1 on both grounds (12% gives
+4.20 on light paper). the tint is faint, 1.17:1 on paper; the handles carry
+the extent.
 
 rule ink is below any text or non-text threshold by design, so a rule is
 never the only sign of anything. the leaf under a plate is inert and hidden
@@ -106,6 +112,7 @@ belongs to the finger and stays in dp. glyph marks are hidden from speech
 | received | a ring, 5 across, 1.25 line, still | ink | jarvis holds the owner's message, queued (0126) | "jarvis has received your message"; announced once, "received." (0126). |
 | resting | the same ring | faded | paused, standby or retrying (0126's muted ring) | 0126's sentences: "jarvis is paused", "jarvis is out of quota, reset reported 14:10", "jarvis can't reach the model", "jarvis will try again at 14:10"; the first entry into each is announced. |
 | yours | a dash 10 × 1.75 on the x-height of the first line | faded | the owner's hand: his entries, and the composer's first line (0127's stroke) | silent; the spoken prefix says "you". |
+| todo | a ring 10.5 across beside body, a 1.25 line (the `Hours` board's 8 inside its border), still | ink | a todo on hours, folded or unfolded alike | silent; the row's title and its section head say it. |
 | sources | `*` `†` `‡` | ink | the nth bound citation of a reply (the `Plate` and `Main` boards) | the citation's label (0124), "source, room booking mail, 26 nov"; a failed binding "source unavailable" (0124). never "source 1": a number names nothing. |
 | unknown | `?` | faded | a send whose fate is unknown: held (0127's word) | silent; the held status words carry it. |
 
@@ -113,6 +120,9 @@ belongs to the finger and stays in dp. glyph marks are hidden from speech
   wordmark fades to 65% ink, and the legend reads "last heard `HH:mm`".
 - resting is not on the `Sorts` board but is 0126's shape; it is listed so
   the builder does not lose it.
+- todo: the `Hours` and `Play` boards hang it before every todo row, centred
+  on the marks' axis and on the middle of the title's line. it was missing
+  here until review.
 - sources: the spec keeps "the stream as now" and 0124 sets a citation as a
   labelled link, so `* † ‡` have no caller under the text. if the lead takes
   them, the sequence after `‡` skips `§` and `¶`, which mean about and owed

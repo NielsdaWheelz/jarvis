@@ -173,7 +173,7 @@ internal fun WorkspaceBlockEntry(block: JSONObject) {
             else retryAt?.let { "retrying " + DateTimeFormatter.ofPattern("h:mm a").withZone(ZoneId.systemDefault()).format(Instant.parse(it)) }
                 ?: "retrying when google is available"
         "superseded" -> when (reason) {
-            "consent_expired" -> "google’s request expired"
+            "consent_expired" -> "the google approval expired. ask jarvis in chat to check again"
             "source_changed" -> "the workspace connection changed. start a fresh request"
             "uncertain" -> "the original change is still unconfirmed"
             "target_observed" -> "the intended state is visible now. the original change is still unconfirmed"
@@ -218,11 +218,11 @@ internal fun WorkspaceBlockEntry(block: JSONObject) {
                     feedback = when (response.code) {
                         202 -> "checking with google"
                         409 -> if (remedy == "answer_google") "answer google’s open request if shown" else "this request has changed"
-                        410 -> "this request is no longer current"
+                        410 -> "this request is closed. ask jarvis in chat to check again"
                         426 -> "update the android app to continue"
                         else -> "couldn’t confirm this request"
                     }
-                    busy = response.code == 202
+                    busy = response.code == 202 || response.code == 410
                 }
             } catch (_: SignInRequired) {
                 feedback = "sign in to continue"

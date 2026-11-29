@@ -762,7 +762,7 @@ function workspaceBlock(block) {
     resolved: block.reason === "target_observed" ? "google verified the change" : "resolved",
     checking: "checking with google",
     superseded: {
-      consent_expired: "google’s request expired",
+      consent_expired: "the google approval expired. ask jarvis in chat to check again",
       source_changed: "the workspace connection changed. start a fresh request",
       uncertain: "the original change is still unconfirmed",
       target_observed: "the intended state is visible now. the original change is still unconfirmed",
@@ -801,11 +801,16 @@ function workspaceBlock(block) {
   }[block.remedy] || "resume", async () => {
     control.disabled = true;
     try {
-      await request("/api/workspace/blocks/" + block.id + "/resume", {
+      const result = await request("/api/workspace/blocks/" + block.id + "/resume", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ revision: block.revision, submission_id: submission }),
       });
+      if (result.status === 410) {
+        status.textContent = "this request is closed. ask jarvis in chat to check again";
+        return;
+      }
+      if (!result.ok) throw new Error("workspace request unavailable");
       status.textContent = "checking with google";
     } catch (error) {
       const form = $("workspace-approval");

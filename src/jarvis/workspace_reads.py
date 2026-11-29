@@ -1412,7 +1412,8 @@ _READS: tuple[tuple[str, type[Closed], str], ...] = (
     (
         "calendar.list_events",
         CalendarEvents,
-        "List visible events in one named calendar for an explicit interval. "
+        "List visible events in one calendar for an explicit interval. "
+        "For the owner's primary calendar, use their calendar email directly. "
         "Preserve all-day dates, recurring instances and cancellations. Follow "
         "next.cursor with the same bounds.",
     ),

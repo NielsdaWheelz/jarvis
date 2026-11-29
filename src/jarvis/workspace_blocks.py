@@ -615,6 +615,16 @@ class WorkspaceBlocks:
             for k, v in block["operation_ref"].items()
             if k not in {"round_id", "claim_id"}
         }
+        if claim_id is not None:
+            ref["claim_id"] = str(claim_id)
+        claim = update(workspace_block).where(workspace_block.c.id == block["id"])
+        if block["origin_kind"] == "read" and block["remedy"] == "answer_google":
+            # Admit the read before promising a retry to the owner. A parked
+            # request can only be revisited through a fresh chat request.
+            if not await self._wake_origin(conn, block, now):
+                return False
+            await conn.execute(claim.values(operation_ref=ref))
+            return True
         if block["origin_kind"] == "source":
             run = await conn.execute(
                 update(event_cursor)
@@ -633,15 +643,11 @@ class WorkspaceBlocks:
                 await self._set_state(conn, block["id"], "superseded")
                 return False
         await conn.execute(
-            update(workspace_block)
-            .where(workspace_block.c.id == block["id"])
-            .values(
+            claim.values(
                 state="checking",
                 retry_at=now,
                 updated_at=now,
-                operation_ref=ref
-                if claim_id is None
-                else ref | {"claim_id": str(claim_id)},
+                operation_ref=ref,
                 revision=workspace_block.c.revision + 1,
             )
         )
@@ -1184,7 +1190,7 @@ class WorkspaceBlocks:
 
     async def _wake_origin(
         self, conn: AsyncConnection, block: RowMapping, now: datetime
-    ) -> None:
+    ) -> bool:
         ref = block["operation_ref"]
         invocation_id = UUID(ref["invocation_id"])
         candidates = (
@@ -1219,7 +1225,7 @@ class WorkspaceBlocks:
         )
         if not candidates:
             await self._set_state(conn, block["id"], "superseded")
-            return
+            return False
         info = (
             f"google workspace retry for {block['product']} {block['operation']}. "
             f"block {block['id']}. original invocation {invocation_id}. "
@@ -1238,10 +1244,10 @@ class WorkspaceBlocks:
                 await self._set_state(
                     conn, block["id"], "superseded", reason="uncertain"
                 )
-                return
+                return False
             if effect.status == "succeeded":
                 await self._set_state(conn, block["id"], "resolved")
-                return
+                return False
             if effect.status in {"executing", "uncertain"} and effect.attempts:
                 await self.record(
                     conn,
@@ -1256,7 +1262,7 @@ class WorkspaceBlocks:
                 )
                 await self._set_state(conn, block["id"], "superseded")
                 self.notify_delivery()
-                return
+                return False
             info += (
                 f" original action {action_id} is {effect.status}. "
                 "use the original result before deciding whether new work is needed."
@@ -1274,3 +1280,4 @@ class WorkspaceBlocks:
         await self._set_state(
             conn, block["id"], "superseded" if action_id is not None else "checking"
         )
+        return True

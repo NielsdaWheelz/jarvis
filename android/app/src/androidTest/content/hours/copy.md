@@ -236,3 +236,10 @@ them.
 | where | words | spoken if different |
 |---|---|---|
 | check ahead and check passed, as the tests find them (HoursTest, AcrossTest) | one node whose text is the whole line: `next check 15:30`, `check was due 09:00`. the time's fixed cells (paper's `Time`, which sets its own text) sit inside the line and do not split it: the line sets its text to the joined words | |
+
+test 17 (WholeTest) unfolds rows by these, as the shelf's work rows and the
+consent line already write them.
+
+| where | words | spoken if different |
+| --- | --- | --- |
+| a todo row, and the alerts line `alerts go to another phone` | | `collapsed` and `expanded` are the row's state, not words of its label: the label begins with `{todo}` (or `alerts go to another phone`) and ends before the state, `{todo}, due today` with state `collapsed`. spoken, it reads as the rows above |

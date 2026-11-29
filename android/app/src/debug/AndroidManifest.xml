@@ -1,4 +1,10 @@
 <!-- the rig's fixture server is plain http on the device's loopback (android/rig). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:networkSecurityConfig="@xml/rig_loopback" />
+    <application android:networkSecurityConfig="@xml/rig_loopback">
+        <!-- the paper specimen draws here (SpecimenTest), and WholeTest's readers read a frame drawn here
+             (WholeReadersTest); its keyboard behaves as MainActivity's. -->
+        <activity android:name=".SpecimenActivity" android:exported="false"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
 </manifest>

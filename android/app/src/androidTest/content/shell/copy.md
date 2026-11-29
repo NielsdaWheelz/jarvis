@@ -344,3 +344,12 @@ the lead's rulings (spec §3, §11) settle the earlier list. what remains:
 | --- | --- | --- |
 | head, its words (tests 13, 14) | `jarvis`, then the legend, as text of the head's one heading node: merged into it, not cleared | the sentence for its state |
 | index, hidden (keyboard up, a plate open; test 18) | none: no index tab is in the tree | |
+
+test 17 (WholeTest) tells the page from the foot, and a cut a scroll can undo
+from one it cannot, by this. spec §3's frame does the rest: the head stands
+above the page, the foot below. ShotsTest times the main and play boards from
+the moment the page's scroll range last moved.
+
+| where | words | spoken if different |
+| --- | --- | --- |
+| the page, three leaves side by side | | a horizontal scroll range, swipeable or locked (foundation's `HorizontalPager` keeps it in both). of the nodes outside a plate that carry one inside no other such node, the page is the one nearest the top: nothing in the head scrolls sideways |

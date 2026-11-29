@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -63,7 +64,20 @@ class ShelfTest {
             rig.compose.waitUntil("one ${plate.line.description} on the ${plate.kind} plate", 10_000) {
                 rig.compose.onAllNodes(plate.line, useUnmergedTree = true).fetchSemanticsNodes().size == 1
             }
-            val y = rig.compose.onAllNodes(plate.line, useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot.center.y
+            // the plate may still be rising (spec §3), and with the rig's clock (Rig.kt) no wait
+            // waits on an animation. measured mid-rise, the swipe would cross a lower line, which
+            // may be pressable. so the height is taken once two reads 300 ms apart agree.
+            val lineBounds = { rig.compose.onAllNodes(plate.line, useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot }
+            val deadline = SystemClock.elapsedRealtime() + 5_000
+            var before: Rect
+            var after = lineBounds()
+            do {
+                before = after
+                hold(300)
+                after = lineBounds()
+            } while (after != before && SystemClock.elapsedRealtime() < deadline)
+            assertEquals("the ${plate.kind} plate's ${plate.line.description} at rest", before, after)
+            val y = after.center.y
             val window = rig.compose.onRoot().fetchSemanticsNode().boundsInRoot
             assertTrue("the ${plate.kind} plate's ${plate.line.description} is on screen", y > window.top && y < window.bottom)
             rig.compose.onRoot().performTouchInput {
@@ -81,6 +95,9 @@ class ShelfTest {
         }
         // a swipe across the shelf with no plate up leafs: there is a pager the swipes above could have moved.
         leaf("shelf")
+        // the tab is selected at the tap, and the pager may then move from hours (spec §3, pager
+        // settle); a drag that lands on a moving pager catches it. so wait out a settle, as above.
+        hold(1_000)
         rig.compose.onRoot().performTouchInput { swipe(Offset(width * 0.2f, centerY), Offset(width * 0.8f, centerY), 300) }
         awaitLeaf("conversation")
     }
@@ -255,6 +272,10 @@ class ShelfTest {
         rig.compose.waitUntilAtLeastOneExists(hasContentDescription("page 3 of 5"), 10_000)
         rig.compose.waitUntilAtLeastOneExists(hasContentDescription("show page 2"), 5_000)
         rig.compose.waitUntilAtLeastOneExists(hasContentDescription("show page 4"), 5_000)
+        // and it stays there: a page put back and then lost when the pdf opens again is not restored.
+        hold(1_000)
+        assertTrue("page 3 of 5 a second after recreation", exists(hasContentDescription("page 3 of 5")))
+        assertTrue("show page 4 a second after recreation", exists(hasContentDescription("show page 4")))
     }
 
     // a plate of spec §3 but the message's, as these tests raise it: its kind, the label of the

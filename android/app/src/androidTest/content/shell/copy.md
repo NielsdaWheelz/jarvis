@@ -337,3 +337,12 @@ the lead's rulings (spec §3, §11) settle the earlier list. what remains:
 1. proposed to the owner, not adopted: `{at}` in the coming six days as
    `{weekday} {clock}` (`reset reported tuesday 09:00`). it reads faster than
    a date, but it amends 0126's words, which are the owner's.
+
+## added by the tests
+
+test 17 (WholeTest) tells the foot from the page, and a cut a scroll can undo
+from one it cannot, by these.
+
+| where | words | spoken if different |
+| --- | --- | --- |
+| the page, three leaves side by side | | a pager: the scroll actions `page left` and `page right`, where a leaf lies that way. nothing else on screen pages, and the head stands wholly above it |

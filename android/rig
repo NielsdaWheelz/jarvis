@@ -4,7 +4,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'usage: android/rig up N | down N | test N [TestClass[#method]] | shots N | gates    (N is 0..5)' >&2
+  echo 'usage: android/rig up N | down N | test N [TestClass[#method]] | shots N [specimen] | gates    (N is 0..5)' >&2
   exit 64
 }
 
@@ -175,11 +175,68 @@ run() {
   grep -q -E '^OK \([1-9]' <<<"$output" || { echo 'rig: the tests did not pass' >&2; exit 1; }
 }
 
+# the owner's look (spec §10): ShotsTest drives the app to the seven board states, light and dark; with
+# `specimen`, SpecimenTest draws the paper unit. each saves its screenshots on the device as `<set>-*.png`; this
+# pulls them to app/build/rig/shots/ and exits as the tests did.
+shots() {
+  local set="${1:-boards}" class status=0 kept=/data/local/tmp/rig-shots pulled="$state/shots" names name
+  case "$set" in
+    boards) class=ShotsTest ;;
+    specimen) class=SpecimenTest ;;
+    *) usage ;;
+  esac
+  listed && ours || { echo "instance $n is not up: android/rig up $n" >&2; exit 1; }
+  on rm -rf "$kept"
+  # this command holds the instance, and the run it starts inherits the hold (RIG_HOLDS).
+  "$android/rig" test "$n" "$class" || status=$?
+  # the shots outlive a lost transport, which returns within seconds (see `device`).
+  local deadline=$((SECONDS + 30))
+  until [[ "$(device get-state 2>/dev/null)" == device ]] || ((SECONDS > deadline)); do sleep 1; done
+  mkdir -p "$pulled"
+  rm -f "$pulled/$set"-*.png
+  names="$(on "ls $kept 2>/dev/null; true" | tr -d '\r')"
+  [[ -n "$names" ]] || echo 'rig shots: the tests saved no screenshots' >&2
+  for name in $names; do
+    device pull -q "$kept/$name" "$pulled/$name"
+    echo "$pulled/$name"
+  done
+  exit "$status"
+}
+
+# spec §10 test 23, the integrate gate. none of §4's names in src/main (material3 also in the app's build file,
+# where its dependency is declared); nothing named cormorant or WorkspaceTapActivity left in src/main; every Sort
+# with a row in §8's table. each offence is named; any offence exits 1.
+gates() {
+  local app="$android/app" spec="$android/../docs/issues/page-and-foot.md" offences sorts rows sort
+  # a name twice on one line is one offence.
+  offences="$({
+    cd "$app"
+    grep -rnowI -e material3 -e TextButton -e AlertDialog -e CircularProgressIndicator -e OutlinedTextField -e Toast \
+      src/main build.gradle.kts || true
+    grep -rnoiI -e cormorant -e WorkspaceTapActivity src/main || true
+    find src/main \( -iname '*cormorant*' -o -name '*WorkspaceTapActivity*' \) | sed 's/$/: a file/'
+    [[ -f "$spec" ]] || { echo "docs/issues/page-and-foot.md: missing, so §8's table cannot be read"; exit; }
+    sorts="$(find src/main -name '*.kt' -exec cat {} + | perl -0ne 'print "$1\n" if /enum class Sort\s*\{([^}]*)\}/' |
+      tr ',' '\n' | tr -d ' \t' | tr 'A-Z' 'a-z' | grep . || true)"
+    [[ -n "$sorts" ]] || echo 'src/main: no enum class Sort'
+    rows="$(awk '/^\| sort \| meaning \|/ { on = 1; next } on && /^\|-/ { next } on && /^\|/ { split($0, cell, "|"); print cell[2]; next } on { exit }' \
+      "$spec" | tr ',' '\n' | tr -d ' ' | grep . || true)"
+    for sort in $sorts; do grep -qx "$sort" <<<"$rows" || echo "Sort.$sort: no row in §8 of docs/issues/page-and-foot.md"; done
+  } | awk '!seen[$0]++')"
+  if [[ -z "$offences" ]]; then
+    echo 'rig gates: ok'
+    return
+  fi
+  sed 's/^/rig gates: /' <<<"$offences"
+  echo "rig gates: $(wc -l <<<"$offences" | tr -d ' ') offences" >&2
+  exit 1
+}
+
 case "${1:-}" in
   up) instance "$@"; up ;;
   down) instance "$@"; down ;;
   test) instance "$@"; run "${3:-}" ;;
-  shots) instance "$@"; echo 'rig shots: not written' >&2; exit 1 ;;
-  gates) echo 'rig gates: not written' >&2; exit 1 ;;
+  shots) instance "$@"; shots "${3:-}" ;;
+  gates) gates ;;
   *) usage ;;
 esac

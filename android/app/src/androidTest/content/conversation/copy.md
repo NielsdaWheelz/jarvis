@@ -418,3 +418,11 @@ against the stream itself.
 | where | words | spoken |
 |---|---|---|
 | stream | — the entries' nearest vertically scrolling ancestor, one node while the conversation is the page. its visible bounds are the stream's viewport; its scroll range is at its end (at its start, laid out in reverse) exactly when the stream is at its bottom; its whole width lies in the window only while the pager rests on the conversation | a list's position, as android speaks it |
+
+what FootTest observes that the rows above leave open (spec §10, 7 and 10).
+the builders build to these; the lead may rule otherwise.
+
+| where | words | spoken |
+|---|---|---|
+| the owner's row at a receipt (the crossing, spec §3) | — its place is in the stream: its distance below the entry above it. first drawn further below, toward the field, it moves up once to that place within 300 ms. the move is a placement offset or a layer translation, so the row's bounds travel with what is drawn and a screen reader's outline follows the row; never a translation inside the draw alone, which leaves the bounds at rest. the stream scrolling or the keyboard rising moves the entry above with the row, and is not the crossing. at animator scale 0 the row is at its place from its first frame | as in the stream: `you, {clock}`, then the text |
+| docket, tap after tap | taps cycle, newest first: a row a tap reached is not named again until every other owed row has been reached by a tap or is on screen | |

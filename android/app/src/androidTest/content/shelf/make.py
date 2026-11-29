@@ -986,6 +986,13 @@ def shelf_rereads_while_settled():
             ok(s.body("pending-created.json", [{**SCAN, "state": "created", "subject": SUBJECT,
                                                  "file_id": drive_id("drive:scan-0412-filed")}])),
             ok(s.body("pending-none.json", [])))
+    # presence is the base's and never changes, so a read that waits on a presence change,
+    # not on a 3s timer, is not read again here (spec §11).
+    s.write()
+
+
+def shelf_listing_through_presence():
+    s = Scenario("shelf-listing-through-presence")
     # my drive answers a short first page that carries `next`, and its second page once: the
     # journal must show each of the two requests at most once, however long the shelf stays settled.
     first, rest = children("root", {"base"})[:2], children("root", {"base"})[2:]
@@ -993,7 +1000,10 @@ def shelf_rereads_while_settled():
     s.json(f"GET /api/drive/files?folder=root&cursor={ROOT_NEXT}", "list-root-2.json",
            listing(rest, observed="2026-11-28T14:30:02.871006Z"))
     s.json("GET /api/drive/files?recent=true", "list-recent.json", listing(["passport", "report"]))
-    # presence moves on every read for about 48 s, idle and one worker running by turns, so
+    # `teaching`, on the first page, opens a folder plate whose listing is a drive listing too.
+    drive_metadata(s, "teaching")
+    folder_listing(s, "teaching", {"base"})
+    # presence moves on every read for about 72 s, idle and one worker running by turns, so
     # every read is a 200: a listing re-read on a presence change shows twice in the journal.
     # the idle answer is the base's own body under its etag, since an etag names one body; so
     # as_of steps back on every idle read, which the app reads only against work.since.
@@ -1003,7 +1013,7 @@ def shelf_rereads_while_settled():
     tag = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
     one = {"status": 200, "etag": tag, "body": s.body("presence-worker.json", worker), "holdMillis": 0}
     idle = {"status": 200, "etag": "idle", "body": "../../../rig/scenarios/base/presence.json", "holdMillis": 0}
-    s.route("GET /api/presence", *[one, idle] * 8)
+    s.route("GET /api/presence", *[one, idle] * 12)
     s.write()
 
 
@@ -1192,9 +1202,9 @@ def plates_in_trouble():
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    for make in (plates_over_leaves, shelf_rereads_while_settled, drive_fails_then_answers,
-                 pdf_page_survives_recreation, shelf_full, board_shelf, board_plate_source,
-                 plates_in_trouble):
+    for make in (plates_over_leaves, shelf_rereads_while_settled, shelf_listing_through_presence,
+                 drive_fails_then_answers, pdf_page_survives_recreation, shelf_full, board_shelf,
+                 board_plate_source, plates_in_trouble):
         make()
     print("table digest", FLIGHT_TABLE_DIGEST)
     print("source focus", SOURCE["focus"]["start"], SOURCE["focus"]["end"])

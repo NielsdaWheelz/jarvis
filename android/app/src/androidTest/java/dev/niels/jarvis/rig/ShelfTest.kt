@@ -58,8 +58,14 @@ class ShelfTest {
         for (plate in plates(app)) {
             plate.raise()
             awaitPlate(plate)
-            val y = rig.compose.onAllNodes(paneOf(plate.kind), useUnmergedTree = true).fetchSemanticsNodes()
-                .first().boundsInRoot.center.y
+            // across a line of the plate's own, so the swipe presses nothing on it. the line's own
+            // node, not a container merged over it, gives the height.
+            rig.compose.waitUntil("one ${plate.line.description} on the ${plate.kind} plate", 10_000) {
+                rig.compose.onAllNodes(plate.line, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            val y = rig.compose.onAllNodes(plate.line, useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot.center.y
+            val window = rig.compose.onRoot().fetchSemanticsNode().boundsInRoot
+            assertTrue("the ${plate.kind} plate's ${plate.line.description} is on screen", y > window.top && y < window.bottom)
             rig.compose.onRoot().performTouchInput {
                 swipe(Offset(width * 0.8f, y), Offset(width * 0.2f, y), 300)
                 swipe(Offset(width * 0.2f, y), Offset(width * 0.8f, y), 300)
@@ -73,7 +79,7 @@ class ShelfTest {
             }
             assertEquals("the leaf under the ${plate.kind} plate after two swipes", plate.leaf, shownLeaf())
         }
-        // the same swipe without a plate leafs: the swipes above reached a pager that could move.
+        // a swipe across the shelf with no plate up leafs: there is a pager the swipes above could have moved.
         leaf("shelf")
         rig.compose.onRoot().performTouchInput { swipe(Offset(width * 0.2f, centerY), Offset(width * 0.8f, centerY), 300) }
         awaitLeaf("conversation")
@@ -141,8 +147,9 @@ class ShelfTest {
         val entered = SystemClock.elapsedRealtime()
         leaf("shelf")
         // staged, then created, then filed and gone from pending (shelf/scenarios.md, sequences).
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("scan-0412.pdf, pdf, only on jarvis"), 10_000)
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("scan-0412.pdf, pdf, in drive, unverified"), 6_000)
+        // the first load may be followed at once by the settle re-read (spec §5.4), so staged
+        // may never be drawn and is not awaited.
+        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("scan-0412.pdf, pdf, in drive, unverified"), 10_000)
         rig.compose.waitUntil("the filed upload leaves the shelf", 6_000) { !exists(describedFrom("scan-0412.pdf, ")) }
         rig.compose.waitUntil("five pending reads on the shelf", 12_000) { reads(pending, since = entered).size >= 5 }
         assertEvery3s("pending uploads", reads(pending, since = entered))
@@ -161,8 +168,10 @@ class ShelfTest {
         val left = SystemClock.elapsedRealtime()
         hold(7_000)
         assertEquals("read while hours was settled", emptyList<String>(), shelfReads(since = left))
+        val returned = SystemClock.elapsedRealtime()
         leaf("shelf")
-        // the third catalog answer waited for the shelf.
+        // back on the shelf the catalog is read again, and its change shows.
+        rig.compose.waitUntil("the catalog is read on the shelf again", 5_000) { reads(catalog, since = returned).isNotEmpty() }
         rig.compose.waitUntilAtLeastOneExists(hasContentDescription(sixthEdition), 10_000)
     }
 
@@ -188,23 +197,44 @@ class ShelfTest {
         assertEquals("read while a swipe held the pager", emptyList<String>(), during)
     }
 
-    /** 12: no drive listing is requested twice without a user act, through polls and presence changes. */
+    /**
+     * 12: no drive listing is requested twice without a user act, while presence changes on
+     * every read: on a settled shelf, under a folder plate, and after a switch to recent.
+     */
     @Test fun noDriveListingIsRequestedTwiceWithoutAUserAct() {
-        rig.start(shelfRereadsWhileSettled)
+        rig.start(shelfListingThroughPresence)
+        // when each of the test's acts began: a listing may be asked for again only after one.
+        val acts = mutableListOf<Long>()
+        acts += SystemClock.elapsedRealtime()
         leaf("shelf")
         rig.compose.waitUntil("my drive is listed", 10_000) { reads(myDrive).isNotEmpty() }
         val settled = SystemClock.elapsedRealtime()
         // four poll periods.
         hold(12_000)
         assertTrue("presence moved while the shelf was settled", presenceChanges(since = settled) >= 2)
-        assertEquals("listings asked twice on a settled shelf", emptyMap<String, Int>(), listingCounts().filterValues { it > 1 })
+        assertEquals("listings asked twice on a settled shelf", emptyList<String>(), askedTwiceWithoutAnAct(acts))
+
+        acts += SystemClock.elapsedRealtime()
+        press("teaching, folder")
+        rig.compose.waitUntil("the folder plate rises", 10_000) { plateUp("folder") }
+        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("seminar, autumn term, folder"), 10_000)
+        val raised = SystemClock.elapsedRealtime()
+        // three poll periods.
+        hold(9_000)
+        assertTrue("presence moved while the folder plate was up", presenceChanges(since = raised) >= 2)
+        assertEquals("listings asked twice under a folder plate", emptyList<String>(), askedTwiceWithoutAnAct(acts))
+
+        acts += SystemClock.elapsedRealtime()
+        Espresso.pressBackUnconditionally()
+        rig.compose.waitUntil("the folder plate falls", 5_000) { !plateUp("folder") }
+        acts += SystemClock.elapsedRealtime()
         press("recent files")
         rig.compose.waitUntil("recent is listed", 10_000) { reads(recent).isNotEmpty() }
         val switched = SystemClock.elapsedRealtime()
         // three poll periods.
         hold(9_000)
         assertTrue("presence moved while recent was shown", presenceChanges(since = switched) >= 2)
-        assertEquals("listings asked twice", emptyMap<String, Int>(), listingCounts().filterValues { it > 1 })
+        assertEquals("listings asked twice after the switch to recent", emptyList<String>(), askedTwiceWithoutAnAct(acts))
     }
 
     /** 18: recreation restores a plate's page: a pdf of five pages, turned to its third. */
@@ -214,40 +244,58 @@ class ShelfTest {
         press("recent files")
         press("syllabus, autumn term.pdf, pdf, changed 27 november")
         rig.compose.waitUntil("the file plate rises", 10_000) { plateUp("file") }
-        rig.compose.waitUntilAtLeastOneExists(hasText("page 1 of 5"), 10_000)
+        // the page image is spoken so, and the page caps too, which a long-click makes pressable (shelf copy, drive file).
+        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("page 1 of 5"), 10_000)
         press("show page 2")
-        rig.compose.waitUntilAtLeastOneExists(hasText("page 2 of 5"), 5_000)
+        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("page 2 of 5"), 5_000)
         press("show page 3")
-        rig.compose.waitUntilAtLeastOneExists(hasText("page 3 of 5"), 5_000)
+        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("page 3 of 5"), 5_000)
         app.recreate()
         rig.compose.waitUntil("the file plate is up after recreation", 10_000) { plateUp("file") }
-        rig.compose.waitUntilAtLeastOneExists(hasText("page 3 of 5"), 10_000)
+        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("page 3 of 5"), 10_000)
         rig.compose.waitUntilAtLeastOneExists(hasContentDescription("show page 2"), 5_000)
         rig.compose.waitUntilAtLeastOneExists(hasContentDescription("show page 4"), 5_000)
     }
 
-    // a plate of spec §3 but the message's, the leaf it rises over, how a test raises it, and
-    // the row that raised it, if a row did.
-    private class Plate(val kind: String, val close: String, val leaf: String, val row: String?, val raise: () -> Unit)
+    // a plate of spec §3 but the message's, as these tests raise it: its kind, the label of the
+    // area above it, a line of its own that nothing on it presses (by its copy row), the leaf it
+    // rises over, the row that raised it if a row did, and how a test raises it.
+    private class RaisedPlate(
+        val kind: String,
+        val close: String,
+        val line: SemanticsMatcher,
+        val leaf: String,
+        val row: String?,
+        val raise: () -> Unit,
+    )
 
     // in an order one start walks: the table is the start's own link, which opens as
     // [Home, Message(reply), table] (spec §5.2). a link that arrives while hours is shown
     // appends, so the source rises over hours.
     private fun plates(app: ActivityScenario<MainActivity>) = listOf(
-        Plate("table 1", "close table", "conversation", null) {},
-        shelfPlate("work", "notes for the referee, 26 november"),
-        shelfPlate("upload", "scan-0412.pdf, pdf, only on jarvis"),
-        shelfPlate("file", "passport form, filled.pdf, pdf, changed 26 november"),
-        shelfPlate("folder", "teaching, folder"),
-        Plate("source", "close source", "hours", null) { leaf("hours"); follow(app, sourceLink) },
+        // the table's caps, from its message's name (shelf copy, table): 09:12 today.
+        RaisedPlate("table 1", "close table", hasContentDescription("table 1, from jarvis, 09:12"), "conversation", null) {},
+        // the work's first line, its description; the upload's long status.
+        shelfPlate("work", hasText("what to say about the second revision"), "notes for the referee, 26 november"),
+        shelfPlate("upload", hasText("only on jarvis; not in drive yet"), "scan-0412.pdf, pdf, only on jarvis"),
+        // the drive file's caps.
+        shelfPlate("file", hasContentDescription("pdf in drive"), "passport form, filled.pdf, pdf, changed 26 november"),
+        // `teaching` has no ancestors and no line but its rows, its sorts and its title, whose one
+        // act is a long-click: a swipe that reads as a tap on it does nothing.
+        shelfPlate("folder", hasContentDescription("teaching"), "teaching, folder"),
+        // the source's caps.
+        RaisedPlate("source", "close source", hasContentDescription("source 1, mail"), "hours", null) {
+            leaf("hours")
+            follow(app, sourceLink)
+        },
     )
 
-    private fun shelfPlate(kind: String, row: String) = Plate(kind, "close $kind", "shelf", row) {
+    private fun shelfPlate(kind: String, line: SemanticsMatcher, row: String) = RaisedPlate(kind, "close $kind", line, "shelf", row) {
         leaf("shelf")
         press(row)
     }
 
-    private fun awaitPlate(plate: Plate) {
+    private fun awaitPlate(plate: RaisedPlate) {
         rig.compose.waitUntil("the ${plate.kind} plate rises", 10_000) { plateUp(plate.kind) }
         rig.compose.waitUntil("the area above the ${plate.kind} plate is spoken ${plate.close}", 5_000) {
             exists(hasContentDescription(plate.close))
@@ -284,10 +332,11 @@ class ShelfTest {
         rig.compose.onNode(node).performSemanticsAction(SemanticsActions.OnClick)
     }
 
-    // a lazy row off screen is not composed: drag the shown surface up, slowly, until it is.
+    // a lazy row off screen is not composed: drag the shown surface up, slowly, until it is. the
+    // first wait is long enough for the read that fills a list, so a list still loading is not scrolled.
     private fun reveal(node: SemanticsMatcher) {
-        repeat(8) {
-            if (within(1_500) { exists(node) }) return
+        repeat(8) { attempt ->
+            if (within(if (attempt == 0) 5_000 else 1_500) { exists(node) }) return
             rig.compose.onRoot().performTouchInput { swipeUp(centerY + height / 6f, centerY - height / 6f, 800) }
         }
         rig.compose.waitUntil("${node.description} is on screen", 1_500) { exists(node) }
@@ -329,20 +378,23 @@ class ShelfTest {
     private fun shelfReads(since: Long) = rig.journal
         .filter { it.method == "GET" && (it.path == catalog || it.path == pending) && it.atMillis > since }.map { it.toString() }
 
-    private fun listingCounts() = rig.journal.filter { it.method == "GET" && it.path.startsWith("/api/drive/files?") }
-        .groupingBy { it.path }.eachCount()
+    // drive listings asked for a second time with none of the test's acts since the ask before.
+    private fun askedTwiceWithoutAnAct(acts: List<Long>) = rig.journal
+        .filter { it.method == "GET" && it.path.startsWith("/api/drive/files?") }
+        .groupBy { it.path }
+        .filterValues { asks -> asks.zipWithNext().any { (before, again) -> acts.none { it > before.atMillis && it < again.atMillis } } }
+        .keys.toList()
 
     private fun presenceChanges(since: Long) =
         rig.journal.count { it.path == "/api/presence" && it.atMillis > since && it.served?.status == 200 }
 
     // the spec's 3 s between re-reads, from the journal's arrival times, tolerance -500 ms and
-    // +1500 ms. the leaf's first read is its first load, which may lie closer to the settle
-    // re-read (spec §5.4), so the gaps are timed from the second read: three of them.
+    // +1500 ms, over the first five reads. the first is the leaf's first load and the second may
+    // be its settle re-read close behind it (spec §5.4), and a timer may tick from either, so the
+    // first two gaps have only the ceiling.
     private fun assertEvery3s(what: String, reads: List<Request>) {
-        for ((earlier, later) in reads.drop(1).take(4).zipWithNext()) {
-            val gap = later.atMillis - earlier.atMillis
-            assertTrue("$what re-read after $gap ms", gap in 2_500..4_500)
-        }
+        val gaps = reads.take(5).zipWithNext { earlier, later -> later.atMillis - earlier.atMillis }
+        assertTrue("$what re-read after $gaps ms", gaps.all { it <= 4_500 } && gaps.drop(2).all { it >= 2_500 })
     }
 
     // the installed app's origin, as Rig.start reads it.
@@ -351,6 +403,7 @@ class ShelfTest {
     private companion object {
         const val platesOverLeaves = "shelf/plates-over-leaves"
         const val shelfRereadsWhileSettled = "shelf/shelf-rereads-while-settled"
+        const val shelfListingThroughPresence = "shelf/shelf-listing-through-presence"
         const val pdfPageSurvivesRecreation = "shelf/pdf-page-survives-recreation"
         // the 09:12 reply's flight table and the 14:05 reply's first source (shelf/scenarios.md).
         const val tableLink = "/m/c024c98a-428d-5492-9b68-737c3e6ba381/table/1/b6a76f66ebe6f321914b0bad8accfcd7dc760d7ebe755a5b326591f3013806d0"

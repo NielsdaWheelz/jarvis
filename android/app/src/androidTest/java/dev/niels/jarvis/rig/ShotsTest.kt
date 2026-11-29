@@ -4,7 +4,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import android.view.View
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -15,14 +14,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
-import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTextInput
 import androidx.core.content.FileProvider
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
@@ -39,7 +31,6 @@ import org.junit.runners.Parameterized
 class ShotsTest(private val scheme: String) {
     @get:Rule val rig = Rig()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private lateinit var decor: View
 
     // hours scenarios.md: the hours sort, renew passport unfolded, its about pressed.
     @Test fun hours() {
@@ -79,16 +70,15 @@ class ShotsTest(private val scheme: String) {
         share("passport-photo.jpg")
         // a slip is read, not pressed: found by its words, or by its spoken `{name}, {size}` where they are cleared.
         await("the photo to stand in the foot") { exists(hasText("passport-photo.jpg") or labelled("passport-photo.jpg")) }
-        val field = rig.compose.onNode(hasSetTextAction() and hasContentDescription("to jarvis"))
-        field.performClick()
-        field.performTextInput(asset("conversation/scenarios/board-writing/typed.txt"))
-        await("the keyboard to rise") { keyboardUp() }
+        val field = hasSetTextAction() and hasContentDescription("to jarvis")
+        rig.tap(field)
+        rig.type(field, asset("conversation/scenarios/board-writing/typed.txt"))
+        await("the keyboard to rise") { rig.keyboardUp() }
         // §3 hides the index while the keyboard is up, so the leaf the share landed on is read with it down.
-        Espresso.closeSoftKeyboard()
-        await("the keyboard to fall") { !keyboardUp() }
+        rig.keyboardDown()
         await("the share to have landed on the conversation") { shownLeaf() == "conversation" }
-        field.performClick()
-        await("the keyboard to rise again") { keyboardUp() }
+        rig.tap(field)
+        await("the keyboard to rise again") { rig.keyboardUp() }
         shot("writing")
     }
 
@@ -126,9 +116,7 @@ class ShotsTest(private val scheme: String) {
         shot("play", withinASecond = true)
     }
 
-    private fun start(scenario: String, link: String? = null) {
-        rig.start(scenario, link = link, display = Display(dark = scheme == "dark")).onActivity { decor = it.window.decorView }
-    }
+    private fun start(scenario: String, link: String? = null) = rig.start(scenario, link = link, display = Display(dark = scheme == "dark"))
 
     // a reply's mark draws filled only once it has been new for 1.5 s (0125). the head page is read on hours; the
     // 1.5 s run from the read's arrival in the journal, with 100 ms over for its answer.
@@ -148,13 +136,12 @@ class ShotsTest(private val scheme: String) {
         var since = 0L
         var page: Float? = null
         var settled = 0L
-        rig.compose.waitUntil("the screen to hold still for 300 ms", 15_000) {
-            val nodes = rig.compose.onAllNodes(SemanticsMatcher("any node") { true }, useUnmergedTree = true).fetchSemanticsNodes()
-            val (now, at) = rig.compose.runOnUiThread {
-                nodes.map {
-                    "${it.id} ${it.boundsInWindow} ${it.config.getOrNull(SemanticsProperties.ContentDescription)} ${it.config.getOrNull(SemanticsProperties.Text)}"
-                } to pager(nodes)?.config?.get(SemanticsProperties.HorizontalScrollAxisRange)?.value()
+        rig.waitUntil("the screen to hold still for 300 ms", 15_000) {
+            val nodes = rig.nodes(merged = false)
+            val now = nodes.map {
+                "${it.id} ${it.boundsInWindow} ${it.config.getOrNull(SemanticsProperties.ContentDescription)} ${it.config.getOrNull(SemanticsProperties.Text)}"
             }
+            val at = pager(nodes)?.config?.get(SemanticsProperties.HorizontalScrollAxisRange)?.value()
             val time = SystemClock.elapsedRealtime()
             if (now != last) {
                 last = now
@@ -185,13 +172,14 @@ class ShotsTest(private val scheme: String) {
     private fun shell(command: String) =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes().decodeToString() }
 
-    private fun exists(matcher: SemanticsMatcher) = rig.compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+    private fun exists(matcher: SemanticsMatcher) = rig.look { rig.nodes(matcher).isNotEmpty() }
 
-    private fun await(what: String, fact: () -> Boolean) = rig.compose.waitUntil(what, 10_000, fact)
+    private fun await(what: String, fact: () -> Boolean) = rig.waitUntil(what, 10_000, fact)
 
+    // through the node's click action, not a touch.
     private fun press(matcher: SemanticsMatcher) {
         await("a node to press: ${matcher.description}") { exists(matcher) }
-        rig.compose.onAllNodes(matcher).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        rig.look { checkNotNull(rig.nodes(matcher).first().config[SemanticsActions.OnClick].action)() }
     }
 
     private fun leaf(name: String) {
@@ -201,11 +189,8 @@ class ShotsTest(private val scheme: String) {
     }
 
     // the index's one selected tab names the leaf shown.
-    private fun shownLeaf(): String? = rig.compose.onAllNodes(isTab and isSelected()).fetchSemanticsNodes()
-        .singleOrNull()?.config?.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()?.substringBefore(',')
-
-    private fun keyboardUp() = rig.compose.runOnUiThread {
-        ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    private fun shownLeaf(): String? = rig.look {
+        rig.nodes(isTab and isSelected()).singleOrNull()?.config?.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()?.substringBefore(',')
     }
 
     // a share from another app, through the app's own provider (the cache's verified/ folder); the rig has none.

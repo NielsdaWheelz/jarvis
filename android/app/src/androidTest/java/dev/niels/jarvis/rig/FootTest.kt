@@ -1,28 +1,14 @@
 package dev.niels.jarvis.rig
 
-import android.app.Activity
 import android.os.SystemClock
 import android.view.Choreographer
-import android.view.InputDevice
-import android.view.KeyEvent
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.text.AnnotatedString
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
-import androidx.test.runner.lifecycle.Stage
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -38,11 +24,6 @@ import org.junit.Test
  * docs/issues/page-and-foot.md §10: 7, 8, 10 and 11 whole; the tail's half of 14 and the conversation's half of
  * 18. gate [A]. everything is found as copy.md says it is spoken or shown, in the unmerged tree, so a row's
  * words and the field's words are each one node.
- *
- * the app is read and pressed only on its main thread and through the input system, never by a call that waits for its
- * main looper to idle: the rule's reads and presses, espresso, ActivityScenario's onActivity and recreate. in the rig a
- * composed text field redraws at every frame, so on a loaded host that wait can outlast espresso's 60 s, and
- * Instrumentation's has no limit (docs/issues/rig-idle-waits.md).
  */
 class FootTest {
     @get:Rule val rig = Rig()
@@ -122,10 +103,12 @@ class FootTest {
         waitFor("the held draft's send, spoken send again, before the fixture's answer at 50 s", until = put.atMillis + 49_000) {
             find(spoken("send again")).size == 1
         }
-        val field = one(spoken("to jarvis"))
-        assertEquals("the held field's words", words, field.typed())
-        assertTrue("the held field is editable", field.readOnly())
-        assertEquals("the held field's state", "not confirmed", field.state())
+        rig.look {
+            val field = one(spoken("to jarvis"))
+            assertEquals("the held field's words", words, field.typed())
+            assertTrue("the held field is editable", field.readOnly())
+            assertEquals("the held field's state", "not confirmed", field.state())
+        }
         one(spoken("discard these words"))
     }
 
@@ -148,10 +131,10 @@ class FootTest {
         val question = showing("discard these words?")
         click(spoken("discard these words"))
         waitFor("the question with keep and discard") { find(question).size == 1 && find(spoken("keep")).size == 1 && find(spoken("discard")).size == 1 }
-        assertEquals("the field while asking", words, one(spoken("to jarvis")).typed())
+        assertEquals("the field while asking", words, rig.look { one(spoken("to jarvis")).typed() })
         click(spoken("keep"))
         waitFor("the question gone after keep") { find(question).isEmpty() }
-        assertEquals("the field after keep", words, one(spoken("to jarvis")).typed())
+        assertEquals("the field after keep", words, rig.look { one(spoken("to jarvis")).typed() })
         one(spoken("send again"))
         click(spoken("discard these words"))
         waitFor("the question again") { find(question).size == 1 }
@@ -219,9 +202,9 @@ class FootTest {
     @Test fun theDocketIsAbsentWithTheKeyboardUp() {
         startOnTheOwedReply()
         click(spoken("to jarvis"))
-        waitFor("the keyboard up", millis = 15_000) { keyboardUp() }
+        waitFor("the keyboard up", millis = 15_000) { rig.keyboardUp() }
         holds(until = SystemClock.elapsedRealtime() + 3_000) {
-            assertTrue("the keyboard fell", keyboardUp())
+            assertTrue("the keyboard fell", rig.keyboardUp())
             assertEquals("docket rows with the keyboard up", 0, find(docket).size)
         }
         keyboardDown()
@@ -283,7 +266,7 @@ class FootTest {
         for (name in listOf("conversation", "hours")) {
             if (name == "hours") leaf(name)
             openTheRound()
-            pressBack()
+            rig.back()
             waitFor("back collapsing the consent line on $name", millis = 5_000) {
                 one(consentLine).state() == "collapsed" && find(spoken("Allow once")).isEmpty()
             }
@@ -298,7 +281,7 @@ class FootTest {
         for (name in listOf("conversation", "hours", "shelf")) {
             if (name != "conversation") leaf(name)
             waitFor("the consent line on $name") { find(consentLine).size == 1 }
-            assertEquals("nodes saying cancel on $name, the line collapsed", emptyList<String>(), sayingCancel())
+            rig.look { assertEquals("nodes saying cancel on $name, the line collapsed", emptyList<String>(), sayingCancel()) }
             openTheRound()
             holds(until = SystemClock.elapsedRealtime() + 1_500) {
                 assertEquals("nodes saying cancel on $name, google's question open", emptyList<String>(), sayingCancel())
@@ -318,8 +301,8 @@ class FootTest {
         // the stream. the head sits above the stream, so this is also never in the head.
         waitFor("the tail saying reading mail, then updating the calendar", millis = 15_000) {
             for (words in ownerWork) {
-                val (tops, requestEnds) = look { activity ->
-                    val nodes = nodes(activity)
+                val (tops, requestEnds) = rig.look {
+                    val nodes = rig.nodes(merged = false)
                     nodes.filter { words in it.words() }.map { it.positionInRoot.y } to
                         nodes.filter { request in it.words() }.map { it.positionInRoot.y + it.size.height }
                 }
@@ -368,7 +351,7 @@ class FootTest {
         val dragged = tops()
         val (anchor, top) = dragged.entries.firstOrNull { (words, y) -> placed[words]?.let { abs(it - y) > 100 } ?: true }
             ?: run { fail("the drag moved no row of the owed day: placed $placed, dragged $dragged"); return }
-        recreate()
+        rig.recreate()
         waitFor("$anchor on screen after recreation") { onScreen(anchor) }
         settle("the restored conversation") { layout() }
         assertEquals("the y of \"$anchor\" after recreation", top, tops().getValue(anchor), 2 * density)
@@ -378,7 +361,7 @@ class FootTest {
         rig.start("shell/recreation")
         val words = "ask marta whether the methods seminar can have room 204"
         type(words)
-        recreate()
+        rig.recreate()
         waitFor("the field after recreation") { find(spoken("to jarvis")).size == 1 }
         waitFor("the draft in the field after recreation", millis = 5_000) { one(spoken("to jarvis")).typed() == words }
     }
@@ -487,71 +470,31 @@ class FootTest {
     // a press on the field, then the words as the keyboard would insert them.
     private fun type(words: String) {
         click(spoken("to jarvis"))
-        look { activity ->
-            val insert = nodes(activity).single { it.label() == "to jarvis" }.config.getOrNull(SemanticsActions.InsertTextAtCursor)
-            checkNotNull(insert?.action) { "the field takes no typed words" }(AnnotatedString(words))
-        }
+        rig.type(spoken("to jarvis"), words, merged = false)
         waitFor("the field holding the typed words") { one(spoken("to jarvis")).typed() == words }
     }
 
     // closes the keyboard and waits until the foot is still, so a press lands where it is aimed.
     private fun keyboardDown() {
-        look { activity ->
-            val window = checkNotNull(activity) { "no activity in front" }.window
-            WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
-        }
-        waitFor("the keyboard down", millis = 15_000) { !keyboardUp() }
+        rig.keyboardDown()
         settle("the foot") { layout() }
-    }
-
-    private fun keyboardUp() = look { activity ->
-        activity?.let { ViewCompat.getRootWindowInsets(it.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) } == true
-    }
-
-    private fun pressBack() {
-        val down = SystemClock.uptimeMillis()
-        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            val event = KeyEvent(down, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_BACK, 0).apply { source = InputDevice.SOURCE_KEYBOARD }
-            check(instrumentation.uiAutomation.injectInputEvent(event, true)) { "the input system refused back" }
-        }
-    }
-
-    // the activity in front recreated, as for a configuration change, and the new one in front.
-    private fun recreate() {
-        val before = look { checkNotNull(it) { "no activity in front" }.also(Activity::recreate) }
-        waitFor("the recreated activity in front") { look { it != null && it !== before } }
     }
 
     private fun typed(scenario: String) = instrumentation.context.assets
         .open("conversation/scenarios/$scenario/typed.txt").use { it.readBytes().decodeToString() }
 
-    // the tree.
+    // the tree, unmerged.
 
-    // [read] on the app's main thread, between frames, with the activity in front (none while one is recreated) and
-    // nothing waited for. a throw comes back here, so the app's thread never dies of a test's assertion.
-    private fun <T> look(read: (Activity?) -> T): T {
-        var result: Result<T>? = null
-        instrumentation.runOnMainSync {
-            result = runCatching { read(ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).singleOrNull()) }
-        }
-        return checkNotNull(result).getOrThrow()
-    }
-
-    // the activity's own unmerged tree. main thread only.
-    private fun nodes(activity: Activity?): List<SemanticsNode> =
-        activity?.window?.decorView?.let(::composeRoot)?.semanticsOwner?.getAllSemanticsNodes(mergingEnabled = false).orEmpty()
-
-    // a look every 50 ms is too coarse for a 300 ms crossing. this reads the tree on the main thread at every frame
+    // a look every 10 ms is too coarse for a 300 ms crossing. this reads the tree on the main thread at every frame
     // until [until], one whole read per frame, so a frame never falls between the field and the rows. [read] must not
     // throw: it runs on the app's thread.
     private fun <T> eachFrame(until: Long, read: (List<SemanticsNode>) -> T): List<T> {
         val seen = mutableListOf<T>()
         val done = CountDownLatch(1)
-        look { activity ->
-            val root = checkNotNull(activity?.window?.decorView?.let(::composeRoot)) { "no compose root in front" }
+        rig.look {
             Choreographer.getInstance().postFrameCallback(object : Choreographer.FrameCallback {
                 override fun doFrame(frameTimeNanos: Long) {
-                    seen += read(root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false))
+                    seen += read(rig.nodes(merged = false))
                     if (SystemClock.elapsedRealtime() < until) Choreographer.getInstance().postFrameCallback(this) else done.countDown()
                 }
             })
@@ -560,17 +503,14 @@ class FootTest {
         return seen
     }
 
-    private fun composeRoot(view: View): RootForTest? = view as? RootForTest
-        ?: (view as? ViewGroup)?.let { group -> (0 until group.childCount).firstNotNullOfOrNull { composeRoot(group.getChildAt(it)) } }
-
     // shell/recreation's owed 14:05 reply: words of its first line, which the docket may show too, and of its end,
     // which only the stream shows.
     private val recreationReply = "thursday is free after two."
     private val recreationReplyEnd = "should the note go to the whole reading group or only to marta"
 
     // the y of each of the owed day's owner rows and progress notes that is drawn.
-    private fun tops(): Map<String, Float> = look { activity ->
-        val nodes = nodes(activity)
+    private fun tops(): Map<String, Float> = rig.look {
+        val nodes = rig.nodes(merged = false)
         recreationRows.mapNotNull { words -> nodes.firstOrNull { words in it.words() && drawn(it) }?.let { words to it.positionInRoot.y } }.toMap()
     }
 
@@ -588,20 +528,15 @@ class FootTest {
     // a drag down the stream, toward older rows, 900 px over 600 ms, from the newest of those rows that is drawn.
     private fun dragTowardOlder() {
         val from = recreationRows.lastOrNull(::onScreen) ?: run { fail("no row of the owed day is drawn to drag from"); return }
-        val start = onScreenCentre(showing(from))
-        val down = SystemClock.uptimeMillis()
-        touch(down, MotionEvent.ACTION_DOWN, start)
-        for (step in 1..30) {
-            SystemClock.sleep(20)
-            touch(down, MotionEvent.ACTION_MOVE, start + Offset(0f, 30f * step))
-        }
-        touch(down, MotionEvent.ACTION_UP, start + Offset(0f, 900f))
+        rig.down(rig.look { rig.shownOnScreen(rig.nodes(showing(from), merged = false).single()).center })
+        repeat(30) { rig.moveBy(Offset(0f, 30f), 20) }
+        rig.up()
     }
 
     // every drawn text and where it is: what moves while a leaf settles or a list scrolls.
-    private fun layout() = look { activity -> nodes(activity).filter { it.words().isNotEmpty() && drawn(it) }.map { it.words() to it.positionInRoot } }
+    private fun layout() = rig.look { rig.nodes(merged = false).filter { it.words().isNotEmpty() && drawn(it) }.map { it.words() to it.positionInRoot } }
 
-    private fun onScreen(words: String) = look { activity -> nodes(activity).any { words in it.words() && drawn(it) } }
+    private fun onScreen(words: String) = rig.look { rig.nodes(merged = false).any { words in it.words() && drawn(it) } }
 
     private fun drawn(node: SemanticsNode) = node.layoutInfo.isPlaced && !node.boundsInRoot.isEmpty
 
@@ -623,8 +558,7 @@ class FootTest {
         SemanticsProperties.Selected in it.config && (it.label() == name || it.label().startsWith("$name, "))
     }
 
-    // a node's config is fixed when the node is read, so it can be read here; where a node is drawn is read in [look].
-    private fun find(matcher: SemanticsMatcher) = look { activity -> nodes(activity).filter(matcher::matches) }
+    private fun find(matcher: SemanticsMatcher) = rig.look { rig.nodes(matcher, merged = false) }
 
     private fun one(matcher: SemanticsMatcher): SemanticsNode {
         val found = find(matcher)
@@ -632,44 +566,17 @@ class FootTest {
         return found.single()
     }
 
-    // a tap at the middle of the one node's visible part, as a finger: through the input system, so it lands on whatever
-    // is drawn there.
-    private fun click(matcher: SemanticsMatcher) {
-        waitFor(matcher.description) { find(matcher).size == 1 }
-        val at = onScreenCentre(matcher)
-        val down = SystemClock.uptimeMillis()
-        touch(down, MotionEvent.ACTION_DOWN, at)
-        SystemClock.sleep(50)
-        touch(down, MotionEvent.ACTION_UP, at)
-    }
-
-    private fun onScreenCentre(matcher: SemanticsMatcher): Offset = look { activity ->
-        val bounds = nodes(activity).single(matcher::matches).boundsInWindow
-        check(!bounds.isEmpty) { "${matcher.description} is not on screen" }
-        val window = IntArray(2).also { checkNotNull(activity).window.decorView.getLocationOnScreen(it) }
-        bounds.center + Offset(window[0].toFloat(), window[1].toFloat())
-    }
-
-    private fun touch(down: Long, action: Int, at: Offset) {
-        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, at.x, at.y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
-        check(instrumentation.uiAutomation.injectInputEvent(event, true)) { "the input system refused a touch at $at" }
-        event.recycle()
-    }
+    private fun click(matcher: SemanticsMatcher) = rig.tap(matcher, merged = false)
 
     // time.
 
-    private fun waitFor(what: String, millis: Long = 10_000, until: Long? = null, fact: () -> Boolean) {
-        val deadline = until ?: (SystemClock.elapsedRealtime() + millis)
-        while (!fact()) {
-            if (SystemClock.elapsedRealtime() >= deadline) fail("still not so after ${if (until == null) "$millis ms" else "the deadline"}: $what")
-            SystemClock.sleep(50)
-        }
-    }
+    private fun waitFor(what: String, millis: Long = 10_000, until: Long? = null, fact: () -> Boolean) =
+        rig.waitUntil(what, until?.let { it - SystemClock.elapsedRealtime() } ?: millis, fact)
 
     // [check] holds at every look until [until] on the elapsed clock.
     private fun holds(until: Long, check: () -> Unit) {
         do {
-            check()
+            rig.look(check)
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < until)
     }

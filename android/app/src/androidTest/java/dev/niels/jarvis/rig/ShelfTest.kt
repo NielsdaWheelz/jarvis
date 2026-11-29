@@ -9,21 +9,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.ComposeTimeoutException
-import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.isSelected
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipe
-import androidx.compose.ui.test.swipeUp
 import androidx.lifecycle.Lifecycle
-import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso
-import androidx.test.espresso.intent.Intents
 import dev.niels.jarvis.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -35,39 +26,36 @@ import org.junit.Test
  * 12 for the shelf, 18 for a plate's page. written against content/shelf and the copy rows
  * of content/shell and content/shelf, before the unit.
  */
-@OptIn(ExperimentalTestApi::class)
 class ShelfTest {
     @get:Rule val rig = Rig()
 
     /** 16: each plate opens over the current leaf: it rises as a sheet with the leaf above it, and the leaf stays the page. */
     @Test fun eachPlateOpensOverTheLeafItWasRaisedFrom() {
-        val app = rig.start(platesOverLeaves, link = tableLink)
-        for (plate in plates(app)) {
+        rig.start(platesOverLeaves, link = tableLink)
+        for (plate in plates()) {
             plate.raise()
             awaitPlate(plate)
             // the area above a plate is the leaf it rose over; a tap there dismisses (spec §3).
-            rig.compose.onNode(hasContentDescription(plate.close)).performSemanticsAction(SemanticsActions.OnClick)
-            rig.compose.waitUntil("the ${plate.kind} plate falls", 5_000) { !plateUp(plate.kind) }
+            click(hasContentDescription(plate.close))
+            rig.waitUntil("the ${plate.kind} plate falls", 5_000) { !plateUp(plate.kind) }
             awaitLeaf(plate.leaf)
-            plate.row?.let { rig.compose.waitUntilAtLeastOneExists(hasContentDescription(it), 5_000) }
+            plate.row?.let { waitUntilAtLeastOneExists(hasContentDescription(it), 5_000) }
         }
     }
 
     /** 16: each plate locks the pager: a swipe across a plate leafs nothing under it. */
     @Test fun eachPlateLocksThePager() {
-        val app = rig.start(platesOverLeaves, link = tableLink)
-        for (plate in plates(app)) {
+        rig.start(platesOverLeaves, link = tableLink)
+        for (plate in plates()) {
             plate.raise()
             awaitPlate(plate)
             // across a line of the plate's own, so the swipe presses nothing on it. the line's own
             // node, not a container merged over it, gives the height.
-            rig.compose.waitUntil("one ${plate.line.description} on the ${plate.kind} plate", 10_000) {
-                rig.compose.onAllNodes(plate.line, useUnmergedTree = true).fetchSemanticsNodes().size == 1
-            }
-            // the plate may still be rising (spec §3), and with the rig's clock (Rig.kt) no wait
-            // waits on an animation. measured mid-rise, the swipe would cross a lower line, which
-            // may be pressable. so the height is taken once two reads 300 ms apart agree.
-            val lineBounds = { rig.compose.onAllNodes(plate.line, useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot }
+            rig.waitUntil("one ${plate.line.description} on the ${plate.kind} plate") { rig.nodes(plate.line, merged = false).size == 1 }
+            // the plate may still be rising (spec §3), and no wait waits on an animation. measured
+            // mid-rise, the swipe would cross a lower line, which may be pressable. so the height is
+            // taken once two reads 300 ms apart agree.
+            val lineBounds = { rig.look { rig.nodes(plate.line, merged = false).single().boundsInRoot } }
             val deadline = SystemClock.elapsedRealtime() + 5_000
             var before: Rect
             var after = lineBounds()
@@ -78,17 +66,16 @@ class ShelfTest {
             } while (after != before && SystemClock.elapsedRealtime() < deadline)
             assertEquals("the ${plate.kind} plate's ${plate.line.description} at rest", before, after)
             val y = after.center.y
-            val window = rig.compose.onRoot().fetchSemanticsNode().boundsInRoot
+            val window = rig.look { rig.nodes(isRoot()).single().boundsInRoot }
             assertTrue("the ${plate.kind} plate's ${plate.line.description} is on screen", y > window.top && y < window.bottom)
-            rig.compose.onRoot().performTouchInput {
-                swipe(Offset(width * 0.8f, y), Offset(width * 0.2f, y), 300)
-                swipe(Offset(width * 0.2f, y), Offset(width * 0.8f, y), 300)
-            }
+            val root = rig.root()
+            rig.swipe(Offset(root.left + root.width * 0.8f, root.top + y), Offset(root.left + root.width * 0.2f, root.top + y), 300)
+            rig.swipe(Offset(root.left + root.width * 0.2f, root.top + y), Offset(root.left + root.width * 0.8f, root.top + y), 300)
             // twice the longest pager settle the rig measured (467 ms).
             hold(1_000)
             assertTrue("a swipe across the ${plate.kind} plate took it away", plateUp(plate.kind))
-            Espresso.pressBackUnconditionally()
-            rig.compose.waitUntil("the ${plate.kind} plate falls and the index returns", 5_000) {
+            rig.back()
+            rig.waitUntil("the ${plate.kind} plate falls and the index returns", 5_000) {
                 !plateUp(plate.kind) && shownLeaf() != null
             }
             assertEquals("the leaf under the ${plate.kind} plate after two swipes", plate.leaf, shownLeaf())
@@ -98,23 +85,23 @@ class ShelfTest {
         // the tab is selected at the tap, and the pager may then move from hours (spec §3, pager
         // settle); a drag that lands on a moving pager catches it. so wait out a settle, as above.
         hold(1_000)
-        rig.compose.onRoot().performTouchInput { swipe(Offset(width * 0.2f, centerY), Offset(width * 0.8f, centerY), 300) }
+        rig.root().let { rig.swipe(it.at(0.2f, 0.5f), it.at(0.8f, 0.5f), 300) }
         awaitLeaf("conversation")
     }
 
     /** 16: each plate leaves by back: one back takes it away, the app stays, and the leaf it rose over is the page. */
     @Test fun eachPlateLeavesByBack() {
-        val app = rig.start(platesOverLeaves, link = tableLink)
-        for (plate in plates(app)) {
+        rig.start(platesOverLeaves, link = tableLink)
+        for (plate in plates()) {
             plate.raise()
             awaitPlate(plate)
-            Espresso.pressBackUnconditionally()
-            rig.compose.waitUntil("back takes the ${plate.kind} plate away", 5_000) {
-                app.state != Lifecycle.State.RESUMED || !plateUp(plate.kind)
+            rig.back()
+            rig.waitUntil("back takes the ${plate.kind} plate away", 5_000) {
+                rig.state != Lifecycle.State.RESUMED || !plateUp(plate.kind)
             }
-            assertEquals("the app after one back on the ${plate.kind} plate", Lifecycle.State.RESUMED, app.state)
+            assertEquals("the app after one back on the ${plate.kind} plate", Lifecycle.State.RESUMED, rig.state)
             awaitLeaf(plate.leaf)
-            plate.row?.let { rig.compose.waitUntilAtLeastOneExists(hasContentDescription(it), 5_000) }
+            plate.row?.let { waitUntilAtLeastOneExists(hasContentDescription(it), 5_000) }
         }
     }
 
@@ -123,13 +110,13 @@ class ShelfTest {
         rig.start(platesOverLeaves)
         leaf("shelf")
         press("notes for the referee, 26 november")
-        rig.compose.waitUntil("the work plate rises", 10_000) { plateUp("work") }
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("open this edition in the browser"), 10_000)
+        rig.waitUntil("the work plate rises") { plateUp("work") }
+        waitUntilAtLeastOneExists(hasContentDescription("open this edition in the browser"), 10_000)
         // a presence period with the plate up and read.
         hold(3_000)
         assertEquals("browsers launched before exit", emptyList<Uri>(), browsers())
         press("open this edition in the browser")
-        rig.compose.waitUntil("exit hands the edition to a browser", 5_000) { browsers().isNotEmpty() }
+        rig.waitUntil("exit hands the edition to a browser", 5_000) { browsers().isNotEmpty() }
         hold(1_000)
         assertEquals(listOf(Uri.parse("$origin/artifacts/referee-notes/0c2e77815ace2197d80b68d5381a5d19840de712")), browsers())
     }
@@ -139,12 +126,12 @@ class ShelfTest {
         rig.start(platesOverLeaves)
         leaf("shelf")
         press("teaching, folder")
-        rig.compose.waitUntil("the folder plate rises", 10_000) { plateUp("folder") }
+        rig.waitUntil("the folder plate rises") { plateUp("folder") }
         // not on my drive, which the shelf lists under the plate.
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("seminar, autumn term, folder"), 10_000)
+        waitUntilAtLeastOneExists(hasContentDescription("seminar, autumn term, folder"), 10_000)
         press("seminar, autumn term, folder")
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("photocopies, folder"), 10_000)
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("attendance, weeks 1–8, sheet, changed 25 november"), 5_000)
+        waitUntilAtLeastOneExists(hasContentDescription("photocopies, folder"), 10_000)
+        waitUntilAtLeastOneExists(hasContentDescription("attendance, weeks 1–8, sheet, changed 25 november"), 5_000)
     }
 
     /** 12: the catalog is re-read every 3s while the shelf is the settled leaf, and what it reads is shown. */
@@ -152,10 +139,10 @@ class ShelfTest {
         rig.start(shelfRereadsWhileSettled)
         val entered = SystemClock.elapsedRealtime()
         leaf("shelf")
-        rig.compose.waitUntil("five catalog reads on the shelf", 20_000) { reads(catalog, since = entered).size >= 5 }
+        rig.waitUntil("five catalog reads on the shelf", 20_000) { reads(catalog, since = entered).size >= 5 }
         assertEvery3s("the catalog", reads(catalog, since = entered))
         // the third answer publishes a sixth edition (shelf/scenarios.md, sequences).
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription(sixthEdition), 5_000)
+        waitUntilAtLeastOneExists(hasContentDescription(sixthEdition), 5_000)
     }
 
     /** 12: pending uploads are re-read every 3s while the shelf is the settled leaf, and what they read is shown. */
@@ -166,9 +153,9 @@ class ShelfTest {
         // staged, then created, then filed and gone from pending (shelf/scenarios.md, sequences).
         // the first load may be followed at once by the settle re-read (spec §5.4), so staged
         // may never be drawn and is not awaited.
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("scan-0412.pdf, pdf, in drive, unverified"), 10_000)
-        rig.compose.waitUntil("the filed upload leaves the shelf", 6_000) { !exists(describedFrom("scan-0412.pdf, ")) }
-        rig.compose.waitUntil("five pending reads on the shelf", 12_000) { reads(pending, since = entered).size >= 5 }
+        waitUntilAtLeastOneExists(hasContentDescription("scan-0412.pdf, pdf, in drive, unverified"), 10_000)
+        rig.waitUntil("the filed upload leaves the shelf", 6_000) { !exists(describedFrom("scan-0412.pdf, ")) }
+        rig.waitUntil("five pending reads on the shelf", 12_000) { reads(pending, since = entered).size >= 5 }
         assertEvery3s("pending uploads", reads(pending, since = entered))
     }
 
@@ -180,7 +167,7 @@ class ShelfTest {
         hold(7_000)
         assertEquals("read while the conversation was settled", emptyList<String>(), shelfReads(since = 0))
         leaf("shelf")
-        rig.compose.waitUntil("two reads of each on the shelf", 10_000) { reads(catalog).size >= 2 && reads(pending).size >= 2 }
+        rig.waitUntil("two reads of each on the shelf") { reads(catalog).size >= 2 && reads(pending).size >= 2 }
         leaf("hours")
         val left = SystemClock.elapsedRealtime()
         hold(7_000)
@@ -188,28 +175,25 @@ class ShelfTest {
         val returned = SystemClock.elapsedRealtime()
         leaf("shelf")
         // back on the shelf the catalog is read again, and its change shows.
-        rig.compose.waitUntil("the catalog is read on the shelf again", 5_000) { reads(catalog, since = returned).isNotEmpty() }
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription(sixthEdition), 10_000)
+        rig.waitUntil("the catalog is read on the shelf again", 5_000) { reads(catalog, since = returned).isNotEmpty() }
+        waitUntilAtLeastOneExists(hasContentDescription(sixthEdition), 10_000)
     }
 
     /** 12: only while settled: neither is read while a swipe holds the shelf part way to the conversation. */
     @Test fun neitherIsReadMidSwipe() {
         rig.start(shelfRereadsWhileSettled)
         leaf("shelf")
-        rig.compose.waitUntil("two reads of each on the shelf", 10_000) { reads(catalog).size >= 2 && reads(pending).size >= 2 }
-        rig.compose.onRoot().performTouchInput {
-            down(center)
-            moveBy(Offset(width * 0.3f, 0f))
-        }
+        rig.waitUntil("two reads of each on the shelf") { reads(catalog).size >= 2 && reads(pending).size >= 2 }
+        val root = rig.root()
+        rig.down(root.center)
+        rig.moveBy(Offset(root.width * 0.3f, 0f))
         val held = SystemClock.elapsedRealtime()
         // the base conversation's empty words: the drag holds the pager between the two leaves.
-        rig.compose.waitUntilAtLeastOneExists(hasText("no messages here"), 2_000)
+        waitUntilAtLeastOneExists(hasText("no messages here"), 2_000)
         hold(7_000)
         val during = shelfReads(since = held)
-        rig.compose.onRoot().performTouchInput {
-            moveBy(Offset(-width * 0.3f, 0f))
-            up()
-        }
+        rig.moveBy(Offset(-root.width * 0.3f, 0f))
+        rig.up()
         awaitLeaf("shelf")
         assertEquals("read while a swipe held the pager", emptyList<String>(), during)
     }
@@ -224,7 +208,7 @@ class ShelfTest {
         val acts = mutableListOf<Long>()
         acts += SystemClock.elapsedRealtime()
         leaf("shelf")
-        rig.compose.waitUntil("my drive is listed", 10_000) { reads(myDrive).isNotEmpty() }
+        rig.waitUntil("my drive is listed") { reads(myDrive).isNotEmpty() }
         val settled = SystemClock.elapsedRealtime()
         // four poll periods.
         hold(12_000)
@@ -233,8 +217,8 @@ class ShelfTest {
 
         acts += SystemClock.elapsedRealtime()
         press("teaching, folder")
-        rig.compose.waitUntil("the folder plate rises", 10_000) { plateUp("folder") }
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("seminar, autumn term, folder"), 10_000)
+        rig.waitUntil("the folder plate rises") { plateUp("folder") }
+        waitUntilAtLeastOneExists(hasContentDescription("seminar, autumn term, folder"), 10_000)
         val raised = SystemClock.elapsedRealtime()
         // three poll periods.
         hold(9_000)
@@ -242,11 +226,11 @@ class ShelfTest {
         assertEquals("listings asked twice under a folder plate", emptyList<String>(), askedTwiceWithoutAnAct(acts))
 
         acts += SystemClock.elapsedRealtime()
-        Espresso.pressBackUnconditionally()
-        rig.compose.waitUntil("the folder plate falls", 5_000) { !plateUp("folder") }
+        rig.back()
+        rig.waitUntil("the folder plate falls", 5_000) { !plateUp("folder") }
         acts += SystemClock.elapsedRealtime()
         press("recent files")
-        rig.compose.waitUntil("recent is listed", 10_000) { reads(recent).isNotEmpty() }
+        rig.waitUntil("recent is listed") { reads(recent).isNotEmpty() }
         val switched = SystemClock.elapsedRealtime()
         // three poll periods.
         hold(9_000)
@@ -256,22 +240,22 @@ class ShelfTest {
 
     /** 18: recreation restores a plate's page: a pdf of five pages, turned to its third. */
     @Test fun recreationRestoresAPdfPlatesPage() {
-        val app = rig.start(pdfPageSurvivesRecreation)
+        rig.start(pdfPageSurvivesRecreation)
         leaf("shelf")
         press("recent files")
         press("syllabus, autumn term.pdf, pdf, changed 27 november")
-        rig.compose.waitUntil("the file plate rises", 10_000) { plateUp("file") }
+        rig.waitUntil("the file plate rises") { plateUp("file") }
         // the page image is spoken so, and the page caps too, which a long-click makes pressable (shelf copy, drive file).
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("page 1 of 5"), 10_000)
+        waitUntilAtLeastOneExists(hasContentDescription("page 1 of 5"), 10_000)
         press("show page 2")
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("page 2 of 5"), 5_000)
+        waitUntilAtLeastOneExists(hasContentDescription("page 2 of 5"), 5_000)
         press("show page 3")
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("page 3 of 5"), 5_000)
-        app.recreate()
-        rig.compose.waitUntil("the file plate is up after recreation", 10_000) { plateUp("file") }
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("page 3 of 5"), 10_000)
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("show page 2"), 5_000)
-        rig.compose.waitUntilAtLeastOneExists(hasContentDescription("show page 4"), 5_000)
+        waitUntilAtLeastOneExists(hasContentDescription("page 3 of 5"), 5_000)
+        rig.recreate()
+        rig.waitUntil("the file plate is up after recreation") { plateUp("file") }
+        waitUntilAtLeastOneExists(hasContentDescription("page 3 of 5"), 10_000)
+        waitUntilAtLeastOneExists(hasContentDescription("show page 2"), 5_000)
+        waitUntilAtLeastOneExists(hasContentDescription("show page 4"), 5_000)
         // and it stays there: a page put back and then lost when the pdf opens again is not restored.
         hold(1_000)
         assertTrue("page 3 of 5 a second after recreation", exists(hasContentDescription("page 3 of 5")))
@@ -293,7 +277,7 @@ class ShelfTest {
     // in an order one start walks: the table is the start's own link, which opens as
     // [Home, Message(reply), table] (spec §5.2). a link that arrives while hours is shown
     // appends, so the source rises over hours.
-    private fun plates(app: ActivityScenario<MainActivity>) = listOf(
+    private fun plates() = listOf(
         // the table's caps, from its message's name (shelf copy, table): 09:12 today.
         RaisedPlate("table 1", "close table", hasContentDescription("table 1, from jarvis, 09:12"), "conversation", null) {},
         // the work's first line, its description; the upload's long status.
@@ -307,7 +291,7 @@ class ShelfTest {
         // the source's caps.
         RaisedPlate("source", "close source", hasContentDescription("source 1, mail"), "hours", null) {
             leaf("hours")
-            follow(app, sourceLink)
+            follow(sourceLink)
         },
     )
 
@@ -317,8 +301,8 @@ class ShelfTest {
     }
 
     private fun awaitPlate(plate: RaisedPlate) {
-        rig.compose.waitUntil("the ${plate.kind} plate rises", 10_000) { plateUp(plate.kind) }
-        rig.compose.waitUntil("the area above the ${plate.kind} plate is spoken ${plate.close}", 5_000) {
+        rig.waitUntil("the ${plate.kind} plate rises") { plateUp(plate.kind) }
+        rig.waitUntil("the area above the ${plate.kind} plate is spoken ${plate.close}", 5_000) {
             exists(hasContentDescription(plate.close))
         }
     }
@@ -329,67 +313,68 @@ class ShelfTest {
         title == kind || title?.startsWith("$kind, ") == true
     }
 
-    private fun plateUp(kind: String) = rig.compose.onAllNodes(paneOf(kind), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    private fun plateUp(kind: String) = rig.look { rig.nodes(paneOf(kind), merged = false).isNotEmpty() }
 
     // the index is three tabs, exactly one selected, naming the shown leaf (shell copy, index).
     private val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
 
-    private fun shownLeaf(): String? = rig.compose.onAllNodes(tab and isSelected()).fetchSemanticsNodes().singleOrNull()
-        ?.config?.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()?.substringBefore(", ")
+    private fun shownLeaf(): String? = rig.look {
+        rig.nodes(tab and isSelected()).singleOrNull()?.config?.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()?.substringBefore(", ")
+    }
 
-    private fun awaitLeaf(name: String) = rig.compose.waitUntil("the index shows $name", 5_000) { shownLeaf() == name }
+    private fun awaitLeaf(name: String) = rig.waitUntil("the index shows $name", 5_000) { shownLeaf() == name }
 
     // hours or shelf by an index tap, unless it is shown already.
     private fun leaf(name: String) {
         if (shownLeaf() == name) return
-        rig.compose.waitUntilExactlyOneExists(tab and hasContentDescription(name), 10_000)
-        rig.compose.onNode(tab and hasContentDescription(name)).performSemanticsAction(SemanticsActions.OnClick)
+        rig.waitUntil("exactly one node ${(tab and hasContentDescription(name)).description}") { rig.nodes(tab and hasContentDescription(name)).size == 1 }
+        click(tab and hasContentDescription(name))
         awaitLeaf(name)
     }
 
     private fun press(label: String) {
         val node = hasContentDescription(label)
         reveal(node)
-        rig.compose.onNode(node).performSemanticsAction(SemanticsActions.OnClick)
+        click(node)
     }
+
+    // the one node's click action, not a touch.
+    private fun click(node: SemanticsMatcher) {
+        rig.look { checkNotNull(rig.nodes(node).single().config[SemanticsActions.OnClick].action)() }
+    }
+
+    private fun waitUntilAtLeastOneExists(node: SemanticsMatcher, millis: Long) =
+        rig.waitUntil("at least one node ${node.description}", millis) { exists(node) }
 
     // a lazy row off screen is not composed: drag the shown surface up, slowly, until it is. the
     // first wait is long enough for the read that fills a list, so a list still loading is not scrolled.
     private fun reveal(node: SemanticsMatcher) {
         repeat(8) { attempt ->
             if (within(if (attempt == 0) 5_000 else 1_500) { exists(node) }) return
-            rig.compose.onRoot().performTouchInput { swipeUp(centerY + height / 6f, centerY - height / 6f, 800) }
+            rig.root().let { rig.swipe(it.at(0.5f, 0.5f + 1f / 6), it.at(0.5f, 0.5f - 1f / 6), 800) }
         }
-        rig.compose.waitUntil("${node.description} is on screen", 1_500) { exists(node) }
+        rig.waitUntil("${node.description} is on screen", 1_500) { exists(node) }
     }
 
-    private fun exists(node: SemanticsMatcher) = rig.compose.onAllNodes(node).fetchSemanticsNodes().isNotEmpty()
+    private fun exists(node: SemanticsMatcher) = rig.look { rig.nodes(node).isNotEmpty() }
 
-    private fun within(millis: Long, fact: () -> Boolean) = try {
-        rig.compose.waitUntil(millis, fact)
-        true
-    } catch (_: ComposeTimeoutException) {
-        false
-    }
+    private fun within(millis: Long, fact: () -> Boolean) = rig.within(millis, fact)
 
     private fun describedFrom(prefix: String) = SemanticsMatcher("described from $prefix") { node ->
         node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith(prefix) }
     }
 
     // a window for a negative claim: real time passes and the app runs; nothing is asserted meanwhile.
-    private fun hold(millis: Long) {
-        val end = SystemClock.elapsedRealtime() + millis
-        rig.compose.waitUntil(millis + 5_000) { SystemClock.elapsedRealtime() >= end }
-    }
+    private fun hold(millis: Long) = SystemClock.sleep(millis)
 
     // a deep link while the app is in front: android hands it to the running singleTop
     // activity, which follows it (spec §5.2).
-    private fun follow(app: ActivityScenario<MainActivity>, link: String) = app.onActivity {
-        it.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(origin + link)).setClass(it, MainActivity::class.java))
+    private fun follow(link: String) = rig.look {
+        rig.activity.let { it.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(origin + link)).setClass(it, MainActivity::class.java)) }
     }
 
     // what was handed to a browser: every view intent but this app's own activity's.
-    private fun browsers() = Intents.getIntents()
+    private fun browsers() = rig.intents
         .filter { it.action == Intent.ACTION_VIEW && it.component?.className != MainActivity::class.java.name }
         .map { it.data }
 

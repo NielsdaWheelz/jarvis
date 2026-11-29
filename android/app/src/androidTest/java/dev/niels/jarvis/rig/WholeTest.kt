@@ -50,13 +50,6 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.isSelected
-import androidx.compose.ui.test.junit4.ComposeTestRule
-import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,8 +58,6 @@ import androidx.compose.ui.unit.toSize
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.niels.jarvis.SpecimenActivity
 import kotlin.math.abs
@@ -192,15 +183,14 @@ class WholeTest(private val name: String, private val surface: String, private v
         // the share lands with the field focused (spec §6), so the keyboard may rise, and §3 hides the index under
         // it: the leaf it landed on is read below, once the keyboard is down.
         await("both files to stand in the foot") { exists(slip("passport-photo.jpg")) && exists(slip("referee-report-draft.pdf")) }
-        val field = rig.compose.onNode(hasSetTextAction() and hasContentDescription("to jarvis"))
-        field.performClick()
-        field.performTextInput(asset("conversation/scenarios/full-foot/typed.txt"))
-        await("the keyboard to rise") { keyboardUp() }
+        val field = hasSetTextAction() and hasContentDescription("to jarvis")
+        rig.tap(field)
+        rig.type(field, asset("conversation/scenarios/full-foot/typed.txt"))
+        await("the keyboard to rise") { rig.keyboardUp() }
         val consent = hasContentDescription("google is waiting")
         await("google's question to wait in the foot") { exists(consent) }
         station("the foot full, keyboard up", plate = false)
-        Espresso.closeSoftKeyboard()
-        await("the keyboard to fall") { !keyboardUp() }
+        rig.keyboardDown()
         await("the share to have landed on the conversation") { shownLeaf() == "conversation" }
         await("the docket to show") { exists(labelled("needs a reply")) }
         station("the foot full, keyboard down", plate = false)
@@ -234,17 +224,16 @@ class WholeTest(private val name: String, private val surface: String, private v
     }
 
     private fun start(scenario: String, link: String? = null) {
-        rig.start(scenario, link = link, display = display).onActivity { decor = it.window.decorView }
+        rig.start(scenario, link = link, display = display)
+        decor = rig.look { rig.activity.window.decorView }
     }
 
     // once the screen holds still: every claim read over what is shown, and in light the screen saved for the eye.
     private fun station(where: String, plate: Boolean) {
-        steady(rig.compose)
+        steady(rig)
         stations++
-        val unmerged = roots(merged = false)
-        val merged = roots(merged = true)
-        val seen = rig.compose.runOnUiThread {
-            val shown = Shown(unmerged.flatMap(::shown), merged.flatMap(::shown))
+        val seen = rig.look {
+            val shown = Shown(roots(merged = false).flatMap(::shown), roots(merged = true).flatMap(::shown))
             mapOf(
                 Claim.Clipped to clipped(shown),
                 Claim.Small to small(shown, density),
@@ -278,8 +267,7 @@ class WholeTest(private val name: String, private val surface: String, private v
         check(unfolded.size == unfold.size) {
             "$where: never found folded (a label beginning with the title, state collapsed): ${unfold - unfolded.toSet()}"
         }
-        val unmerged = roots(merged = false)
-        val buried = rig.compose.runOnUiThread { buried(unmerged.flatMap(::shown), Window(decor).above) }
+        val buried = rig.look { buried(roots(merged = false).flatMap(::shown), Window(decor).above) }
         for (offence in buried) note(Claim.Clipped, offence, "$where, at its end")
     }
 
@@ -300,20 +288,17 @@ class WholeTest(private val name: String, private val surface: String, private v
     // scrolls the leaf's (or the plate's) list by 80% of its height; true if it moved. the list is the largest
     // shown node that scrolls vertically, in a plate (a pane) or out of one.
     private fun scroll(inPlate: Boolean, down: Boolean): Boolean {
-        fun list(): SemanticsNode? {
-            val roots = roots(merged = false)
-            return rig.compose.runOnUiThread {
-                roots.flatMap(::shown).filter {
-                    SemanticsProperties.VerticalScrollAxisRange in it.config && SemanticsActions.ScrollBy in it.config &&
-                        inPlate(it) == inPlate
-                }.maxByOrNull { it.size.width.toLong() * it.size.height }
-            }
+        fun list(): SemanticsNode? = rig.look {
+            roots(merged = false).flatMap(::shown).filter {
+                SemanticsProperties.VerticalScrollAxisRange in it.config && SemanticsActions.ScrollBy in it.config &&
+                    inPlate(it) == inPlate
+            }.maxByOrNull { it.size.width.toLong() * it.size.height }
         }
-        fun at(node: SemanticsNode) = rig.compose.runOnUiThread { node.config[SemanticsProperties.VerticalScrollAxisRange].value() }
+        fun at(node: SemanticsNode) = rig.look { node.config[SemanticsProperties.VerticalScrollAxisRange].value() }
         val before = list() ?: return false
         val from = at(before)
-        rig.compose.runOnUiThread { before.config[SemanticsActions.ScrollBy].action?.invoke(0f, (if (down) .8f else -.8f) * before.size.height) }
-        steady(rig.compose)
+        rig.look { before.config[SemanticsActions.ScrollBy].action?.invoke(0f, (if (down) .8f else -.8f) * before.size.height) }
+        steady(rig)
         val after = list() ?: return false
         return abs(at(after) - from) > .5f
     }
@@ -330,16 +315,17 @@ class WholeTest(private val name: String, private val surface: String, private v
     private fun shell(command: String) =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes().decodeToString() }
 
-    private fun roots(merged: Boolean) = rig.compose.onAllNodes(isRoot(), useUnmergedTree = !merged).fetchSemanticsNodes()
+    // in a look.
+    private fun roots(merged: Boolean) = rig.nodes(isRoot(), merged)
 
-    private fun exists(matcher: SemanticsMatcher) = rig.compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+    private fun exists(matcher: SemanticsMatcher) = rig.look { rig.nodes(matcher).isNotEmpty() }
 
-    private fun await(what: String, fact: () -> Boolean) = rig.compose.waitUntil(what, 10_000, fact)
+    private fun await(what: String, fact: () -> Boolean) = rig.waitUntil(what, 10_000, fact)
 
     // through the node's click action, not a touch: a station's claims are about the nodes, not the route to them.
     private fun press(matcher: SemanticsMatcher) {
         await("a node to press: ${matcher.description}") { exists(matcher) }
-        rig.compose.onAllNodes(matcher).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        rig.look { checkNotNull(rig.nodes(matcher).first().config[SemanticsActions.OnClick].action)() }
     }
 
     private fun leaf(name: String) {
@@ -354,11 +340,8 @@ class WholeTest(private val name: String, private val surface: String, private v
     }
 
     // the index's one selected tab names the leaf shown: `hours`, `conversation` (with its count), `shelf`.
-    private fun shownLeaf(): String? = rig.compose.onAllNodes(isTab and isSelected()).fetchSemanticsNodes()
-        .singleOrNull()?.config?.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()?.substringBefore(',')
-
-    private fun keyboardUp() = rig.compose.runOnUiThread {
-        ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    private fun shownLeaf(): String? = rig.look {
+        rig.nodes(isTab and isSelected()).singleOrNull()?.config?.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()?.substringBefore(',')
     }
 
     // a share from another app: the files, from the test apk's assets, through the app's own provider (the cache's
@@ -399,7 +382,7 @@ class WholeTest(private val name: String, private val surface: String, private v
  * and the readers must say nothing. it shows that the readers bite and hold their tongue; it says nothing of the app.
  */
 class WholeReadersTest {
-    @get:Rule val compose = createEmptyComposeRule()
+    @get:Rule val rig = Rig()
     private val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
 
     @Test fun aFaultyFrameShowsEveryPlantedOffence() {
@@ -419,35 +402,37 @@ class WholeReadersTest {
     @Test fun aSoundFrameShowsNone() = assertEquals(emptyList<String>(), read(faulty = false))
 
     // the frame read as a walk reads a leaf: at its top, at its end, with the keyboard up and with it down again.
-    private fun read(faulty: Boolean): List<String> = ActivityScenario.launch(SpecimenActivity::class.java).use { scenario ->
-        lateinit var decor: View
-        scenario.onActivity {
-            it.enableEdgeToEdge()
-            it.setContent { Frame(faulty) }
-            decor = it.window.decorView
+    private fun read(faulty: Boolean): List<String> {
+        rig.blank()
+        val decor = rig.look {
+            (rig.activity as SpecimenActivity).run {
+                enableEdgeToEdge()
+                setContent { Frame(faulty) }
+                window.decorView
+            }
         }
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("row 0").fetchSemanticsNodes().isNotEmpty() }
+        rig.waitUntil("the frame's first row") { rig.nodes(hasText("row 0")).isNotEmpty() }
         val seen = mutableListOf<String>()
         fun station(readers: (Shown, Window) -> List<Offence>) {
-            steady(compose)
-            val unmerged = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes()
-            val merged = compose.onAllNodes(isRoot()).fetchSemanticsNodes()
-            val offences = compose.runOnUiThread { readers(Shown(unmerged.flatMap(::shown), merged.flatMap(::shown)), Window(decor)) }
+            steady(rig)
+            val offences = rig.look {
+                readers(Shown(rig.nodes(isRoot(), merged = false).flatMap(::shown), rig.nodes(isRoot()).flatMap(::shown)), Window(decor))
+            }
             seen += offences.map { "${it.what}: ${it.measure}" }
         }
-        fun keyboardUp() = compose.runOnUiThread { ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
         station { shown, window -> clipped(shown) + small(shown, density) + unlabelled(shown) + tallFoot(shown, window) }
-        val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
-        list.performSemanticsAction(SemanticsActions.ScrollToIndex) { it(40) }
+        rig.look {
+            val list = rig.nodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).single()
+            checkNotNull(list.config[SemanticsActions.ScrollToIndex].action)(40)
+        }
         station { shown, window -> buried(shown.unmerged, window.above) }
-        compose.onNode(hasSetTextAction()).performClick()
-        compose.waitUntil(15_000) { keyboardUp() }
+        rig.tap(hasSetTextAction())
+        rig.waitUntil("the keyboard up", 15_000) { rig.keyboardUp() }
         station { shown, window -> tallFoot(shown, window) }
         // as the walk lowers it before reading the foot with the keyboard down.
-        Espresso.closeSoftKeyboard()
-        compose.waitUntil(10_000) { !keyboardUp() }
+        rig.keyboardDown()
         station { shown, window -> tallFoot(shown, window) }
-        seen
+        return seen
     }
 }
 
@@ -527,15 +512,12 @@ private const val kept = "/data/local/tmp/rig-shots"
 // the screen as the tree has it: every shown node's place, words and state. a station is read once this has held
 // still for 300 ms, longer than a scroll's, a plate's or the keyboard's settle and shorter than the tail's
 // one-second tick.
-private fun steady(compose: ComposeTestRule) {
+private fun steady(rig: Rig) {
     var last: List<String>? = null
     var since = 0L
-    compose.waitUntil("the screen to hold still for 300 ms", 15_000) {
-        val roots = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes()
-        val now = compose.runOnUiThread {
-            roots.flatMap(::shown).map {
-                "${it.id} ${it.boundsInWindow} ${words(it)} ${it.config.getOrNull(SemanticsProperties.StateDescription)}"
-            }
+    rig.waitUntil("the screen to hold still for 300 ms", 15_000) {
+        val now = rig.nodes(isRoot(), merged = false).flatMap(::shown).map {
+            "${it.id} ${it.boundsInWindow} ${words(it)} ${it.config.getOrNull(SemanticsProperties.StateDescription)}"
         }
         val time = SystemClock.elapsedRealtime()
         if (now != last) {

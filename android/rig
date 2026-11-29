@@ -102,6 +102,8 @@ boot() {
 # the zone, display and navigation every test assumes; each test sets the clock. idempotent.
 prepare() {
   on settings put global auto_time_zone 0
+  # the status bar's clock as the app writes its times.
+  on settings put system time_12_24 24
   on cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
   on settings put global window_animation_scale 1
   on settings put global transition_animation_scale 1
@@ -146,6 +148,13 @@ run() {
   [[ -z "$filter" || "${filter%%#*}" == *.* ]] || filter="dev.niels.jarvis.rig.$filter"
   [[ -z "$filter" ]] || class="-e class '$filter'"
   listed && ours || { echo "instance $n is not up: android/rig up $n" >&2; exit 1; }
+  # a page may keep its main looper busy for as long as it likes, so nothing in the tests may wait for that looper to
+  # idle (content/rig/README.md). these do, or bring what does.
+  if grep -rnE 'waitForIdle|startActivitySync|ActivityScenario|androidx\.test\.espresso|ComposeUiTest|ComposeTestRule' \
+    "$android/app/src/androidTest/java"; then
+    echo 'rig: the lines above wait for an idle main looper; read and press through Rig' >&2
+    exit 1
+  fi
   prepare
   mkdir -p "$apks"
   # one build at a time. the rig's builds have their own outputs (app/build.gradle.kts) and

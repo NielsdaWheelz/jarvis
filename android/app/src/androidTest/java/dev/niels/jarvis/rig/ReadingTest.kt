@@ -3,31 +3,22 @@ package dev.niels.jarvis.rig
 import android.app.NotificationManager
 import android.os.SystemClock
 import android.util.TypedValue
+import android.view.ViewTreeObserver
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.isSelected
-import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipe
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.niels.jarvis.MainActivity
 import dev.niels.jarvis.PhoneNotices
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -35,8 +26,8 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * spec §10 tests 4, 5, 6, 12 (its presence half), 15 and 19: what the conversation posts as
- * shown, what it notifies, what it re-reads and where it places itself. scenarios are
+ * spec §10 tests 4, 5, 6, 12, 15 and 19: what the conversation posts as
+ * shown, what it notifies and re-reads, where it places itself and when it rests. scenarios are
  * content/conversation/scenarios.md's; labels are copy.md's.
  */
 class ReadingTest {
@@ -48,6 +39,31 @@ class ReadingTest {
 
     // one line of body text, 17sp at 1.5 (spec §4), at these tests' font scale of 1.0.
     private val line = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 25.5f, app.resources.displayMetrics)
+
+    @Test fun aQuietConversationRestsForASecond() {
+        rig.start("rig/smoke-sent")
+        val reply = "the boiler service is booked for tuesday"
+        waitFor("the reply is visible") { onScreen(reply) }
+        waitFor("the unchanged presence read") { rig.journal.any { it.served?.status == 304 } }
+        val draws = AtomicInteger()
+        rig.look {
+            rig.activity.window.decorView.viewTreeObserver.addOnDrawListener(
+                ViewTreeObserver.OnDrawListener { draws.incrementAndGet() },
+            )
+        }
+        // a poll or a placement can draw. between them a settled page rests.
+        var seen = 0
+        var since = SystemClock.elapsedRealtime()
+        val rested = rig.within(5_000) {
+            assertTrue("the reply left the screen", onScreen(reply))
+            if (draws.get() != seen) {
+                seen = draws.get()
+                since = SystemClock.elapsedRealtime()
+            }
+            SystemClock.elapsedRealtime() - since >= 1_000
+        }
+        assertTrue("the visible conversation drew ${draws.get()} times without resting a second", rested)
+    }
 
     // 4, the scroll: notice-opens-tall-newest. three new replies, each taller than the stream:
     // the boundary's placement shows the oldest of them, the bottom only the newest's end.
@@ -110,15 +126,10 @@ class ReadingTest {
         rig.after("POST /api/shown", "conversation/notice-opens-newest-shown")
         val dragged = SystemClock.elapsedRealtime()
         // a short drag toward older rows, held still before release so nothing flings off screen.
-        rig.compose.onAllNodes(pageWords(otherWords[1]) and placed).onFirst().performTouchInput {
-            down(center)
-            repeat(6) {
-                advanceEventTime(16)
-                moveBy(Offset(0f, 20f))
-            }
-            advanceEventTime(200)
-            up()
-        }
+        rig.down(rig.look { rig.onScreen(nodes(pageWords(otherWords[1])).first()).center })
+        repeat(6) { rig.moveBy(Offset(0f, 20f), 32) }
+        SystemClock.sleep(200)
+        rig.up()
         waitFor("the other three are posted as shown after the drag") {
             reports().filter { it.atMillis > dragged }.flatMap { it.ids() }.toSet() == others.toSet()
         }
@@ -155,7 +166,7 @@ class ReadingTest {
         waitFor("hours is the page") { isShown("hours") }
         waitFor("the head page is read") { headPageRead() }
         throughout("nothing is posted while hours is settled", 3_000) { reports().isEmpty() }
-        rig.compose.onNode(sort("conversation") and placed).performClick()
+        rig.tap(sort("conversation") and placed)
         waitFor("the pager settled on the conversation") { isShown("conversation") && atRest(photoWords) }
         postsTheReplyASecondAfter(SystemClock.elapsedRealtime())
     }
@@ -167,7 +178,7 @@ class ReadingTest {
         waitFor("the head page is read") { headPageRead() }
         throughout("nothing is posted under the plate", 3_000) { reports().isEmpty() }
         val dismissed = SystemClock.elapsedRealtime()
-        Espresso.pressBack()
+        rig.back()
         waitFor("the plate fell to the conversation") { !plateIsUp("source") && isShown("conversation") }
         postsTheReplyASecondAfter(dismissed)
     }
@@ -179,18 +190,13 @@ class ReadingTest {
         waitFor("the head page is read") { headPageRead() }
         // seven tenths of the way toward the conversation, in the page band below the head
         // and above the foot, clear of the edges' back gesture. the finger stays down.
-        val window = rig.compose.onRoot()
-        window.performTouchInput {
-            down(Offset(width * .85f, height * .35f))
-            repeat(10) {
-                advanceEventTime(30)
-                moveBy(Offset(-width * .07f, 0f))
-            }
-        }
+        val root = rig.root()
+        rig.down(root.at(.85f, .35f))
+        repeat(10) { rig.moveBy(Offset(-root.width * .07f, 0f), 46) }
         waitFor("the conversation is on screen mid-swipe") { onScreen(photoWords) }
         throughout("nothing is posted mid-swipe", 3_000) { reports().isEmpty() }
         val released = SystemClock.elapsedRealtime()
-        window.performTouchInput { up() }
+        rig.up()
         waitFor("the pager settled on the conversation") { isShown("conversation") }
         postsTheReplyASecondAfter(released)
     }
@@ -217,7 +223,7 @@ class ReadingTest {
         receiveR1OnTheConversation()
         waitFor("r1 is posted as shown") { reports().any { r1 in it.ids() } }
         waitFor("a read follows the report") { readFrom("conversation/notice-held-while-reading-shown", after = 0) }
-        rig.compose.onNode(sort("hours") and placed).performClick()
+        rig.tap(sort("hours") and placed)
         waitFor("hours is the page") { isShown("hours") }
         rig.serve("conversation/notice-held-while-reading-landed")
         val received = SystemClock.elapsedRealtime()
@@ -278,7 +284,7 @@ class ReadingTest {
 
     @Test fun clearShowsTheCountAndUndo() {
         offerTheClear()
-        rig.compose.onNode(clearSort and placed).performClick()
+        rig.tap(clearSort and placed)
         waitFor("the caption counts the cleared replies and undo is offered") { onScreenExactly("3 cleared") && visible(undoSort).isNotEmpty() }
         val seen = SemanticsMatcher("says seen") { node ->
             val text = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
@@ -291,10 +297,9 @@ class ReadingTest {
 
     @Test fun undoRestoresTheNewReplies() {
         offerTheClear()
-        val cleared = SystemClock.elapsedRealtime()
-        rig.compose.onNode(clearSort and placed).performClick()
+        val cleared = rig.tap(clearSort and placed)
         waitFor("undo is offered") { visible(undoSort).isNotEmpty() }
-        rig.compose.onNode(undoSort and placed).performClick()
+        rig.tap(undoSort and placed)
         waitFor("the three replies are new again") {
             visible(clearSort).isNotEmpty() && visible(says("3 cleared")).isEmpty() && visible(hasContentDescription("conversation, 3 new")).isNotEmpty()
         }
@@ -303,8 +308,7 @@ class ReadingTest {
 
     @Test fun theClearCommitsAfterFiveSeconds() {
         offerTheClear()
-        val cleared = SystemClock.elapsedRealtime()
-        rig.compose.onNode(clearSort and placed).performClick()
+        val cleared = rig.tap(clearSort and placed)
         waitFor("undo is offered", 2_000) { visible(undoSort).isNotEmpty() }
         throughout("undo stays for five seconds", cleared + 4_500 - SystemClock.elapsedRealtime()) { visible(undoSort).isNotEmpty() }
         waitFor("the clear is posted", 3_000) { clears().isNotEmpty() }
@@ -353,14 +357,15 @@ class ReadingTest {
     }
 
     @Test fun aSendGoesToTheBottom() {
-        val scenario = arriveWhilePinned()
+        arriveWhilePinned()
         rig.after("PUT /api/messages/*", "conversation/placement-arrival-send-sent")
-        val field = rig.compose.onNode(hasContentDescription("to jarvis") and placed)
-        field.performClick()
-        waitFor("the keyboard is up") { keyboardUp(scenario) }
+        val field = hasContentDescription("to jarvis") and placed
+        rig.tap(field)
+        waitFor("the keyboard is up") { rig.keyboardUp() }
         val typed = InstrumentationRegistry.getInstrumentation().context.assets
             .open("conversation/scenarios/placement-arrival-send-arrived/typed.txt").use { it.readBytes().decodeToString() }
-        field.performTextInput(typed)
+        rig.type(field, typed)
+        waitFor("the field holds the typed words") { nodes(field).single().config.getOrNull(SemanticsProperties.EditableText)?.text == typed }
         // the keyboard's rise must not move the view (§11), or the send below proves nothing.
         val lines = linesBelowTheTop(arrivalStart)
         assertTrue("with the keyboard up the arrival's top is $lines lines down, or the stream is at its bottom", lines in inset && !atBottom(arrivalEnd))
@@ -368,15 +373,15 @@ class ReadingTest {
         // stream's own row counts.
         val stream = checkNotNull(entry(arrivalStart)).second.id
         rig.after("POST /api/shown", "conversation/placement-arrival-send-settled")
-        rig.compose.onNode(hasContentDescription("send") and placed).performClick()
+        rig.tap(hasContentDescription("send") and placed)
         waitFor("the sent row is in the stream and the stream at its bottom") { entry(typed)?.second?.id == stream && atBottom(typed) }
     }
 
     // opens at the boundary, reads the tall reply to its end (pinning the view), lets its
     // report turn the server, then lands the arrival and asserts where the view went.
-    private fun arriveWhilePinned(): ActivityScenario<MainActivity> {
+    private fun arriveWhilePinned() {
         rig.after("POST /api/shown", "conversation/placement-arrival-send-shown")
-        val scenario = rig.start("conversation/placement-arrival-send")
+        rig.start("conversation/placement-arrival-send")
         waitFor("the tall reply's start is on screen") { startOnScreen(tallStart) }
         // a tall row is shown once each end has had a second on screen (0125, both ends). the
         // dwell drops long frames, so the start gets three.
@@ -384,8 +389,8 @@ class ReadingTest {
         val stream = checkNotNull(entry(tallStart)).second.id
         repeat(8) {
             if (!atBottom(tallEnd)) {
-                rig.compose.onNode(SemanticsMatcher("the stream") { it.id == stream })
-                    .performTouchInput { swipe(Offset(centerX, height * .8f), Offset(centerX, height * .2f), 150) }
+                val across = rig.look { rig.onScreen(rig.nodes(SemanticsMatcher("the stream") { it.id == stream }).single()) }
+                rig.swipe(across.at(.5f, .8f), across.at(.5f, .2f), 150)
             }
         }
         waitFor("the stream is at its bottom", 3_000) { atBottom(tallEnd) }
@@ -397,57 +402,52 @@ class ReadingTest {
         throughout("the view stays at the arrival's top, short of the bottom", 3_500) {
             linesBelowTheTop(arrivalStart) in inset && !atBottom(arrivalEnd)
         }
-        return scenario
     }
 
     // 0125: "about 4.5 line-heights" above the row's top. the row's words sit below its top by
     // its own padding and half-leading, more than a line in some builds.
     private val inset = 3f..7f
 
-    private fun keyboardUp(scenario: ActivityScenario<MainActivity>): Boolean {
-        var up = false
-        scenario.onActivity { up = ViewCompat.getRootWindowInsets(it.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
-        return up
-    }
-
     // the stream: the entries' nearest vertically scrolling ancestor (content/conversation/copy.md,
     // added by the tests).
 
     // the visible node showing [words] in the stream, and the stream.
-    private fun entry(words: String): Pair<SemanticsNode, SemanticsNode>? = visible(pageWords(words)).firstNotNullOfOrNull { node ->
-        generateSequence(node.parent) { it.parent }.firstOrNull { SemanticsProperties.VerticalScrollAxisRange in it.config }?.let { node to it }
+    private fun entry(words: String): Pair<SemanticsNode, SemanticsNode>? = rig.look {
+        visible(pageWords(words)).firstNotNullOfOrNull { node ->
+            generateSequence(node.parent) { it.parent }.firstOrNull { SemanticsProperties.VerticalScrollAxisRange in it.config }?.let { node to it }
+        }
     }
 
     // [last] is the stream's last row: at the bottom it is on screen and the range is at its end.
-    private fun atBottom(last: String): Boolean {
-        val range = entry(last)?.second?.config?.get(SemanticsProperties.VerticalScrollAxisRange) ?: return false
-        return if (range.reverseScrolling) range.value() <= 0f else range.value() >= range.maxValue()
+    private fun atBottom(last: String): Boolean = rig.look {
+        val range = entry(last)?.second?.config?.get(SemanticsProperties.VerticalScrollAxisRange) ?: return@look false
+        if (range.reverseScrolling) range.value() <= 0f else range.value() >= range.maxValue()
     }
 
     // lines of body text between the stream's top and the top of the row showing [words].
-    private fun linesBelowTheTop(words: String): Float {
-        val (node, stream) = entry(words) ?: return Float.NaN
-        return (node.positionInRoot.y - stream.boundsInRoot.top) / line
+    private fun linesBelowTheTop(words: String): Float = rig.look {
+        val (node, stream) = entry(words) ?: return@look Float.NaN
+        (node.positionInRoot.y - stream.boundsInRoot.top) / line
     }
 
     // the first line of the row showing [words] lies inside the stream's viewport, however the
     // row splits into nodes: a node's top is its first line.
-    private fun startOnScreen(words: String): Boolean {
-        val (node, stream) = entry(words) ?: return false
+    private fun startOnScreen(words: String): Boolean = rig.look {
+        val (node, stream) = entry(words) ?: return@look false
         val top = node.positionInRoot.y
-        return top >= stream.boundsInRoot.top - 1 && top + line <= stream.boundsInRoot.bottom + 1
+        top >= stream.boundsInRoot.top - 1 && top + line <= stream.boundsInRoot.bottom + 1
     }
 
-    private fun endOffScreen(words: String) = nodes(pageWords(words)).all {
-        it.boundsInRoot.isEmpty || it.boundsInRoot.bottom < it.positionInRoot.y + it.size.height - 1
+    private fun endOffScreen(words: String) = rig.look {
+        nodes(pageWords(words)).all { it.boundsInRoot.isEmpty || it.boundsInRoot.bottom < it.positionInRoot.y + it.size.height - 1 }
     }
 
     // at rest the stream lies wholly in the window; a page the pager is moving crosses its
     // edge. measured unclipped, so a pager that does not clip its pages is measured too.
-    private fun atRest(words: String): Boolean {
-        val stream = entry(words)?.second ?: return false
+    private fun atRest(words: String): Boolean = rig.look {
+        val stream = entry(words)?.second ?: return@look false
         val left = stream.positionInRoot.x
-        return left >= -1 && left + stream.size.width <= rig.compose.onRoot().fetchSemanticsNode().size.width + 1
+        left >= -1 && left + stream.size.width <= rig.nodes(isRoot()).single().size.width + 1
     }
 
     // the shared vocabulary: copy.md's labels and the journal.
@@ -455,10 +455,11 @@ class ReadingTest {
     // a lazy list composes rows ahead without placing them, and their bounds are then stale.
     private val placed = SemanticsMatcher("placed") { it.layoutInfo.isPlaced }
 
-    private fun nodes(matcher: SemanticsMatcher): List<SemanticsNode> = rig.compose.onAllNodes(matcher and placed).fetchSemanticsNodes()
+    // in a look wherever more than their number is read.
+    private fun nodes(matcher: SemanticsMatcher): List<SemanticsNode> = rig.look { rig.nodes(matcher and placed) }
 
     // placed and not clipped away.
-    private fun visible(matcher: SemanticsMatcher) = nodes(matcher).filter { !it.boundsInRoot.isEmpty }
+    private fun visible(matcher: SemanticsMatcher) = rig.look { nodes(matcher).filter { !it.boundsInRoot.isEmpty } }
 
     // a field holding words is not content.
     private val notEditable = !SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
@@ -514,17 +515,13 @@ class ReadingTest {
     }
 
     private fun waitFor(what: String, millis: Long = 10_000, fact: () -> Boolean) {
-        try {
-            rig.compose.waitUntil(millis) { fact() }
-        } catch (_: ComposeTimeoutException) {
-            throw AssertionError("not within $millis ms: $what")
-        }
+        if (!rig.within(millis, fact)) throw AssertionError("not within $millis ms: $what")
     }
 
     // a claim that must hold for a window, such as nothing being posted.
     private fun throughout(what: String, millis: Long, fact: () -> Boolean) {
         val end = SystemClock.elapsedRealtime() + millis
-        rig.compose.waitUntil(millis + 10_000) {
+        rig.waitUntil("$millis ms to pass", millis + 10_000) {
             if (!fact()) throw AssertionError("broken within $millis ms: $what")
             SystemClock.elapsedRealtime() >= end
         }

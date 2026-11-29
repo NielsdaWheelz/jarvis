@@ -13,15 +13,8 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
-import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso
-import androidx.test.espresso.intent.Intents
 import dev.niels.jarvis.AccessLoginActivity
-import dev.niels.jarvis.MainActivity
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -49,13 +42,13 @@ class ShellTest {
 
     @Test fun theIndexIsHoursConversationShelf() {
         rig.start("shell/cold-start")
-        rig.compose.waitUntil("the index shows its tabs", 10_000) { nodes(isTab).size >= 3 }
-        assertEquals(listOf("hours", "conversation", "shelf"), nodes(isTab).sortedBy { it.boundsInRoot.left }.map(::label))
+        rig.waitUntil("the index shows its tabs") { nodes(isTab).size >= 3 }
+        assertEquals(listOf("hours", "conversation", "shelf"), rig.look { nodes(isTab).sortedBy { it.boundsInRoot.left }.map(::label) })
     }
 
     @Test fun noNodeSaysBackOrRefresh() {
         rig.start("shell/cold-start")
-        rig.compose.waitUntil("the first conversation and presence reads", 10_000) {
+        rig.waitUntil("the first conversation and presence reads") {
             rig.journal.any { it.toString() == "GET /api/messages" && it.served?.status == 200 } &&
                 rig.journal.any { it.toString() == "GET /api/presence" && it.served != null }
         }
@@ -73,18 +66,18 @@ class ShellTest {
         rig.start("shell/leaves-and-back")
         leafTo("hours")
         leafTo("shelf")
-        Espresso.pressBack()
+        rig.back()
         awaitConversation()
     }
 
     @Test fun backAgainLeaves() {
-        val scenario = rig.start("shell/leaves-and-back")
+        rig.start("shell/leaves-and-back")
         leafTo("hours")
         leafTo("shelf")
-        Espresso.pressBack()
+        rig.back()
         awaitConversation()
-        Espresso.pressBackUnconditionally()
-        awaitLeft(scenario)
+        rig.back()
+        awaitLeft()
     }
 
     // §10.13: three failed presence reads show "last heard"; a success clears it. stale-presence answers 200,
@@ -92,10 +85,10 @@ class ShellTest {
 
     @Test fun threeFailedPresenceReadsShowLastHeard() {
         rig.start("shell/stale-presence")
-        rig.compose.waitUntil("two failed presence reads", 15_000) { failedPresenceReads() >= 2 }
+        rig.waitUntil("two failed presence reads", 15_000) { failedPresenceReads() >= 2 }
         // the tree is read before the journal, so a tree read while the journal still shows two failures was
         // drawn before the third arrived.
-        rig.compose.waitUntil("the third failed presence read", 10_000) {
+        rig.waitUntil("the third failed presence read") {
             val stale = sayings(lastHeard)
             val legend = nodes(hasText("from mail · reading mail")).isNotEmpty()
             if (failedPresenceReads() >= 3) return@waitUntil true
@@ -109,10 +102,10 @@ class ShellTest {
 
     @Test fun aPresenceSuccessClearsLastHeard() {
         rig.start("shell/stale-presence")
-        rig.compose.waitUntil("the head reads last heard", 20_000) { sayings(lastHeard).isNotEmpty() }
+        rig.waitUntil("the head reads last heard", 20_000) { sayings(lastHeard).isNotEmpty() }
         // only the fifth read's answer can clear it, and the rig sends that answer 1.5s after the read arrives. the tree
         // is read before the journal and the clock, so a clear seen here was drawn no later than the clock reads.
-        rig.compose.waitUntil("last heard clears", 10_000) {
+        rig.waitUntil("last heard clears") {
             if (sayings(lastHeard).isNotEmpty()) return@waitUntil false
             val fifth = presenceReads().firstOrNull { it.served?.index == 4 }
             assertTrue(
@@ -131,7 +124,7 @@ class ShellTest {
 
     @Test fun idleShowsNoMark() {
         rig.start("shell/presence-idle")
-        rig.compose.waitUntil("the first presence read", 10_000) { presenceReads().any { it.served?.status == 200 } }
+        rig.waitUntil("the first presence read") { presenceReads().any { it.served?.status == 200 } }
         // idle reads as before any read, so the claim is that the answer changes nothing: watched past one poll.
         during(4_000) { assertHead("jarvis", legend = null) }
     }
@@ -203,10 +196,10 @@ class ShellTest {
     // §10.18, the shell's half: recreation restores page and trail; a saved page never disagrees with the trail.
 
     @Test fun recreationRestoresThePage() {
-        val scenario = rig.start("shell/recreation")
+        rig.start("shell/recreation")
         leafTo("hours")
-        rig.compose.waitUntil("hours settles: the conversation leaves composition", 5_000) { !conversationComposed() }
-        scenario.recreate()
+        rig.waitUntil("hours settles: the conversation leaves composition", 5_000) { !conversationComposed() }
+        rig.recreate()
         awaitShown("hours")
         // past the pager's settle (467ms measured) and a frame of restored state.
         during(2_000) {
@@ -218,50 +211,50 @@ class ShellTest {
     @Test fun recreationRestoresTheTrail() {
         // a cold link to the table opens as [Home, Message(reply), table] (§5.2); back leaves [Home, Message].
         // recreation from that trail, not from the launching link, raises no plate and leaves on the second back.
-        val scenario = rig.start("shell/recreation", link = tableLink)
+        rig.start("shell/recreation", link = tableLink)
         // a plate is told by what the shell owns, not by its title, which is its unit's: the head is drawn and the
         // index is hidden (§3), and the plate read its reply.
-        rig.compose.waitUntil("the link raises a plate", 10_000) {
+        rig.waitUntil("the link raises a plate") {
             nodes(headInAnyState).isNotEmpty() && nodes(indexTab).isEmpty() &&
                 rig.journal.any { it.toString() == "GET /api/messages/$tableReply" && it.served?.status == 200 }
         }
         // the reply is then a loaded row, so the message under the plate is the conversation, not a plate of its own.
-        rig.compose.waitUntil("the conversation is read", 10_000) {
+        rig.waitUntil("the conversation is read") {
             rig.journal.any { it.toString() == "GET /api/messages" && it.served?.status == 200 }
         }
-        Espresso.pressBack()
+        rig.back()
         awaitConversation()
-        scenario.recreate()
+        rig.recreate()
         awaitConversation()
         // a plate raised again from the launching link would hide the index.
         during(2_000) { assertEquals("conversation", shown()) }
-        Espresso.pressBackUnconditionally()
+        rig.back()
         during(1_500) {
-            assertEquals("the first back after recreation", Lifecycle.State.RESUMED, scenario.state)
+            assertEquals("the first back after recreation", Lifecycle.State.RESUMED, rig.state)
             assertEquals("conversation", shown())
         }
-        Espresso.pressBackUnconditionally()
-        awaitLeft(scenario)
+        rig.back()
+        awaitLeft()
     }
 
     @Test fun aSavedPageNeverDisagreesWithTheTrail() {
-        val scenario = rig.start("shell/recreation")
+        rig.start("shell/recreation")
         awaitConversation()
         val atRest = rowLefts()
-        val pageWidth = rig.compose.onRoot().fetchSemanticsNode().size.width
+        val root = rig.root()
         // held on a row of plain prose, so no wide block that scrolls sideways can take the drag from the pager.
-        val prose = rows.filterNot(besideAWideBlock::contains).firstNotNullOfOrNull { nodes(shows(it)).firstOrNull(::inView) }
+        val prose = rig.look {
+            rows.filterNot(besideAWideBlock::contains).firstNotNullOfOrNull { nodes(shows(it)).firstOrNull(::inView) }?.boundsInRoot?.center?.y
+        }
         checkNotNull(prose) { "no row of plain prose is in view" }
         // a swipe toward hours held past half a page: the pager's own page turns to hours, while the trail, which
         // changes only when a swipe settles, still names the conversation. recreation comes before any release.
-        rig.compose.onRoot().performTouchInput {
-            down(Offset(width * .2f, prose.boundsInRoot.center.y))
-            repeat(10) { moveBy(Offset(width * .06f, 0f)) }
+        rig.down(Offset(root.left + root.width * .2f, root.top + prose))
+        repeat(10) { rig.moveBy(Offset(root.width * .06f, 0f)) }
+        rig.waitUntil("the drag carries the conversation more than half a page", 5_000) {
+            rowLefts().any { (row, left) -> atRest[row]?.let { left - it > root.width / 2f } == true }
         }
-        rig.compose.waitUntil("the drag carries the conversation more than half a page", 5_000) {
-            rowLefts().any { (row, left) -> atRest[row]?.let { left - it > pageWidth / 2f } == true }
-        }
-        scenario.recreate()
+        rig.recreate()
         awaitConversation()
         // the trail's page, at rest: a pager left on its own saved page, or part way to it, moves every row.
         during(2_000) {
@@ -280,43 +273,43 @@ class ShellTest {
 
     @Test fun noSessionStartsTheLoginOnceWithoutATap() {
         rig.start("shell/signed-out", session = false)
-        rig.compose.waitUntil("the login activity starts by itself", 10_000) { logins() >= 1 }
+        rig.waitUntil("the login activity starts by itself") { logins() >= 1 }
         // past one presence poll (3s): the stub answered at once, so nothing is in front to wait for.
         during(4_000) { assertEquals("login intents", 1, logins()) }
     }
 
     @Test fun aReturnWithoutASessionSaysSignedOutWithExit() {
-        val scenario = rig.start("shell/signed-out", session = false)
-        returnFromLogin(scenario)
+        rig.start("shell/signed-out", session = false)
+        returnFromLogin()
         awaitSignedOut()
     }
 
     @Test fun resumingAfterTheReturnRecordsNoSecondLogin() {
-        val scenario = rig.start("shell/signed-out", session = false)
-        returnFromLogin(scenario)
+        rig.start("shell/signed-out", session = false)
+        returnFromLogin()
         awaitSignedOut()
         during(4_000) { assertEquals("login intents after the return", 1, logins()) }
-        stopAndResume(scenario)
+        stopAndResume()
         during(4_000) { assertEquals("login intents after a second resume", 1, logins()) }
     }
 
     @Test fun exitRecordsOneLogin() {
-        val scenario = rig.start("shell/signed-out", session = false)
-        returnFromLogin(scenario)
+        rig.start("shell/signed-out", session = false)
+        returnFromLogin()
         awaitSignedOut()
-        rig.compose.onNode(signIn).performClick()
-        rig.compose.waitUntil("exit starts the login", 5_000) { logins() >= 2 }
+        rig.tap(signIn)
+        rig.waitUntil("exit starts the login", 5_000) { logins() >= 2 }
         during(4_000) { assertEquals("login intents after one exit", 2, logins()) }
     }
 
     @Test fun aViewerUpdateShowsTheUpdateWords() {
         rig.start("shell/update-required")
-        rig.compose.waitUntil("the page says update jarvis to continue", 10_000) { nodes(hasText(updateWords)).isNotEmpty() }
+        rig.waitUntil("the page says update jarvis to continue") { nodes(hasText(updateWords)).isNotEmpty() }
     }
 
     @Test fun aViewerUpdateShowsNoControl() {
         rig.start("shell/update-required")
-        rig.compose.waitUntil("the page says update jarvis to continue", 10_000) { nodes(hasText(updateWords)).isNotEmpty() }
+        rig.waitUntil("the page says update jarvis to continue") { nodes(hasText(updateWords)).isNotEmpty() }
         // the foot stays (§3): the index and the composer are its controls. head, page and the foot's upper rows
         // lie above the composer's field; in this scenario only the page could put a control there.
         during(4_000) { assertEquals("controls above the foot's field", emptyList<String>(), controlsAboveTheField()) }
@@ -335,10 +328,9 @@ class ShellTest {
         awaitDriveFailure()
         // a listing is never polled (§5.4): past one poll nothing reads it again unpressed, so the next read is the press's.
         during(4_000) { assertEquals("my drive reads before again", 1, myDriveReads().size) }
-        val pressed = SystemClock.elapsedRealtime()
-        rig.compose.onNode(tryAgain).performClick()
-        rig.compose.waitUntil("again reads my drive again", 5_000) { myDriveReads().any { it.atMillis >= pressed } }
-        rig.compose.waitUntil("the second answer replaces the failure", 10_000) {
+        val pressed = rig.tap(tryAgain)
+        rig.waitUntil("again reads my drive again", 5_000) { myDriveReads().any { it.atMillis >= pressed } }
+        rig.waitUntil("the second answer replaces the failure") {
             nodes(hasText(driveFailed)).isEmpty() && nodes(shows("expenses, november")).isNotEmpty()
         }
     }
@@ -396,12 +388,12 @@ class ShellTest {
     private fun headSaying(spoken: String) = hasContentDescription(spoken) and isHeading()
 
     private fun awaitHead(spoken: String, legend: String?) {
-        rig.compose.waitUntil("the head is spoken \"$spoken\"", 10_000) { nodes(headSaying(spoken)).isNotEmpty() }
+        rig.waitUntil("the head is spoken \"$spoken\"") { nodes(headSaying(spoken)).isNotEmpty() }
         assertHead(spoken, legend)
     }
 
     // the head is one read-only heading node spoken as its state's sentence; its words are the wordmark and the legend.
-    private fun assertHead(spoken: String, legend: String?) {
+    private fun assertHead(spoken: String, legend: String?) = rig.look {
         val heads = nodes(headSaying(spoken))
         assertEquals("heading nodes spoken \"$spoken\"", 1, heads.size)
         val words = heads.single().config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
@@ -420,14 +412,15 @@ class ShellTest {
     private fun leafOf(label: String) = if (Regex("conversation(, [1-9][0-9]* new)?").matches(label)) "conversation" else label
 
     // the one selected index tab's leaf; null unless exactly one is selected.
-    private fun shown(): String? =
+    private fun shown(): String? = rig.look {
         nodes(indexTab).filter { it.config.getOrNull(SemanticsProperties.Selected) == true }.singleOrNull()?.let { leafOf(label(it)) }
+    }
 
-    private fun awaitShown(leaf: String) = rig.compose.waitUntil("$leaf is the one selected tab", 10_000) { shown() == leaf }
+    private fun awaitShown(leaf: String) = rig.waitUntil("$leaf is the one selected tab") { shown() == leaf }
 
     private fun leafTo(leaf: String) {
-        rig.compose.waitUntil("the index offers $leaf", 10_000) { nodes(tab(leaf)).isNotEmpty() }
-        rig.compose.onNode(tab(leaf)).performClick()
+        rig.waitUntil("the index offers $leaf") { nodes(tab(leaf)).isNotEmpty() }
+        rig.tap(tab(leaf))
         awaitShown(leaf)
     }
 
@@ -435,43 +428,43 @@ class ShellTest {
     private fun conversationComposed() = nodes(rows.map(::shows).reduce { a, b -> a or b }).isNotEmpty()
 
     private fun awaitConversation() =
-        rig.compose.waitUntil("the conversation is the shown leaf", 10_000) { shown() == "conversation" && conversationComposed() }
+        rig.waitUntil("the conversation is the shown leaf") { shown() == "conversation" && conversationComposed() }
 
     // the left edge of each conversation row in view, its leftmost node found by its words: it moves only with the pager.
-    private fun rowLefts(): Map<String, Float> = rows.mapNotNull { row ->
-        nodes(shows(row)).filter(::inView).minOfOrNull { it.positionInRoot.x }?.let { row to it }
-    }.toMap()
+    private fun rowLefts(): Map<String, Float> = rig.look {
+        rows.mapNotNull { row -> nodes(shows(row)).filter(::inView).minOfOrNull { it.positionInRoot.x }?.let { row to it } }.toMap()
+    }
 
     // placed, and some of it inside the window: a row composed ahead of the scroll is neither.
     private fun inView(node: SemanticsNode) = node.layoutInfo.isPlaced && node.boundsInRoot.height > 0f
 
-    private fun awaitLeft(scenario: ActivityScenario<MainActivity>) =
-        rig.compose.waitUntil("back leaves the app", 5_000) { !scenario.state.isAtLeast(Lifecycle.State.STARTED) }
+    private fun awaitLeft() = rig.waitUntil("back leaves the app", 5_000) { !rig.state.isAtLeast(Lifecycle.State.STARTED) }
 
-    private fun returnFromLogin(scenario: ActivityScenario<MainActivity>) {
-        rig.compose.waitUntil("the login activity starts by itself", 10_000) { logins() >= 1 }
-        stopAndResume(scenario)
+    private fun returnFromLogin() {
+        rig.waitUntil("the login activity starts by itself") { logins() >= 1 }
+        stopAndResume()
     }
 
     // the stub answered at once and covered nothing. the real login is opaque and started by startActivity
     // (Access.kt), so leaving it, like leaving the app, stops this activity: onStop, then onStart and onResume.
-    private fun stopAndResume(scenario: ActivityScenario<MainActivity>) {
-        scenario.moveToState(Lifecycle.State.CREATED)
-        scenario.moveToState(Lifecycle.State.RESUMED)
+    private fun stopAndResume() {
+        rig.stop()
+        rig.resume()
     }
 
-    private fun awaitSignedOut() = rig.compose.waitUntil("the page says signed out, with one exit spoken sign in", 10_000) {
+    private fun awaitSignedOut() = rig.waitUntil("the page says signed out, with one exit spoken sign in") {
         nodes(hasText("signed out")).isNotEmpty() && nodes(signIn).size == 1
     }
 
-    private fun awaitDriveFailure() = rig.compose.waitUntil("my drive's failure shows its words and one again", 10_000) {
+    private fun awaitDriveFailure() = rig.waitUntil("my drive's failure shows its words and one again") {
         nodes(hasText(driveFailed)).isNotEmpty() && nodes(tryAgain).size == 1
     }
 
     // content read, not pressed, is found by its words; a pressed row speaks them in its label.
     private fun shows(words: String) = hasText(words, substring = true) or hasContentDescription(words, substring = true)
 
-    private fun nodes(matcher: SemanticsMatcher) = rig.compose.onAllNodes(matcher).fetchSemanticsNodes(atLeastOneRootRequired = false)
+    // in a look wherever more than their number is read.
+    private fun nodes(matcher: SemanticsMatcher) = rig.look { rig.nodes(matcher) }
 
     // everything a node says: its label, words, state, pane title and action labels.
     private fun said(node: SemanticsNode): List<String> = with(node.config) {
@@ -484,26 +477,26 @@ class ShellTest {
             getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
     }
 
-    private fun sayings(words: Regex) = nodes(SemanticsMatcher("any node") { true }).flatMap(::said).filter { words.containsMatchIn(it) }
+    private fun sayings(words: Regex) = rig.look { rig.nodes().flatMap(::said).filter { words.containsMatchIn(it) } }
 
     // every pressable node whose bottom lies above the top of the foot's field, the lowest editable node; with no
     // field, every pressable node.
-    private fun controlsAboveTheField(): List<String> {
+    private fun controlsAboveTheField(): List<String> = rig.look {
         val top = nodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)).maxOfOrNull { it.boundsInRoot.top }
             ?: Float.POSITIVE_INFINITY
-        return nodes(pressable).filter { it.boundsInRoot.bottom <= top }.map { said(it).joinToString(" / ") }
+        nodes(pressable).filter { it.boundsInRoot.bottom <= top }.map { said(it).joinToString(" / ") }
     }
 
     // [check] at every poll for [millis]: a negative claim over a window.
     private fun during(millis: Long, check: () -> Unit) {
         val end = SystemClock.elapsedRealtime() + millis
-        rig.compose.waitUntil(millis + 10_000) {
+        rig.waitUntil("$millis ms to pass", millis + 10_000) {
             check()
             SystemClock.elapsedRealtime() >= end
         }
     }
 
-    private fun logins() = Intents.getIntents().count { it.component?.className == AccessLoginActivity::class.java.name }
+    private fun logins() = rig.intents.count { it.component?.className == AccessLoginActivity::class.java.name }
 
     private fun presenceReads() = rig.journal.filter { it.toString() == "GET /api/presence" }
 

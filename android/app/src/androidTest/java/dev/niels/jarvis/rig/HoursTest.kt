@@ -7,22 +7,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
-import androidx.lifecycle.Lifecycle
-import androidx.test.espresso.intent.Intents
 import dev.niels.jarvis.MainActivity
 import dev.niels.jarvis.ShareActivity
 import org.junit.Assert.assertEquals
@@ -71,15 +60,12 @@ class HoursTest {
         val polled = eventually(8_000) { reads(index, 0).let { it.size >= 2 && it.last().atMillis - it.first().atMillis >= 2_500 } }
         assertTrue("hours did not re-read its index while settled: ${reads(index, 0).map { it.atMillis }}", polled)
         unfold("renew passport")
-        // both windows are timed from before the tap, so no read the leaf change causes can land ahead of them.
-        val left = SystemClock.elapsedRealtime()
-        node(tab("conversation")).performClick()
+        val left = rig.tap(tab("conversation"))
         shown("conversation")
         // a second for a read already on its way, then seven more: two polls and part of a third.
         val quiet = never(8_000) { hoursReads(left + 1_000).isNotEmpty() }
         assertTrue("hours read while the conversation was settled: ${hoursReads(left + 1_000)}", quiet)
-        val back = SystemClock.elapsedRealtime()
-        node(tab("hours")).performClick()
+        val back = rig.tap(tab("hours"))
         shown("hours")
         // §5.4: on settle. the pager settles within half a second of the tap, and a poll would wait 3 s more.
         eventually(4_000) { reads(index, back).isNotEmpty() }
@@ -94,9 +80,12 @@ class HoursTest {
 
     @Test fun aPublishedHomeIsOneLineOnHours() {
         rig.start("hours/home-line", link = "/todos")
-        val line = node(homeLine).fetchSemanticsNode().config
-        assertEquals("open the work", line.getOrNull(SemanticsActions.OnClick)?.label)
-        assertEquals("copy link", line.getOrNull(SemanticsActions.OnLongClick)?.label)
+        node(homeLine)
+        val (click, longClick) = rig.look {
+            rig.nodes(homeLine).single().config.let { it.getOrNull(SemanticsActions.OnClick)?.label to it.getOrNull(SemanticsActions.OnLongClick)?.label }
+        }
+        assertEquals("open the work", click)
+        assertEquals("copy link", longClick)
         node(hasContentDescription("open the week ahead in the browser"))
     }
 
@@ -106,13 +95,13 @@ class HoursTest {
         // six seconds from the first page, two presence polls: time for the home to be read and opened.
         val still = never(6_000) { opened().isNotEmpty() || exists(hasContentDescription("close work")) }
         assertTrue("at cold start it opened ${opened().map { "${it.action} ${it.data}" }} or a work plate", still)
-        node(tab("hours")).performClick()
+        rig.tap(tab("hours"))
         shown("hours")
         node(homeLine)
         val stillOnHours = never(3_000) { opened().isNotEmpty() || exists(hasContentDescription("close work")) }
         assertTrue("on hours it opened ${opened().map { "${it.action} ${it.data}" }} or a work plate", stillOnHours)
         // exit is the one way out, and it shows that the recorder would have seen one.
-        node(hasContentDescription("open the week ahead in the browser")).performClick()
+        rig.tap(hasContentDescription("open the week ahead in the browser"))
         assertTrue("exit opened nothing", eventually(5_000) { opened().isNotEmpty() })
         val browser = opened().single()
         assertEquals(Intent.ACTION_VIEW, browser.action)
@@ -133,7 +122,7 @@ class HoursTest {
         assertTrue("the slot was never read", eventually(10_000) { slotRead() })
         // from the slot's answer, where today's offer appears, five seconds: a presence poll and more.
         assertTrue("at cold start: ${alertWords()}", never(5_000) { alertWords().isNotEmpty() })
-        node(tab("hours")).performClick()
+        rig.tap(tab("hours"))
         shown("hours")
         node(hasText("no active todos"))
         assertTrue("on hours: ${alertWords()}", never(3_000) { alertWords().isNotEmpty() })
@@ -143,30 +132,31 @@ class HoursTest {
 
     @Test fun aSlotHeldElsewhereShowsTheRowOnHours() {
         rig.start("hours/alerts-elsewhere", link = "/todos")
-        node(elsewhere).assert(hasStateDescription("collapsed"))
+        node(elsewhere)
+        assertIs(elsewhere, hasStateDescription("collapsed"))
     }
 
     @Test fun aSlotHeldElsewherePutsNothingUntilMove() {
         rig.start("hours/alerts-elsewhere", link = "/todos")
-        node(elsewhere).performClick()
+        rig.tap(elsewhere)
         node(elsewhere and hasStateDescription("expanded"))
         node(hasText("moving alerts here stops them on the other phone."))
         assertTrue("unfolding took the move: ${moved()}", never(3_000) { moved().isNotEmpty() })
-        node(hasContentDescription("keep alerts on the other phone")).performClick()
+        rig.tap(hasContentDescription("keep alerts on the other phone"))
         node(elsewhere and hasStateDescription("collapsed"))
         assertTrue("keep took the move: ${moved()}", never(3_000) { moved().isNotEmpty() })
-        node(elsewhere).performClick()
-        node(hasContentDescription("move alerts to this phone")).performClick()
+        rig.tap(elsewhere)
+        rig.tap(hasContentDescription("move alerts to this phone"))
         node(hasText("could not move alerts"))
     }
 
     // §3 alerts, the denial path scenarios.md gives alerts-unclaimed. beyond 21's sentence; the lead may drop it.
 
     @Test fun withoutPermissionThePromptIsAskedByItselfOnce() {
-        val activity = rig.start("hours/alerts-unclaimed", notifications = false)
+        rig.start("hours/alerts-unclaimed", notifications = false)
         assertTrue("android's prompt was not asked without a tap", eventually(10_000) { prompts().isNotEmpty() })
-        activity.moveToState(Lifecycle.State.STARTED)
-        activity.moveToState(Lifecycle.State.RESUMED)
+        rig.pause()
+        rig.resume()
         // five seconds after the resume: a resume's enrolment runs at once.
         assertTrue("asked ${prompts().size} times", never(5_000) { prompts().size > 1 })
     }
@@ -174,10 +164,10 @@ class HoursTest {
     @Test fun aDeniedPromptLeavesHoursSayingAlertsAreOff() {
         rig.start("hours/alerts-unclaimed", notifications = false)
         assertTrue("android's prompt was not asked without a tap", eventually(10_000) { prompts().isNotEmpty() })
-        node(tab("hours")).performClick()
+        rig.tap(tab("hours"))
         shown("hours")
         reveal(hasText("alerts are off for this phone"))
-        reveal(hasContentDescription("open notification settings")).performClick()
+        rig.tap(reveal(hasContentDescription("open notification settings")))
         val settings = eventually(5_000) { opened().any { it.action == Settings.ACTION_APP_NOTIFICATION_SETTINGS } }
         assertTrue("exit opened ${opened().map { it.action }}", settings)
     }
@@ -185,14 +175,15 @@ class HoursTest {
     // 18, the unfolded todo: recreation restores it.
 
     @Test fun recreationRestoresTheUnfoldedTodo() {
-        val activity = rig.start("hours/todo-unfolded-survives", link = "/todos")
+        rig.start("hours/todo-unfolded-survives", link = "/todos")
         val expense = todo("expense claim for the october conference")
         unfold("expense claim for the october conference")
         reveal(hasText("next check 30 nov 09:00"))
-        activity.recreate()
+        rig.recreate()
         shown("hours")
-        reveal(expense).assert(hasStateDescription("expanded"))
-        reveal(hasText("next check 30 nov 09:00")).assertIsDisplayed()
+        assertIs(reveal(expense), hasStateDescription("expanded"))
+        val check = reveal(hasText("next check 30 nov 09:00"))
+        assertTrue("${check.description} is not displayed", rig.look { rig.nodes(check).single().isDisplayed() })
     }
 
     private fun reads(route: String, after: Long) = rig.journal.filter { it.toString() == route && it.atMillis > after }
@@ -224,7 +215,7 @@ class HoursTest {
             listOf("moving alerts to this phone", "could not move alerts").filter { exists(hasText(it)) }
 
     // intents that leave the app: the rig stubs and records every one.
-    private fun opened(): List<Intent> = Intents.getIntents().filter { intent ->
+    private fun opened(): List<Intent> = rig.intents.filter { intent ->
         val name = intent.component?.className.orEmpty()
         name != MainActivity::class.java.name && name != ShareActivity::class.java.name && !name.startsWith("androidx.test.")
     }
@@ -232,13 +223,12 @@ class HoursTest {
     private fun prompts() = opened().filter { it.action == "android.content.pm.action.REQUEST_PERMISSIONS" }
 
     // what any alert line or setup control would say, shown or spoken.
-    private fun alertWords(): List<String> = rig.compose.onAllNodes(SemanticsMatcher("anything") { true })
-        .fetchSemanticsNodes()
-        .flatMap { node ->
+    private fun alertWords(): List<String> = rig.look {
+        rig.nodes().flatMap { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
                 node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-        }
-        .filter { it.contains("alert", ignoreCase = true) || it.contains("notification", ignoreCase = true) }
+        }.filter { it.contains("alert", ignoreCase = true) || it.contains("notification", ignoreCase = true) }
+    }
 
     private fun tab(name: String) = SemanticsMatcher("the $name tab") { node ->
         node.config.getOrNull(SemanticsProperties.Role) == Role.Tab &&
@@ -251,48 +241,47 @@ class HoursTest {
     }
 
     private fun unfold(title: String) {
-        reveal(todo(title)).performClick()
+        rig.tap(reveal(todo(title)))
         node(todo(title) and hasStateDescription("expanded"))
     }
 
     // waits until the index shows [name].
     private fun shown(name: String) {
         val selected = eventually(10_000) { exists(tab(name) and isSelected()) }
-        val tabs = rig.compose.onAllNodes(isSelected()).fetchSemanticsNodes()
-            .map { it.config.getOrNull(SemanticsProperties.ContentDescription) }
+        val tabs = rig.look { rig.nodes(isSelected()).map { it.config.getOrNull(SemanticsProperties.ContentDescription) } }
         assertTrue("the index does not show $name; selected: $tabs", selected)
     }
 
-    private fun exists(matcher: SemanticsMatcher) = rig.compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+    private fun exists(matcher: SemanticsMatcher) = rig.look { rig.nodes(matcher).isNotEmpty() }
 
-    private fun node(matcher: SemanticsMatcher): SemanticsNodeInteraction {
-        assertTrue("no node ${matcher.description}", eventually(10_000) { exists(matcher) })
-        return rig.compose.onNode(matcher)
-    }
+    // waits for a node [matcher] matches.
+    private fun node(matcher: SemanticsMatcher) = assertTrue("no node ${matcher.description}", eventually(10_000) { exists(matcher) })
+
+    // the one node [matcher] matches is, now, also what [also] says.
+    private fun assertIs(matcher: SemanticsMatcher, also: SemanticsMatcher) =
+        assertTrue("${matcher.description} is not ${also.description}", rig.look { also.matches(rig.nodes(matcher).single()) })
 
     // scrolls hours a fifth of the window at a time, as a thumb would, until [matcher] is composed, then brings it
     // whole into view. it swipes only once the index shows hours: swiping today's todo pane stalled the rig.
-    private fun reveal(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+    private fun reveal(matcher: SemanticsMatcher): SemanticsMatcher {
         shown("hours")
         repeat(12) {
-            if (eventually(1_000) { exists(matcher) }) return rig.compose.onNode(matcher).performScrollTo()
-            rig.compose.onRoot().performTouchInput { swipeUp(startY = height * 0.6f, endY = height * 0.4f, durationMillis = 600) }
+            if (eventually(1_000) { exists(matcher) }) {
+                rig.scrollTo(matcher)
+                return matcher
+            }
+            rig.root().let { rig.swipe(it.at(.5f, .6f), it.at(.5f, .4f), 600) }
         }
         throw AssertionError("no node ${matcher.description} after twelve swipes")
     }
 
-    private fun eventually(millis: Long, fact: () -> Boolean): Boolean = try {
-        rig.compose.waitUntil(millis, fact)
-        true
-    } catch (_: ComposeTimeoutException) {
-        false
-    }
+    private fun eventually(millis: Long, fact: () -> Boolean): Boolean = rig.within(millis, fact)
 
     // true when [fact] never held over the next [millis]: the window a negative claim is asserted over.
     private fun never(millis: Long, fact: () -> Boolean): Boolean {
         val end = SystemClock.elapsedRealtime() + millis
         var held = false
-        rig.compose.waitUntil(millis + 10_000) {
+        rig.waitUntil("$millis ms to pass", millis + 10_000) {
             held = held || fact()
             held || SystemClock.elapsedRealtime() >= end
         }

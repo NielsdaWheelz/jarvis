@@ -1,8 +1,6 @@
 package dev.niels.jarvis.rig
 
-import android.content.res.Configuration
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -21,11 +19,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
-import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.atomic.AtomicBoolean
 import dev.niels.jarvis.Gutter
@@ -55,7 +51,7 @@ import org.junit.Test
  * is saved on the device as `specimen-{page}-{scheme}-{scale}.png`; `android/rig shots N specimen` pulls them.
  */
 class SpecimenTest {
-    @get:Rule val compose = createEmptyComposeRule()
+    @get:Rule val rig = Rig()
 
     @Test fun lightAtOne() = draw(fontScale = 1f, dark = false)
 
@@ -65,50 +61,30 @@ class SpecimenTest {
 
     @Test fun darkAtTwo() = draw(fontScale = 2f, dark = true)
 
+    // the device's own font scale and night mode, so font scaling is the system's own.
     private fun draw(fontScale: Float, dark: Boolean) {
-        show(fontScale, dark)
-        try {
-            ActivityScenario.launch(SpecimenActivity::class.java).use { window ->
-                for (page in pages) {
-                    window.onActivity { activity ->
-                        activity.enableEdgeToEdge()
-                        activity.setContent { Paper { Page(page) } }
-                    }
-                    // the window has animated in and the page's own first line is composed; then a frame drawn after
-                    // that has reached the screen.
-                    compose.waitUntil(10_000) {
-                        var entered = false
-                        window.onActivity { entered = it.entered }
-                        entered && compose.onAllNodesWithText(page).fetchSemanticsNodes().isNotEmpty()
-                    }
-                    val committed = AtomicBoolean(false)
-                    window.onActivity { activity ->
-                        activity.window.decorView.viewTreeObserver.registerFrameCommitCallback { committed.set(true) }
-                        activity.window.decorView.invalidate()
-                    }
-                    compose.waitUntil(10_000) { committed.get() }
-                    val path = "$kept/specimen-$page-${if (dark) "dark" else "light"}-$fontScale.png"
-                    shell("screencap -p $path")
-                    check(shell("stat -c %s $path").trim().toLongOrNull()?.let { it > 0 } == true) { "screencap saved nothing at $path" }
+        rig.blank(Display(fontScale = fontScale, dark = dark))
+        for (page in pages) {
+            rig.look {
+                (rig.activity as SpecimenActivity).run {
+                    enableEdgeToEdge()
+                    setContent { Paper { Page(page) } }
                 }
             }
-        } finally {
-            show(1f, dark = false)
-        }
-    }
-
-    // the device's own font scale and night mode, set as the rig sets them, so font scaling is the system's own.
-    private fun show(fontScale: Float, dark: Boolean) {
-        shell("settings put system font_scale $fontScale")
-        shell("cmd uimode night ${if (dark) "yes" else "no"}")
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val deadline = SystemClock.elapsedRealtime() + 10_000
-        while (true) {
-            val configuration = app.resources.configuration
-            val night = configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-            if (configuration.fontScale == fontScale && night == dark) return
-            check(SystemClock.elapsedRealtime() < deadline) { "the device did not take font scale $fontScale, dark $dark" }
-            SystemClock.sleep(50)
+            // the window has animated in and the page's own first line is composed; then a frame drawn after
+            // that has reached the screen.
+            rig.waitUntil("the window in and the $page page composed") { (rig.activity as SpecimenActivity).entered && rig.nodes(hasText(page)).isNotEmpty() }
+            val committed = AtomicBoolean(false)
+            rig.look {
+                rig.activity.window.decorView.run {
+                    viewTreeObserver.registerFrameCommitCallback { committed.set(true) }
+                    invalidate()
+                }
+            }
+            rig.waitUntil("a frame of the $page page on the screen") { committed.get() }
+            val path = "$kept/specimen-$page-${if (dark) "dark" else "light"}-$fontScale.png"
+            shell("screencap -p $path")
+            check(shell("stat -c %s $path").trim().toLongOrNull()?.let { it > 0 } == true) { "screencap saved nothing at $path" }
         }
     }
 }

@@ -6,26 +6,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isSelected
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.test.espresso.Espresso
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -49,32 +37,30 @@ class AcrossTest {
 
     @Test fun anOwedRowOnHoursFollowsToItsBracketedMessage() {
         rig.start("hours/owed-follows", link = "/todos")
-        node(owedRow).performClick()
+        rig.tap(owedRow)
         shown("conversation")
-        val onScreen = eventually(10_000) { exists(owedEntry) && rig.compose.onNode(owedEntry).isDisplayed() }
+        val onScreen = eventually(10_000) { exists(owedEntry) && rig.nodes(owedEntry).single().isDisplayed() }
         assertTrue("the 09:12 reply is not on screen", onScreen)
-        rig.compose.onNode(owedEntry).assert(isSelected())
+        assertTrue("the 09:12 reply is not selected", rig.look { isSelected().matches(rig.nodes(owedEntry).single()) })
         // its neighbours are not bracketed: the shown tab is the one other selected node.
-        val selected = rig.compose.onAllNodes(isSelected() and !isTab).fetchSemanticsNodes()
-        assertEquals("selected entries ${selected.map { it.config }}", 1, selected.size)
+        val selected = rig.look { rig.nodes(isSelected() and !isTab).map { it.config.toString() } }
+        assertEquals("selected entries $selected", 1, selected.size)
     }
 
     @Test fun backRestoresHoursAtItsScroll() {
         rig.start("hours/owed-follows", link = "/todos")
         val top = restingTop(owedRow)
         // a slow drag of 160 px that ends still, so the list does not fling.
-        rig.compose.onRoot().performTouchInput {
-            down(center)
-            repeat(8) { moveBy(Offset(0f, -20f), 25) }
-            moveBy(Offset.Zero, 200)
-            up()
-        }
+        rig.down(rig.root().center)
+        repeat(8) { rig.moveBy(Offset(0f, -20f), 25) }
+        rig.moveBy(Offset.Zero, 200)
+        rig.up()
         val scrolled = restingTop(owedRow)
         assertTrue("hours did not scroll: the row went from $top to $scrolled", top - scrolled >= 24.dp)
-        node(owedRow).performClick()
+        rig.tap(owedRow)
         shown("conversation")
         assertTrue("the follow did not reach the 09:12 reply", eventually(10_000) { exists(owedEntry) })
-        Espresso.pressBack()
+        rig.back()
         shown("hours")
         // a dp either way: the list's own position, not the pixel the row is drawn at.
         val restored = eventually(5_000) { exists(owedRow) && abs((top(owedRow) - scrolled).value) <= 1f }
@@ -84,24 +70,24 @@ class AcrossTest {
     @Test fun afterAManualLeafChangeBackGoesToConversation() {
         rig.start("hours/owed-follows", link = "/todos")
         // follow, back, leaf, back: a leaf that appended to the trail would land on hours.
-        node(owedRow).performClick()
+        rig.tap(owedRow)
         shown("conversation")
         assertTrue("the follow did not reach the 09:12 reply", eventually(10_000) { exists(owedEntry) })
-        Espresso.pressBack()
+        rig.back()
         shown("hours")
-        node(tab("shelf")).performClick()
+        rig.tap(tab("shelf"))
         shown("shelf")
-        Espresso.pressBack()
+        rig.back()
         shown("conversation")
         // follow, leaf, back: a leaf that replaced only the trail's top would land on hours.
-        node(tab("hours")).performClick()
+        rig.tap(tab("hours"))
         shown("hours")
-        node(owedRow).performClick()
+        rig.tap(owedRow)
         shown("conversation")
         assertTrue("the second follow did not reach the 09:12 reply", eventually(10_000) { exists(owedEntry) })
-        node(tab("hours")).performClick()
+        rig.tap(tab("hours"))
         shown("hours")
-        Espresso.pressBack()
+        rig.back()
         shown("conversation")
     }
 
@@ -113,7 +99,7 @@ class AcrossTest {
         unfold("renew passport")
         // the unfold binds nothing; the about does.
         assertTrue("unfolding bound ${references()}", never(2_000) { references().isNotEmpty() })
-        reveal(hasContentDescription("write to jarvis about renew passport")).performClick()
+        rig.tap(reveal(hasContentDescription("write to jarvis about renew passport")))
         node(hasContentDescription("stop writing about renew passport"))
     }
 
@@ -121,7 +107,7 @@ class AcrossTest {
         rig.start("hours/about-binds", link = "/todos")
         about("renew passport")
         for (leaf in listOf("conversation", "shelf", "hours")) {
-            node(tab(leaf)).performClick()
+            rig.tap(tab(leaf))
             shown(leaf)
             // two seconds on each leaf, after it is shown.
             assertTrue("leafing to $leaf left ${references()}", never(2_000) { references() != listOf("stop writing about renew passport") })
@@ -139,9 +125,9 @@ class AcrossTest {
     @Test fun theDocketLeavesTheReference() {
         rig.start("hours/about-binds", link = "/todos")
         about("renew passport")
-        node(tab("conversation")).performClick()
+        rig.tap(tab("conversation"))
         shown("conversation")
-        node(docket).performClick()
+        rig.tap(docket)
         assertTrue("the docket left ${references()}", never(2_000) { references() != listOf("stop writing about renew passport") })
     }
 
@@ -150,9 +136,11 @@ class AcrossTest {
         about("renew passport")
         unfold("reply to the referee")
         val words = "can the booth do it before 16:00?"
-        node(hasSetTextAction() and (hasContentDescription("to jarvis") or hasText("to jarvis"))).performTextInput(words)
-        Espresso.closeSoftKeyboard()
-        reveal(hasContentDescription("write to jarvis about reply to the referee")).performClick()
+        val field = hasSetTextAction() and (hasContentDescription("to jarvis") or hasText("to jarvis"))
+        node(field)
+        rig.type(field, words)
+        rig.keyboardDown()
+        rig.tap(reveal(hasContentDescription("write to jarvis about reply to the referee")))
         val question = hasText("move these words from renew passport to reply to the referee?")
         node(question)
         node(hasContentDescription("move"))
@@ -160,7 +148,7 @@ class AcrossTest {
         // it for the question, and the spec says "as now"), so only a second binding is ruled out here.
         assertEquals(emptyList<String>(), references() - "stop writing about renew passport")
         // keep answers the question; the reference and the words stand as they were.
-        node(hasContentDescription("keep")).performClick()
+        rig.tap(hasContentDescription("keep"))
         assertTrue("keep left the question", eventually(5_000) { !exists(question) })
         assertTrue("keep left ${references()}", eventually(5_000) { references() == listOf("stop writing about renew passport") })
         node(hasSetTextAction() and hasText(words))
@@ -175,16 +163,17 @@ class AcrossTest {
     }
 
     // every bound reference's `remove`, by its spoken label.
-    private fun references() = rig.compose.onAllNodes(hasContentDescription("stop writing about ", substring = true))
-        .fetchSemanticsNodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+    private fun references() = rig.look {
+        rig.nodes(hasContentDescription("stop writing about ", substring = true)).flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+    }
 
     // unfolds [title], presses its about and waits until the foot binds it. whether about focuses the field is open
     // (spec §3 says nothing), and the index hides under the keyboard, so the keyboard is put down either way.
     private fun about(title: String) {
         unfold(title)
-        reveal(hasContentDescription("write to jarvis about $title")).performClick()
+        rig.tap(reveal(hasContentDescription("write to jarvis about $title")))
         node(hasContentDescription("stop writing about $title"))
-        Espresso.closeSoftKeyboard()
+        rig.keyboardDown()
     }
 
     private fun tab(name: String) = SemanticsMatcher("the $name tab") { node ->
@@ -198,18 +187,18 @@ class AcrossTest {
     }
 
     private fun unfold(title: String) {
-        reveal(todo(title)).performClick()
+        rig.tap(reveal(todo(title)))
         node(todo(title) and hasStateDescription("expanded"))
     }
 
     private fun shown(name: String) {
         val selected = eventually(10_000) { exists(tab(name) and isSelected()) }
-        val tabs = rig.compose.onAllNodes(isTab and isSelected()).fetchSemanticsNodes()
-            .map { it.config.getOrNull(SemanticsProperties.ContentDescription) }
+        val tabs = rig.look { rig.nodes(isTab and isSelected()).map { it.config.getOrNull(SemanticsProperties.ContentDescription) } }
         assertTrue("the index does not show $name; selected: $tabs", selected)
     }
 
-    private fun top(matcher: SemanticsMatcher): Dp = rig.compose.onNode(matcher).getUnclippedBoundsInRoot().top
+    private fun top(matcher: SemanticsMatcher): Dp =
+        rig.look { rig.nodes(matcher).single().let { with(it.layoutInfo.density) { it.positionInRoot.y.toDp() } } }
 
     // the row's top once it has held still for 300 ms.
     private fun restingTop(matcher: SemanticsMatcher): Dp {
@@ -228,36 +217,32 @@ class AcrossTest {
         return last
     }
 
-    private fun exists(matcher: SemanticsMatcher) = rig.compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+    private fun exists(matcher: SemanticsMatcher) = rig.look { rig.nodes(matcher).isNotEmpty() }
 
-    private fun node(matcher: SemanticsMatcher): SemanticsNodeInteraction {
-        assertTrue("no node ${matcher.description}", eventually(10_000) { exists(matcher) })
-        return rig.compose.onNode(matcher)
-    }
+    // waits for a node [matcher] matches.
+    private fun node(matcher: SemanticsMatcher) = assertTrue("no node ${matcher.description}", eventually(10_000) { exists(matcher) })
 
     // scrolls hours a fifth of the window at a time, as a thumb would, until [matcher] is composed, then brings it
     // whole into view. it swipes only once the index shows hours: swiping today's todo pane stalled the rig.
-    private fun reveal(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+    private fun reveal(matcher: SemanticsMatcher): SemanticsMatcher {
         shown("hours")
         repeat(12) {
-            if (eventually(1_000) { exists(matcher) }) return rig.compose.onNode(matcher).performScrollTo()
-            rig.compose.onRoot().performTouchInput { swipeUp(startY = height * 0.6f, endY = height * 0.4f, durationMillis = 600) }
+            if (eventually(1_000) { exists(matcher) }) {
+                rig.scrollTo(matcher)
+                return matcher
+            }
+            rig.root().let { rig.swipe(it.at(.5f, .6f), it.at(.5f, .4f), 600) }
         }
         throw AssertionError("no node ${matcher.description} after twelve swipes")
     }
 
-    private fun eventually(millis: Long, fact: () -> Boolean): Boolean = try {
-        rig.compose.waitUntil(millis, fact)
-        true
-    } catch (_: ComposeTimeoutException) {
-        false
-    }
+    private fun eventually(millis: Long, fact: () -> Boolean): Boolean = rig.within(millis, fact)
 
     // true when [fact] never held over the next [millis]: the window a negative claim is asserted over.
     private fun never(millis: Long, fact: () -> Boolean): Boolean {
         val end = SystemClock.elapsedRealtime() + millis
         var held = false
-        rig.compose.waitUntil(millis + 10_000) {
+        rig.waitUntil("$millis ms to pass", millis + 10_000) {
             held = held || fact()
             held || SystemClock.elapsedRealtime() >= end
         }

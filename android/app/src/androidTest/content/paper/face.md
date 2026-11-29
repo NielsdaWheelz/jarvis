@@ -36,8 +36,8 @@ strokes would cost legibility before they cut any bloom. strong 600 holds.
 | ink | light | dark | for |
 |---|---|---|---|
 | paper | `#f6f3ea` | `#141512` | the ground |
-| ink | `#1b1c19` | `#ece9dd` | words; sorts armed or current |
-| faded | `#63655c` | `#a0a297` | the second voice; inert sorts; leaves not shown |
+| ink | `#1b1c19` | `#ece9dd` | words; sorts armed, the shown leaf; a word control's rule |
+| faded | `#63655c` | `#a0a297` | the second voice; inert sorts; leaves not shown; words in flight |
 | rule | `#d9d6c8` | `#32342e` | hairlines, and nothing that must be seen |
 | rubric | `#a33b25` | `#ee9a83` | owed, and nothing else |
 | leaf | `#fcfaf4` | `#1c1d19` (proposed) | a plate's ground |
@@ -73,17 +73,16 @@ carries words to it.
 | ink on paper | 15.43 | 15.07 |
 | ink on wash | 13.21 | 12.88 |
 | ink at 65%, the stale wordmark | 5.11 | 6.89 |
-| ink at 58%, words in flight (spec §3) | **4.10, fails** | 5.72 |
+| ink at 58%, the first text's words in flight (not used) | **4.10, fails** | 5.72 |
 | rule on paper (not text) | 1.31 | 1.45 |
 | ink on the scrimmed leaf (inert, hidden) | 2.72 | 3.44 |
 | faded on a selection, ink at 8% over paper · leaf | 4.56 · 4.84 | 5.88 · 5.33 |
 
-every board ink passes. one value of the text fails: words in flight at 58%
-ink are 4.10:1 on light paper. the nearest alpha that passes is 62% (4.62:1;
-61% gives 4.49). proposed instead: faded, 5.34 · 7.08, which is what the
-`Play` board draws for the field in flight; one ink fewer, and no alpha to
-keep in step with two grounds. the text wins until the lead or the owner
-rules.
+every ink in use passes. the first text set words in flight at 58% ink,
+4.10:1 on light paper (62% would pass, at 4.62). the lead ruled faded
+instead, 5.34 · 7.08, which is what the `Play` board draws for the field in
+flight: no new ink, and no alpha to keep in step with two grounds. paper
+supplies nothing for it; the field sets its words in `inks.faded`.
 
 a selection is ink at 8% with ink handles: no board draws one, and 8% is the
 strongest tint under which faded words keep 4.5:1 on both grounds (12% gives
@@ -140,6 +139,14 @@ belongs to the finger and stays in dp. glyph marks are hidden from speech
   not on the spec's list of motions.
 - hairline: 1dp rule ink, under an apparatus entry and the find row, inside a
   table, along a plate's top edge, round a slip's extension cell.
+- a word control's rule: under each line of words that are a control, as
+  long as the line, in the words' ink, never rule ink (rule ink could not
+  show a press). 1.1dp at rest, 1.75dp pressed: a 24dp sort's hair and
+  stem. its top is the foot of the line box, .3155em under body's baseline
+  (literata's .308em descent and half the leading); g and y reach .23em, p
+  .216em, so it clears them by .085em, and it grows down. the words are
+  padded 1.75dp below so a pressed rule stays inside their bounds. measured
+  at 450dpi: 6px clear of p at font scale 1.0, 7px clear of g at 2.0.
 - after clear: the boundary's opener turns rule and its caption faded
   (0125).
 
@@ -162,5 +169,15 @@ belongs to the finger and stays in dp. glyph marks are hidden from speech
   "keep a copy", "page before", "page after" are spoken "add files" (the
   picker takes several), "keep a copy on this phone", "previous page", "next
   page".
-- words in flight: faded, proposed against the text's 58% (above).
 - a dark leaf and scrim, which no board draws.
+- the leaves not shown are faded and all hairline; the boards draw them
+  faded at full stems (the lead's ruling: state is shape).
+- words that are controls rest on a rule of their own ink; the `Play` and
+  `Night` boards set their consent choices bare (the lead's ruling: full-ink
+  words had no rest state for a press to show against).
+- the bound todo's `§` shows no pressed state; the `Hours` board marks it
+  `aria-pressed` (the lead's ruling: about is not a toggle).
+- an armed sort is ink wherever it stands; the `Writing` board draws a
+  slip's and the reference's remove faded. this follows sorts.md and has no
+  ruling yet; a caller can match the board with `Pressable` and `SortGlyph`
+  in faded.

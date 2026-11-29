@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
@@ -34,7 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -65,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -475,10 +479,11 @@ internal fun Line(modifier: Modifier = Modifier, ink: Color = inks.rule, weight:
 
 /**
  * a pressable thing, at least 48dp each way and spoken as [label] alone: words drawn inside are not read, so it is
- * found by its label, never its text. there is no ripple and no tween: [content] draws [pressed] itself, a sort
- * with `SortState.Pressed`, words in full ink. [selected] is set only on a leaf of the index, which makes it a
- * tab; compose offers accessibility no click on a selected tab. the one long press copies a link and is spoken
- * "copy link".
+ * found by its label, never its text. semantics a caller sets in [modifier] stay; only what is drawn inside is
+ * cleared. there is no ripple, no tween and no change of ink: [content] draws [pressed] itself as weight, a sort
+ * with `SortState.Pressed`, words by their rule's stem. [selected] is set only on a leaf of the index, which makes
+ * it a tab; compose offers accessibility no click on a selected tab. the one long press copies a link and is
+ * spoken "copy link".
  */
 @Composable
 internal fun Pressable(
@@ -524,10 +529,34 @@ internal fun Pressable(
     }
 }
 
-/** words that are a control: a consent choice, keep, discard, move. they rest in full ink, so a press adds nothing. */
+/**
+ * words that are a control: a consent choice, keep, discard, move. set in body, each line rests on a rule of its own
+ * ink, clear of the descenders, as long as the line: a hair at rest, a stem under the finger, the sorts' two
+ * weights. the rule is drawn, never laid out, so a press moves nothing; a row of two words holds still.
+ */
 @Composable
 internal fun WordButton(words: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Pressable(words, onClick, modifier) {
-        BasicText(words, Modifier.align(Alignment.CenterStart), type.body)
+    var set by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val ink = inks.ink
+    Pressable(words, onClick, modifier) { pressed ->
+        val weight = (if (pressed) StemWidth else HairWidth).dp
+        BasicText(
+            words,
+            Modifier
+                .align(Alignment.CenterStart)
+                .drawBehind {
+                    val lines = set ?: return@drawBehind
+                    // body's line box ends .3155em under its baseline (literata's .308em descent and half the
+                    // leading); g and y reach .23em, so a rule hung from the box's foot clears them by .085em.
+                    for (line in 0 until lines.lineCount) {
+                        val left = lines.getLineLeft(line)
+                        drawRect(ink, Offset(left, lines.getLineBottom(line)), Size(lines.getLineRight(line) - left, weight.toPx()))
+                    }
+                }
+                // room under the last line for the stem, so the rule lies inside the words' own bounds.
+                .padding(bottom = StemWidth.dp),
+            type.body,
+            onTextLayout = { set = it },
+        )
     }
 }

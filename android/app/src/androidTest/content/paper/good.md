@@ -23,21 +23,33 @@ each rule is checked by eye or by arithmetic. values: sorts.md, face.md.
 - **legible on its target.** 24dp alone, 20dp in a row of type, never less;
   centred in at least 48dp; ink within 3–21 of the grid, pressed too. bad:
   the boards' add, 44 wide.
-- **pressed is weight.** stems go to 2.2 at once and nothing else moves.
-  bad: a ripple, a tint, a tween.
+- **pressed is weight.** a sort's stems go to 2.2 at once; a word control's
+  rule goes from hair to stem; nothing else moves and no ink changes. bad:
+  a ripple, a tint, a tween; words that darken or embolden; a rule that
+  thickens upward into the descenders; keep nudging discard aside.
+- **a sort is an act, not a switch.** about binds the composer and shows no
+  bound state; the foot's reference row is the one statement of what is
+  bound. bad: a `§` held pressed beside the bound todo.
+- **a shown tab still speaks its act.** compose drops the click of a
+  selected tab, so where the shown leaf's tap does something, the act is a
+  named custom action. good: the shown conversation offers "next new reply",
+  else "latest". bad: an act talkback cannot reach.
 
 ## ink
 
 - **one red.** rubric is owed and nothing else. good: `¶` beside "which
   flight, 07:10 or 09:40?". bad: rubric on "could not save shown messages".
-- **faded is the second voice:** kinds, times, murmurs, notes, inert sorts.
-  bad: a consent choice in faded.
+- **faded is the second voice:** kinds, times, murmurs, notes, inert sorts,
+  leaves not shown, words in flight. bad: a consent choice in faded.
 - **words pass 4.5:1 on their own ground, in both schemes, measured.** good:
-  faded on paper, 5.34. bad: 58% ink in flight, 4.10.
-- **rule is decoration.** at 1.3:1 it is never the only cue. bad: a row
-  that admits to being pressable only by its underline.
+  faded on paper, 5.34, for words in flight. bad: 58% ink in flight, 4.10.
+- **rule ink is decoration.** at 1.3:1 it is never the only cue. a word
+  control's rule is the words' own ink, so its press can be seen. bad: a
+  row that admits to being pressable only by a rule-ink underline.
 - **state is shape and words before ink.** good: new filled, seen hollow,
-  owed a `¶` and "needs a reply". bad: an owed row known by its red alone.
+  owed a `¶` and "needs a reply"; the shown leaf with its stems beside
+  hairline leaves. bad: an owed row known by its red alone; a shown leaf
+  known by its ink alone, 2.89:1 against faded.
 
 ## type
 

@@ -18,6 +18,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -31,13 +34,15 @@ internal enum class Sort { Send, Add, Remove, Clear, Undo, Exit, Again, Find, Sa
 /** a sort stands alone at 24dp (foot, index, plate keys) and at 20dp in a row of type. it never grows with font scale. */
 internal enum class SortSize(val side: Dp) { Alone(24.dp), InRow(20.dp) }
 
-private const val HairWidth = 1.1f
+/** the nib's two weights, in grid units; a 24dp sort's grid unit is a dp. a pressable word's rule takes them too. */
+internal const val HairWidth = 1.1f
+internal const val StemWidth = 1.75f
 
 /**
- * a sort's state is its stems' weight, in grid units: hair-thin when inert, 1.75 at rest, 2.2 pressed. hairs
+ * a sort's state is its stems' weight, in grid units: hair-thin when inert, a stem at rest, 2.2 pressed. hairs
  * never change. the §, being type, takes the matching font weight.
  */
-internal enum class SortState(val stem: Float, val weight: Int) { Inert(HairWidth, 300), Rest(1.75f, 400), Pressed(2.2f, 600) }
+internal enum class SortState(val stem: Float, val weight: Int) { Inert(HairWidth, 300), Rest(StemWidth, 400), Pressed(2.2f, 600) }
 
 private enum class Nib { Stem, Hair }
 
@@ -141,9 +146,14 @@ internal fun SortButton(
 }
 
 /**
- * one of the index's three leaves, a tab. the [shown] leaf is ink and selected, the others faded; [label] never
- * says selected. [new] replies fill the conversation's lozenge and stand beside it in row type, which grows with
- * the font while the sort does not.
+ * one of the index's three leaves, a tab. the [shown] leaf is ink with its stems, the rest state, and selected;
+ * the others are faded and all hairline, the inert drawing, so the shown leaf differs by shape and not by ink
+ * alone. pressed, any leaf's stems go to 2.2. [label] never says selected. [new] replies fill the conversation's
+ * lozenge and stand beside it in row type and the leaf's ink, which grows with the font while the sort does not.
+ *
+ * compose offers accessibility no click on a selected tab. where the shown leaf's tap still does something, its
+ * caller names that act in [action] ("next new reply", "latest"), and the tap is offered under that name as a
+ * custom accessibility action too.
  */
 @Composable
 internal fun LeafSort(
@@ -153,14 +163,18 @@ internal fun LeafSort(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     new: Int = 0,
+    action: String? = null,
 ) {
     require(sort in Leaves) { "$sort is not a leaf" }
     require(new == 0 || (new > 0 && sort == Sort.Conversation)) { "only the conversation counts new replies" }
-    val ink = if (shown) inks.ink else inks.faded
-    Pressable(label, onClick, modifier, selected = shown) { pressed ->
+    val (ink, rest) = if (shown) inks.ink to SortState.Rest else inks.faded to SortState.Inert
+    val offered = if (action == null) modifier else modifier.semantics {
+        customActions = listOf(CustomAccessibilityAction(action) { onClick(); true })
+    }
+    Pressable(label, onClick, offered, selected = shown) { pressed ->
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-            Drawing(sort, ink, Modifier, SortSize.Alone, if (pressed) SortState.Pressed else SortState.Rest, filled = new > 0)
-            if (new > 0) BasicText("$new", style = type.row.copy(color = if (pressed) inks.ink else ink))
+            Drawing(sort, ink, Modifier, SortSize.Alone, if (pressed) SortState.Pressed else rest, filled = new > 0)
+            if (new > 0) BasicText("$new", style = type.row.copy(color = ink))
         }
     }
 }

@@ -16,12 +16,26 @@ type (slip, reference row, apparatus entry, folder row, find row). never
 smaller. always centred in a target of at least 48 × 48dp. sizes are dp: a
 sort does not grow with font scale.
 
-ink: ink when armed or current; faded when inert, or a leaf not shown.
-pressed: stems 2.2, hairs and ink unchanged, no ripple, no tween. the same
-indication serves the words that are controls (a consent choice, keep,
-discard, move): pressed, they snap to full ink. with a hardware keyboard,
-focus is a 1.5dp ink ring 2dp outside the target (the `Play` board's
-`focus-visible` rule).
+state is shape first, then ink. armed, a sort is ink with its stems (the
+rest state). inert, it is faded and all hairline: its stems drop to the
+hair, 1.1. the three leaves take the same two drawings: the shown leaf is
+ink with its stems; the others are faded and all hairline, so the shown
+leaf never differs by ink alone (ink against faded is 2.89:1 light, 2.13:1
+dark, under the 3:1 a state carried by luminance needs).
+
+pressed: stems 2.2, hairs and ink unchanged, no ripple, no tween, on any
+sort and any leaf, shown or not.
+
+the words that are controls (a consent choice, keep, discard, move) take
+the nib's two weights as a rule: each line rests on a rule of its own ink,
+as long as the line, hung from the foot of its line box, clear of the
+descenders; a hair (1.1dp) at rest, a stem (1.75dp) under the finger,
+growing down. the words never change ink or weight, and the rule is drawn,
+not laid out, so keep / discard side by side hold still while one is
+pressed. values in face.md, under lines.
+
+with a hardware keyboard, focus is a 1.5dp ink ring 2dp outside the target
+(the `Play` board's `focus-visible` rule).
 
 | name | spoken | strokes | meaning |
 |---|---|---|---|
@@ -56,9 +70,15 @@ sort does where it stands, and never changes what it does.
   beside it is row type (15), and scales with the font while the sort does
   not.
 - about: "write to jarvis about this todo", "… this work", "… this file",
-  "… this page".
-- the three leaves: the current one is ink and carries the selected state;
-  the label never says "selected" itself.
+  "… this page". it is an act, not a toggle: it shows no bound state, and
+  the bound todo's `§` looks like any other. the foot's reference row is the
+  one statement of what is bound.
+- the three leaves: the shown one is ink with its stems and carries the
+  selected state; the label never says "selected" itself. compose gives a
+  selected tab no click, so where the shown leaf's tap still acts, its
+  caller names the act and it is offered as a custom accessibility action
+  too. today that is the shown conversation alone: "next new reply" while
+  there is one to go to, else "latest".
 - a stale drive cursor's `again` restarts the listing; to the owner it is the
   same act, so it is still "try again".
 

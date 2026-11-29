@@ -1,0 +1,5 @@
+# existing calendar event mutations
+
+open · 2026-11-29. an existing event can acquire a guest after a solo read and before an update. google’s hosted mutation schema supplies no revision condition or participant predicate. jarvis returns `participant_condition_unavailable` before dispatch. the owner can edit in calendar. ordinary solo creation is available. [workspace contract](../decisions/0134-google-workspace-catchup.md) · [google update schema](https://developers.google.com/workspace/calendar/api/v3/reference/mcp/tools_list/update_event)
+
+a fixture that adds a guest between read and write reproduced the race in the old connector. the current connector issues zero mutations. opening unattended existing-event updates requires a provider-enforced check at mutation time and a passing race test. self-mode discovery also omitted `delete_event`; qualifying solo deletion requires that operation on the same enrolled route. [calendar tool matrix](https://developers.google.com/workspace/guides/mcp-server-tools#calendar_toolsets)

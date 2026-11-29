@@ -26,7 +26,6 @@ from jarvis.config import ConfigurationError
 
 EMBEDDING_MODEL: Final[Literal["text-embedding-3-small"]] = "text-embedding-3-small"
 EMBEDDING_DIMENSION: Final[Literal[1536]] = EMBEDDING_DIMENSIONS
-MAXIMUM_BATCH_SIZE: Final[int] = 100
 
 
 def _absolute(path: Path) -> Path:
@@ -195,7 +194,6 @@ class Settings(MemoryJobSettings):
     connector_encryption_secret: SecretStr = Field(default=SecretStr(""), repr=False)
     maps_api_key: SecretStr = Field(repr=False)
     brave_api_key: SecretStr = Field(repr=False)
-    maximum_batch_size: int = Field(default=20, ge=1, le=MAXIMUM_BATCH_SIZE)
     delivery_batch_size: int = Field(default=20, ge=1, le=100)
 
     @field_validator(
@@ -332,7 +330,6 @@ class Settings(MemoryJobSettings):
                         "JARVIS_FILE_SCRATCH_DIRECTORY", "/var/cache/jarvis/files"
                     )
                 ),
-                maximum_batch_size=positive_int("JARVIS_MAXIMUM_BATCH_SIZE", 20),
                 delivery_batch_size=positive_int("JARVIS_DELIVERY_BATCH_SIZE", 20),
             )
         except (ValidationError, ValueError) as exc:
@@ -342,6 +339,5 @@ class Settings(MemoryJobSettings):
 __all__ = [
     "EMBEDDING_DIMENSION",
     "EMBEDDING_MODEL",
-    "MAXIMUM_BATCH_SIZE",
     "Settings",
 ]

@@ -72,8 +72,7 @@ publish those exact dependency commits.
   entered and closed before the steer, and its output reached the next sample.
   summary disagreement, late draft activity, unrecorded input, unresolved
   callback, exhausted identity history and identity reuse fenced the terminal.
-  [interrupted reasoning](../issues/native-steer-interrupted-reasoning.md)
-  also fenced the terminal in stock's observed item sequence.
+  a stock reasoning item left open across the interrupt also fenced the terminal. adr 0134 removed mid-turn main steering.
 - **notices and inspection.** postgres verified four parks with one failure
   message and one matching push row, mixed retry/park, uncertain effects,
   rollback and restart, and two notices for two singleton transitions.

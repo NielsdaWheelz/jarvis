@@ -95,6 +95,10 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
   const back = document.getElementById("chat-bar");
   const slot = document.getElementById("presence-slot");
   const mark = document.getElementById("presence-mark");
+  const control = document.getElementById("owner-control");
+  const controlKey = "jarvis.home.pending-control";
+  let pending = JSON.parse(sessionStorage.getItem(controlKey) || "null");
+  let sending = false;
   const legend = document.getElementById("presence-legend");
   const description = document.getElementById("presence-description");
   const announcer = document.getElementById("presence-announcement");
@@ -174,6 +178,10 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
 
   function paint(confirmed = false) {
     const data = supported ? snapshot : null;
+    control.hidden = !data || stale;
+    control.disabled = sending;
+    control.textContent = pending ? (sending ? pending.kind : "retry " + pending.kind)
+      : data?.state === "paused" ? "resume" : "pause";
     const waiting = !receipt && receiptPending();
     const you = receipt ? { state: "queued", ahead: 0 } : waiting ? null : data?.you;
     const [shape, text, title, sentence] = headerState(data, you, stale, heard);
@@ -296,6 +304,30 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
     }
   }
 
+  control.addEventListener("click", async () => {
+    if (sending || control.hidden) return;
+    pending ??= { id: crypto.randomUUID(), kind: snapshot.state === "paused" ? "resume" : "pause" };
+    sessionStorage.setItem(controlKey, JSON.stringify(pending));
+    sending = true;
+    paint();
+    try {
+      const response = await request("/api/messages/" + pending.id, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ control: pending.kind }), signal: AbortSignal.timeout(6000),
+      });
+      if (!response.ok && response.status !== 409 && response.status !== 422) throw Error();
+      if (!response.ok) announcer.textContent = pending.kind + " was refused.";
+      pending = null;
+      sessionStorage.removeItem(controlKey);
+    } catch {
+      announcer.textContent = pending.kind + " receipt unavailable.";
+    } finally {
+      await read(true);
+      sending = false;
+      paint();
+    }
+  });
+
   mark.addEventListener("click", () => {
     if (mark.dataset.point !== "owed") {
       mark.focus({ preventScroll: true });
@@ -317,9 +349,10 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
     },
     place(narrow) {
       if (narrow && mark.parentElement !== back) {
-        back.append(mark, legend);
+        back.append(mark, control, legend);
       } else if (!narrow && mark.parentElement !== slot) {
         slot.append(mark);
+        slot.after(control);
         workspace.append(legend);
       }
     },

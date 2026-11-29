@@ -59,9 +59,6 @@ internal class HomeApi(context: Context) {
         request.header("Cache-Control", "no-store")
         request.header("X-Jarvis-Viewer-Contract", "one-main-v1")
         if (method != "GET" && method != "HEAD") request.header("Origin", Routes.origin)
-        if (method == "PUT" && url.pathSegments.size == 3 && url.pathSegments[1] == "messages") {
-            ShownReports.get(application).flush()
-        }
         var bearer = access.currentBearer() ?: throw SignInRequired()
         var response = execute(request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
         val report = method == "POST" && (path == "/api/shown" || path == "/api/shown/clear")
@@ -116,7 +113,17 @@ internal class HomeApi(context: Context) {
     suspend fun receipt(id: String): SubmissionReceipt? =
         read("/api/submissions/$id", timeoutMillis = 2_500)?.let(SubmissionReceipt::decode)
 
-    suspend fun submit(id: String, body: RequestBody): Pair<Int, SubmissionReceipt?> =
+    suspend fun submit(id: String, body: RequestBody): Pair<Int, SubmissionReceipt?> {
+        ShownReports.get(application).flush()
+        return putSubmission(id, body)
+    }
+
+    suspend fun submitControl(id: String, control: OwnerControl): Int {
+        val body = JSONObject().put("control", control.wire).toString().toRequestBody("application/json".toMediaType())
+        return putSubmission(id, body).first
+    }
+
+    private suspend fun putSubmission(id: String, body: RequestBody): Pair<Int, SubmissionReceipt?> =
         request("/api/messages/$id", "PUT", body, bufferReceipt = true).use {
             it.code to if (it.code == 200 || it.code == 201) SubmissionReceipt.decode(it.json()) else null
         }

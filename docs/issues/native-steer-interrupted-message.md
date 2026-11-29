@@ -80,12 +80,7 @@ missing or mismatched summary and a malformed application answer must still
 fail their respective checks. a steer acknowledgment alone proves no message
 was abandoned.
 
-close the protocol issue when an isolated stock/adapter journey interrupts an
-in-flight answer with a steer, handles the abandoned display item, and delivers
-the later complete answer exactly once. preserve the rejection of incomplete
-tools, unresolved callbacks and unproved finals. separately verify the installed
-recovery against the original four inputs, two action receipts and event id.
-the stopped multi-id release command only makes those inputs eligible again.
+adr 0106 qualified the historical item sequence. [adr 0134](../decisions/0134-google-workspace-catchup.md) removed main steering. the open obligation concerns the owner’s recorded disposition of the four installed inputs and their two original action receipts. the stopped multi-id release command only makes those inputs eligible again.
 
 [pinned provider guard](https://github.com/NielsdaWheelz/llm-calling/blob/1faa4912f13bd376eefbb1213c27a8015f4e1e9f/src/provider_runtime/agent_runtime/codex_sdk.py#L1910-L1937) ·
 [stock responses decoder](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/codex-api/src/sse/responses.rs#L550-L589) ·

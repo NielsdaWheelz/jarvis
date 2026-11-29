@@ -30,7 +30,6 @@ from jarvis.actions import ActionStore
 from jarvis.admission import JarvisOwner
 from jarvis.agent_control import AgentController
 from jarvis.agent_tools import agent_family
-from jarvis.attachment_sources import AttachmentSources
 from jarvis.attachment_tools import submission_family
 from jarvis.attachments import AttachmentStore
 from jarvis.connectors import GoogleTokenManager, MapsReadConnector
@@ -46,9 +45,8 @@ from jarvis.receipt_tools import receipt_family
 from jarvis.settings import Settings
 from jarvis.work import WorkStore
 from jarvis.work_tools import work_family
-from jarvis.workspace_blocks import WorkspaceBlocks
-from jarvis.workspace_consent import record_workspace_consent
-from jarvis.workspace_mcp import WorkspaceApprovals, WorkspaceError, WorkspaceMcpClient
+from jarvis.workspace_catalog import catalog_reads
+from jarvis.workspace_mcp import WorkspaceError, WorkspaceMcpClient
 from jarvis.workspace_quota import GmailQuota
 from jarvis.workspace_reads import (
     WorkspaceReadAccess,
@@ -58,9 +56,7 @@ from jarvis.workspace_reads import (
 from jarvis.workspace_write_models import DraftEditorStamp
 from jarvis.workspace_writes import WorkspaceWrites
 from jarvis.write_tools import (
-    calendar_write_family,
-    docs_write_family,
-    drive_write_family,
+    catalog_write_family,
     gmail_write_family,
 )
 
@@ -73,7 +69,6 @@ class ToolComposition:
     attachments: AttachmentStore
     mail_files: MailFiles
     google_read: WorkspaceReads
-    workspace_approvals: WorkspaceApprovals
     web_source_operation: Callable[[WebSearchInput], JsonObject | None]
 
 
@@ -92,22 +87,9 @@ def build_tool_composition(
     work: WorkStore,
     events: EventStore,
     event_admitted: Callable[[], Awaitable[bool]],
-    workspace_blocks: WorkspaceBlocks,
     editor_stamp: DraftEditorStamp | None = None,
 ) -> ToolComposition:
     enrollment = tokens.enrollment()
-    approvals = WorkspaceApprovals(
-        audit=partial(
-            record_workspace_consent,
-            owner.database,
-            owner.scope_id,
-            blocks=workspace_blocks,
-        )
-    )
-    approvals.provider_success = workspace_blocks.provider_success
-    approvals.notify_released = workspace_blocks.wake_released
-    workspace_blocks.approval_busy = approvals.busy
-    workspace_blocks.is_live_round = approvals.owns
     quota = (
         GmailQuota(owner.database, enrollment.project_id)
         if enrollment is not None
@@ -130,7 +112,6 @@ def build_tool_composition(
         google_api_http,
         credential=tokens.credential,
         debit=debit,
-        approvals=approvals,
         transfer_scratch=attachments.transfer_scratch,
     )
     tokens.on_grant_loss = workspace.invalidate
@@ -142,7 +123,6 @@ def build_tool_composition(
         access=workspace_access,
         subject=None if enrollment is None else enrollment.subject,
         drive_materialize=attachments.materialize,
-        workspace_blocks=workspace_blocks,
     )
     mail_files = MailFiles(
         google_read,
@@ -164,16 +144,12 @@ def build_tool_composition(
     workspace_writes = WorkspaceWrites(
         workspace,
         mail_files,
-        drive_sources=AttachmentSources(attachments, google_read),
         editor_stamp=draft_stamp,
     )
-    gmail_reads, calendar_reads, drive_reads, docs_reads = workspace_read_families(
-        google_read
-    )
+    gmail_reads, calendar_reads, drive_reads = workspace_read_families(google_read)
     gmail_writes = gmail_write_family(workspace_writes)
-    calendar_writes = calendar_write_family(workspace_writes)
-    drive_writes = drive_write_family(workspace_writes)
-    docs_writes = docs_write_family(workspace_writes)
+    native_reads = catalog_reads(workspace, google_read.grant_id, workspace_access)
+    native_writes = catalog_write_family(workspace_writes)
     maps = MapsReadConnector(
         client=maps_http,
         api_key=settings.maps_api_key.get_secret_value(),
@@ -197,11 +173,11 @@ def build_tool_composition(
                 )
                 for reads, writes in (
                     (gmail_reads, gmail_writes),
-                    (calendar_reads, calendar_writes),
-                    (drive_reads, drive_writes),
-                    (docs_reads, docs_writes),
+                    (native_reads, native_writes),
                 )
             ),
+            calendar_reads,
+            drive_reads,
             maps_family(maps),
             web_family(
                 search=bind_brave_web_search(
@@ -245,7 +221,6 @@ def build_tool_composition(
         attachments,
         mail_files,
         google_read,
-        approvals,
         partial(web_search_source_operation, policy=search_policy),
     )
 

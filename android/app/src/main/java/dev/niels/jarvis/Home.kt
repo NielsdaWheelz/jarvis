@@ -92,10 +92,46 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONException
 import org.json.JSONObject
+
+@Composable
+private fun PresenceControl(presence: Presence, api: HomeApi, status: (String?) -> Unit) {
+    var pending by rememberSaveable { mutableStateOf<OwnerControl?>(null) }
+    var id by rememberSaveable { mutableStateOf<String?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    if (!presence.hasReading) return
+    val control = pending ?: presence.control
+    TextButton(enabled = !sending, onClick = {
+        if (!sending) {
+            val submission = id ?: UUID.randomUUID().toString()
+            id = submission
+            pending = control
+            sending = true
+            status(null)
+            scope.launch {
+                try {
+                    when (api.submitControl(submission, control)) {
+                        200, 201 -> Unit
+                        409, 422 -> status("${control.wire} was refused.")
+                        else -> throw IOException()
+                    }
+                    id = null
+                    pending = null
+                } catch (_: IOException) {
+                    status("${control.wire} receipt unavailable.")
+                } finally {
+                    sending = false
+                    presence.requestChat(reload = true)
+                }
+            }
+        }
+    }) { Text(if (pending != null && !sending) "retry ${control.wire}" else control.wire) }
+}
 
 @Composable
 internal fun JarvisHome(
@@ -223,6 +259,7 @@ internal fun JarvisHome(
                     },
                     reveal = { revealPresence = it },
                 )
+                PresenceControl(presence, api) { localError = it }
                 val back = if (chat) closeChat else onBack
                 back?.let { TextButton(onClick = it) { Text("back") } }
                 val destinations = listOf("todos" to Route.Todos, "artifacts" to Route.Artifacts, "files" to Route.Files)
@@ -250,16 +287,13 @@ internal fun JarvisHome(
             PresenceDivider(presence, revealPresence)
             if (setupHome) PhoneSetupAction(phone, signIn)
             localError?.let { BodyStatus(it) }
-            if (!chat && route is Route.Message) WorkspaceApprovalPanel(api, authRevision)
             panes.SaveableStateProvider(if (chat) "chat" else "current") {
                 if (chat) Conversation(history, readPage, signIn, onNavigate, discuss, presence, refreshPresence,
                     dock = { pressed ->
                         ChatDock(drafts, focusDock, { focusDock = false }, requestedReference, { requestedReference = null }) { words ->
                             if (drafts.send(words, api, history)) pressed()
                         }
-                    }) {
-                    WorkspaceApprovalPanel(api, authRevision)
-                } else when (route) {
+                    }) else when (route) {
                     Route.Home -> Read("home", reload, signIn, api::selectedHome) { selected ->
                         LaunchedEffect(selected) { resolve(selected?.route() ?: Route.Todos) }
                         Pane { BodyStatus("opening home") }
@@ -293,7 +327,7 @@ private sealed interface ConversationEnd {
 private fun Conversation(
     history: ChatHistory, readPage: suspend (String?) -> ChatPage, signIn: () -> Unit,
     navigate: (Route) -> Unit, discuss: (DiscussionRef?) -> Unit, presence: Presence,
-    refresh: () -> Unit, dock: @Composable (() -> Unit) -> Unit, approvals: @Composable () -> Unit,
+    refresh: () -> Unit, dock: @Composable (() -> Unit) -> Unit,
 ) {
     val list = rememberLazyListState()
     val viewport = remember { ChatViewport() }
@@ -625,7 +659,6 @@ private fun Conversation(
                 contentDescription = announcement
             })
         }
-        approvals()
         dock {
             pinned = true
             held = null

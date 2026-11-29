@@ -2,10 +2,10 @@
 
 from uuid import UUID, uuid5
 
-from sqlalchemy import exists, insert, or_, select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from jarvis.db import home_notice, message, workspace_block
+from jarvis.db import home_notice, message
 from jarvis.fcm import FcmSender, NoticeKind, PushFailure
 from jarvis.ownership import Database
 from jarvis.phone import PhoneSlot
@@ -43,14 +43,7 @@ async def deliver_pending(
                         .join(message, message.c.id == home_notice.c.message_id)
                         .where(
                             home_notice.c.provider_id.is_(None),
-                            or_(
-                                message.c.source != "workspace_block",
-                                exists().where(
-                                    workspace_block.c.notice_anchor
-                                    == home_notice.c.message_id,
-                                    workspace_block.c.state == "needs_owner",
-                                ),
-                            ),
+                            message.c.source != "workspace_block",
                         )
                         .order_by(home_notice.c.created_at, home_notice.c.id)
                         .limit(limit)

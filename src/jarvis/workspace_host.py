@@ -25,12 +25,14 @@ from jarvis.db import (
 )
 from jarvis.messages import latest_control
 from jarvis.ownership import lock_conversation
+from jarvis.workspace_catalog import CATALOG_READ_IDS, CatalogRead
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_mcp import DRIVE_SCOPE, WorkspaceError
 from jarvis.workspace_reads import (
     DriveCursor,
     Token,
     WorkspaceReadAccess,
+    message_format,
     workspace_cursor_scope,
 )
 
@@ -59,9 +61,8 @@ _READ_CALLS: dict[str, tuple[str, dict[str, str]]] = {
         "download_file_content",
         {"fileId": "id", "exportMimeType": "export_type"},
     ),
-    "docs.read": ("get_document", {"documentId": "id"}),
 }
-WORKSPACE_READ_IDS = frozenset(map(ToolId, _READ_CALLS))
+WORKSPACE_READ_IDS = frozenset((*map(ToolId, _READ_CALLS), *CATALOG_READ_IDS))
 _access = ContextVar[WorkspaceReadAccess | None]("workspace_read", default=None)
 
 
@@ -115,7 +116,7 @@ class WorkspaceHost:
         arguments: dict[str, Any],
     ) -> NativeWorkspaceRead:
         if (
-            tool not in _READ_CALLS
+            tool not in WORKSPACE_READ_IDS
             or lineage.permit.scope_id != self.owner.scope_id
             or lineage.permit.owner_token != self.owner.token
         ):
@@ -123,7 +124,7 @@ class WorkspaceHost:
         grant = self.enrollment()
         if grant is None:
             raise WorkspaceError("grant_unavailable")
-        drive = tool.startswith(("drive.", "docs."))
+        drive = tool.startswith("drive.")
         attempt_id = UUID(lineage.attempt_id)
         input_ids = tuple(map(UUID, lineage.input_ids))
 
@@ -201,9 +202,54 @@ class WorkspaceHost:
 
         await require_current(None)
 
-        # Local MIME sections, offsets and projection digests can share one paid
-        # RAW fetch. A local list suffix can reread the same provider page too.
-        # Freeze the upstream resource and provider token before occupying the position.
+        if tool in CATALOG_READ_IDS:
+            product = arguments["product"]
+            if tool == "workspace.tools":
+                operation, target = "tools/list", {}
+            else:
+                call = CatalogRead.model_validate(arguments)
+                operation, target = call.name, call.arguments()
+            source = [str(grant.grant_id), product, operation, target]
+            # Native and typed reads of the same resource share the paid-read fence.
+            if tool == "workspace.read":
+                for typed, (wire_name, fields) in _READ_CALLS.items():
+                    if typed.partition(".")[0] == product and wire_name == operation:
+                        source = [
+                            str(grant.grant_id),
+                            typed,
+                            {key: target.get(key) for key in fields},
+                            target.get("pageToken"),
+                        ]
+                        break
+            source_digest = sha256(canonical_json_bytes(source)).hexdigest()
+
+            async def native_fence(
+                public: str,
+                selectors: dict[str, object],
+                service: str,
+                name: str,
+                wire: dict[str, object],
+            ) -> None:
+                if (public, selectors, service, name, wire) != (
+                    tool,
+                    arguments,
+                    product,
+                    operation,
+                    target,
+                ):
+                    raise WorkspaceError("workspace_read_outside_invocation")
+                await require_current(None)
+
+            return NativeWorkspaceRead(
+                lineage.invocation_id,
+                native_fence,
+                grant.grant_id,
+                source_digest,
+                require_current,
+            )
+
+        # A changed view or offset cannot escape an uncertain paid read of the
+        # same upstream resource. The wire representation is fenced separately.
         operation_name, target_fields = _READ_CALLS[tool]
         target = {key: arguments.get(field) for key, field in target_fields.items()}
         token = None
@@ -231,18 +277,18 @@ class WorkspaceHost:
             download_metadata = (
                 tool == "drive.download" and operation == "get_file_metadata"
             )
-            revision_metadata = tool == "drive.get" and operation == "get_file_revision"
             requested = {"fileId": target["fileId"]} if download_metadata else target
             if (
                 public != tool
                 or selectors != arguments
                 or product != tool.partition(".")[0]
-                or (
-                    operation != operation_name
-                    and not (download_metadata or revision_metadata)
-                )
-                or (revision_metadata and wire != target)
+                or (operation != operation_name and not download_metadata)
                 or wire.get("pageToken") != token
+                or (
+                    tool == "gmail.get_message"
+                    and wire.get("messageFormat")
+                    != message_format(arguments.get("section", "text"))
+                )
                 or any(wire.get(key) != value for key, value in requested.items())
                 or wire.get("includeTrash") is True
             ):

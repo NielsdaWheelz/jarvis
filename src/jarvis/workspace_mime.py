@@ -58,9 +58,7 @@ class Mail:
     partial: bool
 
 
-def parse_mail(
-    raw: object, identity: tuple[str, ...], draft_id: str | None = None
-) -> Mail:
+def mime_bytes(raw: object) -> bytes:
     if not isinstance(raw, str) or not raw:
         raise ValueError("raw message missing")
     if "\n" in raw and ":" in raw.partition("\n")[0]:
@@ -74,9 +72,19 @@ def parse_mail(
             > ATTACHMENT_MAX_BYTES
         ):
             raise OriginalTooLarge
-        content = raw.encode("utf-8")
-    else:
-        content = decode_gmail_body(raw)
+        return raw.encode("utf-8")
+    return decode_gmail_body(raw)
+
+
+def parse_mail(
+    raw: object, identity: tuple[str, ...], draft_id: str | None = None
+) -> Mail:
+    return parse_mime_bytes(mime_bytes(raw), identity, draft_id)
+
+
+def parse_mime_bytes(
+    content: bytes, identity: tuple[str, ...], draft_id: str | None
+) -> Mail:
     parsed = BytesParser(policy=policy.default).parsebytes(content)
     if not tuple(parsed.keys()):
         raise ValueError("invalid raw message")

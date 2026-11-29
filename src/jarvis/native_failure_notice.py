@@ -75,6 +75,9 @@ _OPENINGS = {
         "the model gave me a final answer i couldn't use."
     ),
     "the model request was not submitted": "i couldn't start the model request.",
+    "the model protocol needs repair": (
+        "i stopped after an unexpected response from the model host."
+    ),
     "the native provider did not complete this turn": (
         "the model didn't finish this turn."
     ),

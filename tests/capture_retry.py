@@ -64,6 +64,7 @@ from jarvis.memory_service import MemoryService
 from jarvis.memory_tools import compose_memory_catalog
 from jarvis.messages import InboundInsert, MessageStore
 from jarvis.native_journal import PostgresNativeJournal
+from jarvis.native_protocol import NATIVE_REQUEST_SCHEMA
 from jarvis.native_runtime import (
     _recover_native_note_saves,  # pyright: ignore[reportPrivateUsage]
     native_receipt_context,
@@ -173,7 +174,7 @@ async def check(url: str) -> None:
                         attempt_seq=1,
                         owner_epoch=str(owner.token),
                         request_fingerprint="a" * 64,
-                        request={},
+                        request={"schema_version": NATIVE_REQUEST_SCHEMA},
                         armed_at=datetime.now(UTC),
                         memory_admitted=True,
                     )

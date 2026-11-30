@@ -68,7 +68,7 @@ from provider_runtime.agent_runtime import (
 )
 from provider_runtime.agent_runtime.neon_control import NeonControlError
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, RowMapping, case, func, select, update
+from sqlalchemy import ColumnElement, RowMapping, case, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.selectable import CTE
@@ -2109,6 +2109,7 @@ async def _product_inputs(
     if attempt is not None and attempt["conversation_id"] != owner.scope_id:
         raise NativeDefect("product settlement is outside this conversation")
     inputs: dict[UUID, RowMapping] = {}
+    prior: dict[UUID, UUID] = {}
     for row in rows:
         if (
             row["source_conversation_id"] != owner.scope_id
@@ -2122,56 +2123,53 @@ async def _product_inputs(
             )
         ):
             continue
-        controlled = (
-            None
-            if attempt is None
-            else await connection.scalar(
-                select(message.c.id)
-                .where(
-                    message.c.source_conversation_id == owner.scope_id,
-                    message.c.control_sequence > attempt["control_sequence"],
-                    message.c.control_targets.contains([row["id"]]),
+        inputs[row["id"]] = row
+        previous = row["trace"].get("native_attempt_id")
+        if attempt is not None and previous is not None and previous != attempt_id:
+            prior[row["id"]] = UUID(previous)
+    if attempt is None or not inputs:
+        return attempt, inputs
+
+    # Controls target messages. Even a prepared later delivery may have reached
+    # the wire. The conversation lock keeps both sets stable during settlement.
+    candidates = literal(list(inputs), message.c.control_targets.type).any_()
+    control = message.alias("control")
+    controlled = (
+        select(message.c.id)
+        .join(control, control.c.control_targets.any(message.c.id))
+        .where(
+            message.c.id == candidates,
+            control.c.source_conversation_id == owner.scope_id,
+            control.c.control_sequence > attempt["control_sequence"],
+        )
+    )
+    redelivered = (
+        select(native_input_delivery.c.message_id)
+        .join(native_attempt, native_attempt.c.id == native_input_delivery.c.attempt_id)
+        .where(
+            native_input_delivery.c.message_id == candidates,
+            native_input_delivery.c.state != "rejected",
+            native_attempt.c.conversation_id == owner.scope_id,
+            native_attempt.c.attempt_seq > attempt["attempt_seq"],
+        )
+    )
+    revoked = set(await connection.scalars(controlled.union(redelivered)))
+    if prior:
+        prior_ids = literal(
+            list(set(prior.values())), message.c.control_targets.type
+        ).any_()
+        newer = set(
+            await connection.scalars(
+                select(native_attempt.c.id).where(
+                    native_attempt.c.id == prior_ids,
+                    native_attempt.c.attempt_seq > attempt["attempt_seq"],
                 )
-                .limit(1)
             )
         )
-        previous_id = row["trace"].get("native_attempt_id")
-        superseded = False
-        if (
-            attempt is not None
-            and previous_id is not None
-            and previous_id != attempt_id
-        ):
-            previous_sequence = await connection.scalar(
-                select(native_attempt.c.attempt_seq).where(
-                    native_attempt.c.id == UUID(previous_id)
-                )
-            )
-            superseded = (
-                previous_sequence is not None
-                and previous_sequence > attempt["attempt_seq"]
-            )
-        if attempt is not None and controlled is None and not superseded:
-            # Prepared may have reached the wire, even before confirmed delivery.
-            superseded = bool(
-                await connection.scalar(
-                    select(native_input_delivery.c.attempt_id)
-                    .join(
-                        native_attempt,
-                        native_attempt.c.id == native_input_delivery.c.attempt_id,
-                    )
-                    .where(
-                        native_input_delivery.c.message_id == row["id"],
-                        native_input_delivery.c.state != "rejected",
-                        native_attempt.c.conversation_id == owner.scope_id,
-                        native_attempt.c.attempt_seq > attempt["attempt_seq"],
-                    )
-                    .limit(1)
-                )
-            )
-        if controlled is None and not superseded:
-            inputs[row["id"]] = row
-    return attempt, inputs
+        revoked.update(
+            identifier for identifier, previous in prior.items() if previous in newer
+        )
+    return attempt, {key: row for key, row in inputs.items() if key not in revoked}
 
 
 async def _fail_inputs(

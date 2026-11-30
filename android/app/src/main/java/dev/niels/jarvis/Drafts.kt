@@ -23,8 +23,6 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.lang.ref.Reference
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -209,14 +207,9 @@ internal class Drafts private constructor(private val context: Context) {
         if (locked) throw DraftProblem(SettleEarlier)
         val count = uris.size + if (text != null) 1 else 0
         if (count > FileLimit - before.files.size) throw DraftProblem("at most ten files. remove a file first.")
-        val staging = withContext(NonCancellable) {
-            withContext(Dispatchers.IO) {
-                store.mkdirs()
-                Files.createTempDirectory(store.toPath(), ".incoming-").toFile()
-            }
-        }
         try {
             val added = withContext(Dispatchers.IO) {
+                store.mkdirs()
                 var remaining = BodyLimit - before.files.sumOf(DraftFile::size)
                 val firstSlot = (before.files.maxOfOrNull(DraftFile::slot) ?: -1) + 1
                 List(count) { index ->
@@ -224,7 +217,7 @@ internal class Drafts private constructor(private val context: Context) {
                     val uri = uris.getOrNull(index)
                     val isText = index == uris.size
                     val name = if (isText) "shared text.txt" else fileName(uri, slot, fromShare)
-                    val target = staging.resolve("file-$slot")
+                    val target = store.resolve("file-$slot")
                     val original = try {
                         val input = when {
                             isText -> checkNotNull(text).toByteArray(Charsets.UTF_8).inputStream()
@@ -248,43 +241,36 @@ internal class Drafts private constructor(private val context: Context) {
                 val current = checkNotNull(draft)
                 if (current.id != before.id || locked) throw DraftProblem(SettleEarlier)
                 val result = current.copy(files = current.files + added)
-                withContext(NonCancellable) {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            for (file in added.filter { it.sha256 != null }) {
-                                val name = "file-${file.slot}"
-                                Files.move(staging.resolve(name).toPath(), store.resolve(name).toPath(), ATOMIC_MOVE)
-                            }
-                            if (added.all { it.problem == null } && encode(result).contentLength() > BodyLimit) {
-                                throw DraftProblem("message and files exceed 90 mib")
-                            }
-                            write(result)
-                        } catch (e: IOException) {
-                            // The recovered manifest owns private bytes even after a write error.
-                            reclaim(load() ?: current)
-                            throw e
-                        }
-                    }
-                    draft = result
-                    problem = null
+                val tooLarge = withContext(Dispatchers.IO) {
+                    added.all { it.problem == null } && encode(result).contentLength() > BodyLimit
                 }
+                if (tooLarge) throw DraftProblem("message and files exceed 90 mib")
+                save(result)
+                problem = null
             }
-        } finally {
-            withContext(NonCancellable + Dispatchers.IO) { staging.deleteRecursively() }
+        } catch (error: Exception) {
+            // A manifest replacement can succeed before its readback fails.
+            withContext(NonCancellable + Dispatchers.IO) {
+                writes.withLock { reclaim(load() ?: before) }
+            }
+            throw error
         }
     }
 
     fun remove(slot: Int) {
         if (locked || copying > 0) return
         process.launch {
-            writes.withLock {
-                val current = draft ?: return@withLock
-                if (locked) return@withLock
-                try {
-                    save(current.copy(files = current.files.filterNot { it.slot == slot }), removeOld = true)
-                    problem = null
-                } catch (_: IOException) {
-                    problem = "could not remove this file"
+            // Reclamation must wait for any admitted copy to publish its slots.
+            originals.withLock {
+                writes.withLock edit@{
+                    val current = draft ?: return@edit
+                    if (locked) return@edit
+                    try {
+                        save(current.copy(files = current.files.filterNot { it.slot == slot }), removeOld = true)
+                        problem = null
+                    } catch (_: IOException) {
+                        problem = "could not remove this file"
+                    }
                 }
             }
         }

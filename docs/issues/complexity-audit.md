@@ -22,9 +22,9 @@ git grep -I -h -e '' 1085a37 -- . ':!docs/**' ':!README.md' ':!uv.lock' \
 
 the root readme defines the product contract. each event starts a turn with the same capabilities. the agent decides what to do. effects that send mail or change a calendar event involving another person require owner input. postgres holds product state. the provider runtime, agent kernel, tool library and universal memory library each own separate mechanisms. removing an adapter requires checking its entry point and its caller across that boundary.
 
-## size and product boundaries at `f26945f`
+## size and product boundaries at `f5ab81f`
 
-first-party source totals 73,232 lines, down 2,748 from `1085a37` and 58,036 above the 15,196 ceiling. the same command counted 71,934 at `b395bac` and 73,165 at `18dd85e`. the independent gmail attachment feature added 1,231 first-party lines between those commits. python and its session contract alone account for 44,907 lines at `f26945f`. [gmail attachment change](https://github.com/NielsdaWheelz/jarvis/pull/238)
+first-party source totals 72,859 lines, down 3,121 from `1085a37` and 57,663 above the 15,196 ceiling. the server python package and its session contract account for 44,419 lines. android including packaging accounts for 8,470 and the browser for 6,698. at their current size the two clients occupy 15,168 lines, leaving 28 for the rest of the system under the ceiling. the same count rose from 71,934 at `b395bac` to 73,165 at `18dd85e` when the independent gmail attachment feature added 1,231 first-party lines. [gmail attachment change](https://github.com/NielsdaWheelz/jarvis/pull/238)
 
 the owner intends to keep the native android reader. the personal subscriber is an optional route for owner-initiated chat and stays dormant pending live enrollment. both contribute to the size of the retained product. [android reader](../../android/app/src/main/java/dev/niels/jarvis/Plates.kt) · [subscriber qualification](antigravity-personal-live.md)
 

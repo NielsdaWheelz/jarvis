@@ -226,9 +226,9 @@ internal fun Foot(
                     if (draft != null && draft.files.isNotEmpty()) {
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = Gutter, end = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            for (file in draft.files) key(draft.id, file.slot) {
-                                val thumbnail by produceState<Bitmap?>(null, file.sha256) {
-                                    if (file.sha256 != null) value = drafts.thumbnail(file.slot)
+                            for (file in draft.files) key(draft.id, file) {
+                                val thumbnail by produceState<Bitmap?>(null) {
+                                    if (file.sha256 != null) value = drafts.thumbnail(file)
                                 }
                                 val note = file.problem ?: Formatter.formatShortFileSize(context, file.size).lowercase()
                                 Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {

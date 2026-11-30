@@ -56,7 +56,7 @@ internal const val SettleEarlier = "settle the earlier message first."
 internal const val ReceiptUnknown = "no receipt yet. retry is safe: it cannot arrive twice."
 internal enum class ReceiptCheck { Checking, Unavailable, Missing }
 
-internal data class DraftFile(
+internal class DraftFile(
     val slot: Int,
     val name: String,
     val size: Long,
@@ -209,14 +209,9 @@ internal class Drafts private constructor(private val context: Context) {
         if (locked) throw DraftProblem(SettleEarlier)
         val count = uris.size + if (text != null) 1 else 0
         if (count > FileLimit - before.files.size) throw DraftProblem("at most ten files. remove a file first.")
-        val staging = withContext(NonCancellable) {
-            withContext(Dispatchers.IO) {
-                store.mkdirs()
-                Files.createTempDirectory(store.toPath(), ".incoming-").toFile()
-            }
-        }
         try {
             val added = withContext(Dispatchers.IO) {
+                store.mkdirs()
                 var remaining = BodyLimit - before.files.sumOf(DraftFile::size)
                 val firstSlot = (before.files.maxOfOrNull(DraftFile::slot) ?: -1) + 1
                 List(count) { index ->
@@ -224,7 +219,7 @@ internal class Drafts private constructor(private val context: Context) {
                     val uri = uris.getOrNull(index)
                     val isText = index == uris.size
                     val name = if (isText) "shared text.txt" else fileName(uri, slot, fromShare)
-                    val target = staging.resolve("file-$slot")
+                    val target = store.resolve("file-$slot")
                     val original = try {
                         val input = when {
                             isText -> checkNotNull(text).toByteArray(Charsets.UTF_8).inputStream()
@@ -248,58 +243,49 @@ internal class Drafts private constructor(private val context: Context) {
                 val current = checkNotNull(draft)
                 if (current.id != before.id || locked) throw DraftProblem(SettleEarlier)
                 val result = current.copy(files = current.files + added)
-                withContext(NonCancellable) {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            for (file in added.filter { it.sha256 != null }) {
-                                val name = "file-${file.slot}"
-                                Files.move(staging.resolve(name).toPath(), store.resolve(name).toPath(), ATOMIC_MOVE)
-                            }
-                            if (added.all { it.problem == null } && encode(result).contentLength() > BodyLimit) {
-                                throw DraftProblem("message and files exceed 90 mib")
-                            }
-                            write(result)
-                        } catch (e: IOException) {
-                            // The recovered manifest owns private bytes even after a write error.
-                            reclaim(load() ?: current)
-                            throw e
-                        }
-                    }
-                    draft = result
-                    problem = null
+                val tooLarge = withContext(Dispatchers.IO) {
+                    added.all { it.problem == null } && encode(result).contentLength() > BodyLimit
                 }
+                if (tooLarge) throw DraftProblem("message and files exceed 90 mib")
+                save(result)
+                problem = null
             }
-        } finally {
-            withContext(NonCancellable + Dispatchers.IO) { staging.deleteRecursively() }
+        } catch (error: Exception) {
+            val selected = checkNotNull(draft)
+            withContext(NonCancellable + Dispatchers.IO) { reclaim(selected) }
+            throw error
         }
     }
 
     fun remove(slot: Int) {
         if (locked || copying > 0) return
         process.launch {
-            writes.withLock {
-                val current = draft ?: return@withLock
-                if (locked) return@withLock
-                try {
-                    save(current.copy(files = current.files.filterNot { it.slot == slot }), removeOld = true)
-                    problem = null
-                } catch (_: IOException) {
-                    problem = "could not remove this file"
+            // Reclamation must wait for any admitted copy to publish its slots.
+            originals.withLock {
+                writes.withLock edit@{
+                    val current = draft ?: return@edit
+                    if (locked) return@edit
+                    try {
+                        save(current.copy(files = current.files.filterNot { it.slot == slot }), removeOld = true)
+                        problem = null
+                    } catch (_: IOException) {
+                        problem = "could not remove this file"
+                    }
                 }
             }
         }
     }
 
-    suspend fun thumbnail(slot: Int): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun thumbnail(file: DraftFile): Bitmap? = withContext(Dispatchers.IO) {
         try {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(store.resolve("file-$slot"))) { decoder, info, _ ->
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(store.resolve("file-${file.slot}"))) { decoder, info, _ ->
                 val largest = maxOf(info.size.width, info.size.height)
                 if (largest > 144) decoder.setTargetSampleSize((largest + 143) / 144)
             }
         } catch (_: IOException) {
             null
         }
-    }
+    }.takeIf { draft?.files?.any { selected -> selected === file } == true }
 
     fun send(words: String, api: HomeApi, history: ChatHistory, onAccepted: () -> Unit): Boolean {
         val initial = draft ?: return false
@@ -500,17 +486,18 @@ internal class Drafts private constructor(private val context: Context) {
                 }
             })
         val bytes = data.toString().toByteArray(Charsets.UTF_8)
-        val stream = manifest.startWrite()
+        store.mkdirs()
+        val pending = store.resolve("draft.json.new")
         try {
-            stream.write(bytes)
-            stream.fd.sync()
-            manifest.finishWrite(stream)
-        } catch (e: IOException) {
-            manifest.failWrite(stream)
-            throw e
+            pending.outputStream().use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
+            }
+            Files.move(pending.toPath(), manifest.baseFile.toPath(), ATOMIC_MOVE)
+        } catch (error: IOException) {
+            pending.delete()
+            throw error
         }
-        // AtomicFile logs rename failures; acknowledge only the recovered bytes.
-        if (!manifest.readFully().contentEquals(bytes)) throw IOException("could not save this draft")
     }
 
     private fun Intent.sharedStreams(): List<Uri?> = when {

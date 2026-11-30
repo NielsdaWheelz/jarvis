@@ -404,6 +404,8 @@ internal fun Conversation(
             }
         }
         if (!loaded) history.latest.status("opening the conversation", polled = true)
+        if (history.latest.data?.covered != null && history.visibleRead.error != null)
+            history.visibleRead.status("checking earlier messages", polled = true)
         if (loaded) LazyColumn(
             state = list,
             modifier = Modifier.weight(1f).onGloballyPositioned { viewport.viewport = it }

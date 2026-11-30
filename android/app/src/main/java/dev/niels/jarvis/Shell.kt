@@ -199,6 +199,12 @@ internal fun Shell(
     val entered = rememberSaveable { mutableStateOf((top as? Route.Message)?.id) }
     val goTo = rememberSaveable { mutableStateOf((trail.leafRoute as? Route.Message)?.id) }
     val talk = remember(trail) { Talk(trail, entered, goTo) }
+    val checkVisible = settled && page == Page.Conversation && !drafts.locked
+    LaunchedEffect(checkVisible, history, talk, authRevision) {
+        if (checkVisible) snapshotFlow { history.latest.checked }.filterNotNull().collect {
+            history.refreshVisible(talk.onScreen)
+        }
+    }
     val pages = rememberSaveableStateHolder()
     val plates = rememberSaveableStateHolder()
     var plateNames by rememberSaveable { mutableStateOf(hashMapOf<String, String>()) }

@@ -117,6 +117,16 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.http.aclose)
 
+    async def test_inline_page_sizes_leave_attachment_whole(self):
+        for limit in (8192, 1):
+            with self.subTest(limit=limit):
+                selection = Message(
+                    message_id="fixture", section="attachment", part_id="1", limit=limit
+                )
+                page = await self.reads.read("gmail.get_message", selection)
+                self.assertEqual(Path(page.attachment.path).read_bytes(), CONTENT)
+                self.assertEqual(page.attachment.size, len(CONTENT))
+
     async def test_provider_bytes_and_explicit_owner_download(self):
         page = await self.reads.read("gmail.get_message", Message(message_id="fixture"))
         self.assertEqual(page.envelope.attachment_count, 1)

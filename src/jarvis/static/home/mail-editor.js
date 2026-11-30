@@ -185,14 +185,11 @@ export function openEditor(panel, path, original, digest, request) {
     timeout,
     saveDue = 0;
   let inFlight = null,
-    sending = false,
-    reviewing = false,
-    approval = null,
+    phase = "idle",
     blocked = false,
-    reading = false,
     picking = false,
     closed = false;
-  const dirty = () => generation !== confirmed || picking || Boolean(inFlight) || sending;
+  const dirty = () => generation !== confirmed || picking || Boolean(inFlight);
   function notice(text) {
     status.textContent = text;
   }
@@ -232,16 +229,16 @@ export function openEditor(panel, path, original, digest, request) {
     return result;
   }
   function controls() {
-    const frozen = sending || reviewing || Boolean(approval);
-    form.hidden = !live || Boolean(approval);
+    const frozen = phase !== "idle" && phase !== "reading";
+    form.hidden = !live || phase === "approval";
     form.disabled = frozen || blocked;
-    actions.hidden = Boolean(approval);
-    send.disabled = frozen || reading || blocked || (live && !validSend());
-    edit.disabled = reading || frozen || blocked;
+    actions.hidden = phase === "approval";
+    edit.disabled = phase !== "idle" || blocked;
+    send.disabled = edit.disabled || (live && !validSend());
   }
   function schedule() {
     stopTimer();
-    if (!live || !dirty() || closed || blocked || sending || inFlight || picking || reviewing || approval)
+    if (!live || !dirty() || closed || blocked || phase !== "idle" || inFlight || picking)
       return;
     if (!navigator.onLine) {
       notice("changes only on this device");
@@ -253,7 +250,7 @@ export function openEditor(panel, path, original, digest, request) {
       notice(e.message);
       return;
     }
-    timeout = setTimeout(() => start("save"), Math.max(0, saveDue - Date.now()));
+    timeout = setTimeout(() => write(), Math.max(0, saveDue - Date.now()));
   }
   function changed() {
     generation++;
@@ -383,8 +380,8 @@ export function openEditor(panel, path, original, digest, request) {
   const send = button("review send", () => (live ? reviewSend() : activate("send")));
   actions.append(edit, send);
   async function activate(kind) {
-    if (closed || reading || blocked || sending) return;
-    reading = true;
+    if (closed || blocked || phase !== "idle") return;
+    phase = "reading";
     controls();
     notice("checking gmail…");
     try {
@@ -402,29 +399,29 @@ export function openEditor(panel, path, original, digest, request) {
       openForm(data);
       notice("");
       if (kind === "send" && !document.hidden) {
-        reading = false;
+        phase = "idle";
         await reviewSend();
       }
     } catch (e) {
       if (!closed) notice(e.message);
     } finally {
-      reading = false;
+      if (phase === "reading") phase = "idle";
       controls();
     }
   }
   async function reviewSend() {
-    if (closed || blocked || reading || sending || picking || reviewing || approval || document.hidden)
+    if (closed || blocked || phase !== "idle" || picking || document.hidden)
       return;
     if (!navigator.onLine) {
       notice("connect to review the gmail draft.");
       return;
     }
     stopTimer();
-    reviewing = true;
+    phase = "reviewing";
     controls();
     try {
       if (inFlight && !(await inFlight)) return;
-      if (generation !== confirmed && !(await start("save"))) return;
+      if (generation !== confirmed && !(await write())) return;
       if (closed || blocked || document.hidden) return;
       if (!validSend()) {
         notice("add a recipient to send.");
@@ -446,7 +443,7 @@ export function openEditor(panel, path, original, digest, request) {
         notice(explanation({ reason: "send_review_unavailable" }));
         return;
       }
-      approval = decision;
+      phase = "approval";
       const card = approvalForm({
         label: "send approval",
         prompt: decision.prompt,
@@ -454,11 +451,11 @@ export function openEditor(panel, path, original, digest, request) {
         details: review(draft, false, (file) => filePath(file, draft.version)),
         choices: decision.choices,
         async answer(choice) {
-          if (closed || approval !== decision) return true;
-          approval = null;
+          if (closed || !choices.contains(card)) return true;
+          phase = "idle";
           choices.replaceChildren();
           controls();
-          if (choice === "approve") await start("send", decision);
+          if (choice === "approve") await write(decision);
           else send.focus();
           return true;
         },
@@ -469,7 +466,7 @@ export function openEditor(panel, path, original, digest, request) {
     } catch (e) {
       if (!closed) notice(e.message);
     } finally {
-      reviewing = false;
+      if (phase === "reviewing") phase = "idle";
       if (!closed) {
         controls();
         schedule();
@@ -566,7 +563,7 @@ export function openEditor(panel, path, original, digest, request) {
           redrawFiles();
           generation++;
           controls();
-          await start("save");
+          await write();
         }
       } catch (e) {
         if (!closed) notice(e.message);
@@ -703,9 +700,9 @@ export function openEditor(panel, path, original, digest, request) {
     blocked = false;
     controls();
     // A definite rejection leaves edits intact. Explicit retry also covers going offline.
-    if (live && generation !== confirmed) checkAgain("save changes", () => start("save"));
+    if (live && generation !== confirmed) checkAgain("save changes", () => write());
   }
-  async function perform(kind, decision) {
+  async function perform(kind, decision, desired) {
     const prior = [...files],
       writing = generation,
       id = decision?.operation_id ?? crypto.randomUUID();
@@ -716,7 +713,7 @@ export function openEditor(panel, path, original, digest, request) {
       options = post({ choice: "approve" });
     } else {
       const formData = new FormData();
-      formData.append("command", JSON.stringify(command()));
+      formData.append("command", JSON.stringify(desired));
       for (const entry of prior) if (entry.local) formData.append("file", entry.local, entry.name);
       endpoint = op;
       options = { method: "PUT", body: formData };
@@ -803,45 +800,36 @@ export function openEditor(panel, path, original, digest, request) {
       return await recover();
     }
   }
-  async function start(kind, decision = null) {
-    if (closed || blocked || reading || sending || picking || (kind === "save" && inFlight)) return;
+  async function write(decision = null) {
+    if (closed || blocked || picking || inFlight) return;
     stopTimer();
     if (!navigator.onLine) {
-      notice(kind === "send" ? "connect, then review the email again." : "changes only on this device");
+      notice(decision ? "connect, then review the email again." : "changes only on this device");
       return;
     }
-    try {
-      if (decision === null) command();
-    } catch (e) {
-      notice(e.message);
+    if (decision && document.hidden) {
+      notice("review and approve the email again.");
       return;
     }
-    if (kind === "send") {
-      if (!decision) return;
-      sending = true;
-      controls();
-    }
-    choices.replaceChildren();
+    let saved = false;
     try {
-      // While sending, controls stay frozen. Only an earlier confirmed save can rebind its files.
-      if (inFlight && !(await inFlight)) return;
-      if (closed || blocked || !navigator.onLine) return;
-      if (kind === "send" && document.hidden) {
-        notice("review and approve the email again.");
-        return;
+      const desired = decision ? null : command();
+      if (decision) {
+        phase = "sending";
+        controls();
       }
-      notice(kind === "send" ? "sending…" : "saving…");
-      const work = perform(kind, decision);
-      inFlight = work;
-      const saved = await work;
-      if (inFlight === work) inFlight = null;
-      if (saved && generation !== confirmed && !sending) schedule();
+      choices.replaceChildren();
+      notice(decision ? "sending…" : "saving…");
+      inFlight = perform(decision ? "send" : "save", decision, desired);
+      saved = await inFlight;
       return saved;
     } catch (e) {
       if (!closed) notice(e.message);
     } finally {
-      if (kind === "send") sending = false;
+      inFlight = null;
+      if (decision) phase = "idle";
       if (!closed) controls();
+      if (saved && generation !== confirmed) schedule();
     }
   }
   function beforeLeave(e) {
@@ -855,8 +843,8 @@ export function openEditor(panel, path, original, digest, request) {
     if (dirty()) notice("changes only on this device");
   }
   function online() {
-    if (dirty() && !blocked && !inFlight && !sending)
-      checkAgain("save changes", () => start("save"));
+    if (dirty() && !blocked && !inFlight && phase === "idle")
+      checkAgain("save changes", () => write());
   }
   window.addEventListener("beforeunload", beforeLeave);
   window.addEventListener("offline", offline);

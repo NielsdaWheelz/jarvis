@@ -62,8 +62,9 @@ class EditorFailure(Exception):
 def mail_failure(err: MailError) -> EditorFailure:
     reason = err.reason
     status = {
-        "reconnect_required": 403,
-        "permission_denied": 403,
+        # The viewer treats 401/403 as loss of access to the home itself.
+        "reconnect_required": 424,
+        "permission_denied": 424,
         "draft_missing": 410,
         "too_large": 413,
         "rate_limited": 429,

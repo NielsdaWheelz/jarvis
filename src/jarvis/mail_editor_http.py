@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator
 from uuid import UUID
 
 from fastapi import APIRouter, Request
@@ -13,11 +13,11 @@ from starlette.formparsers import MultiPartException
 from starlette.responses import JSONResponse, Response
 
 from jarvis.home_file_content import download_headers, media_type
+from jarvis.home_reads import eligible_draft
 from jarvis.home_uploads import CompleteMultipartParser
 from jarvis.mail_editor import (
     EditCommand,
     EditorFailure,
-    EditorTarget,
     FileParts,
     MailEditor,
     ResolveSave,
@@ -31,7 +31,9 @@ from jarvis.mail_files import (
     MailFile,
     canonical_media_type,
 )
+from jarvis.mail_revisions import EditableDraft
 from jarvis.owner_gmail import MailError
+from jarvis.ownership import Database
 
 # Includes the escaped JSON envelope. MIME limits apply separately after construction.
 _COMMAND_LIMIT = 1024 * 1024
@@ -113,12 +115,13 @@ async def _command(request: Request) -> tuple[EditCommand, FileParts]:
 
 
 def build_mail_editor_router(
-    editor: MailEditor, resolve: Callable[[UUID, UUID], Awaitable[EditorTarget | None]]
+    editor: MailEditor, database: Database, scope: str
 ) -> APIRouter:
     router = APIRouter(prefix="/api/mail/{message_id}/draft/{create_action_id}")
 
-    async def target(message_id: UUID, create_action_id: UUID) -> EditorTarget:
-        value = await resolve(message_id, create_action_id)
+    async def target(message_id: UUID, create_action_id: UUID) -> EditableDraft:
+        async with database.connect() as conn:
+            value = await eligible_draft(conn, scope, message_id, create_action_id)
         if value is None:
             raise EditorFailure(404, "unknown_draft")
         return value

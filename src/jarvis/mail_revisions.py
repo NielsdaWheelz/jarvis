@@ -8,8 +8,9 @@ from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from jarvis.actions import ActionPersistenceDefect, StoredAction
+from jarvis.actions import ActionPersistenceDefect, StoredAction, recorded_action
 from jarvis.gmail_drafts import (
     VerifiedDraft,
     content_digest,
@@ -29,6 +30,18 @@ from jarvis.write_tools import (
     GmailRevision,
     GmailSnapshot,
 )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EditableDraft:
+    account: str
+    google_sub: str
+    draft_id: str
+    thread_id: str
+    epoch: UUID
+    quote: str | None
+    draft_message_id: str
+    draft_raw_digest: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +71,16 @@ class _HistoricalSend(BaseModel):
     snapshot: GmailSnapshot
 
 
+async def read_verified_compose(
+    connection: AsyncConnection, action_id: UUID
+) -> VerifiedCompose | None:
+    """Read the evidence for a compose action already selected by its caller."""
+    stored = await recorded_action(connection, action_id)
+    if stored is None:
+        raise ActionPersistenceDefect("saved draft action disappeared")
+    return verified_compose(stored)
+
+
 def verified_compose(stored: StoredAction) -> VerifiedCompose | None:
     """Shared proof for final settlement and later inspection of the saved link."""
     revision = stored.execution_contract.implementation_revision
@@ -70,9 +93,11 @@ def verified_compose(stored: StoredAction) -> VerifiedCompose | None:
         return None
     result = stored.result or {}
     try:
-        frozen = FrozenWorkspaceWrite.model_validate(
-            stored.execution_contract.as_json().get("workspace")
-        )
+        frozen = stored.workspace_effect
+        if frozen is None:
+            frozen = FrozenWorkspaceWrite.model_validate(
+                stored.execution_contract.as_json().get("workspace")
+            )
         compose = frozen.effect
         if not isinstance(compose, FrozenCompose) or compose.tool != stored.tool_name:
             raise ValueError("wrong compose effect")

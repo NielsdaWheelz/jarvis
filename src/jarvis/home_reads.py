@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
@@ -21,12 +20,13 @@ from jarvis.citation_sources import source_is_available
 from jarvis.db import action, attachment, message, work
 from jarvis.home_pages import HomePages
 from jarvis.mail_revisions import (
+    EditableDraft,
     VerifiedCompose,
     VerifiedWorkspaceDraft,
     inspect_revision,
     integrity_failure,
+    read_verified_compose,
     unavailable_revision,
-    verified_compose,
 )
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_history import PROPOSAL_REVISIONS
@@ -460,10 +460,7 @@ async def draft_for_request(
     )
     if candidate is None:
         return None
-    stored = await recorded_action(connection, candidate)
-    if stored is None:
-        raise ActionPersistenceDefect("saved draft action disappeared")
-    return verified_compose(stored)
+    return await read_verified_compose(connection, candidate)
 
 
 async def visible_message(
@@ -944,24 +941,12 @@ async def _discard_revision(
     return reading if reading["status"] == "complete" else None
 
 
-@dataclass(frozen=True, slots=True)
-class EligibleDraft:
-    account: str
-    google_sub: str
-    draft_id: str
-    draft_message_id: str
-    draft_raw_digest: str
-    thread_id: str
-    epoch: UUID
-    quote: str | None
-
-
 async def eligible_draft(
     connection: AsyncConnection, scope: str, message_id: UUID, create_action_id: UUID
-) -> EligibleDraft | None:
-    origin = await connection.scalar(
+) -> EditableDraft | None:
+    linked = await connection.scalar(
         text(f"""
-            SELECT d.item->>'request_id'
+            SELECT true
             FROM message m CROSS JOIN LATERAL ({_DRAFT_REFS}) d
             WHERE m.id=:message_id AND m.source_conversation_id=:scope
               AND d.item->>'create_action_id'=CAST(:action_id AS uuid)::text
@@ -973,9 +958,9 @@ async def eligible_draft(
             "mail_implementation": WORKSPACE_MAIL_IMPLEMENTATION,
         },
     )
-    if origin is None:
+    if not linked:
         return None
-    evidence = await draft_for_request(connection, UUID(origin), create_action_id)
+    evidence = await read_verified_compose(connection, create_action_id)
     if not isinstance(evidence, VerifiedWorkspaceDraft):
         return None
     receipt, stamp = evidence.receipt, evidence.compose.editor
@@ -986,15 +971,15 @@ async def eligible_draft(
         or receipt.new_digest is None
     ):
         return None
-    return EligibleDraft(
-        receipt.account,
-        stamp.google_sub,
-        receipt.new_draft_id,
-        receipt.new_message_id,
-        receipt.new_digest,
-        receipt.new_thread_id,
-        stamp.epoch,
-        evidence.quote,
+    return EditableDraft(
+        account=receipt.account,
+        google_sub=stamp.google_sub,
+        draft_id=receipt.new_draft_id,
+        draft_message_id=receipt.new_message_id,
+        draft_raw_digest=receipt.new_digest,
+        thread_id=receipt.new_thread_id,
+        epoch=stamp.epoch,
+        quote=evidence.quote,
     )
 
 

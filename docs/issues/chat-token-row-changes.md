@@ -1,20 +1,17 @@
-# the chat token misses changes to older rows
+# older chat rows can stay stale on android
 
-`conversation_token` (`src/jarvis/home_reads.py`) hashes the newest chat
-row's time and id and the row count. changing an existing row's proposal
-status, draft editability or file state can leave all three inputs unchanged.
+the chat token uses the newest message's time and id and the row count.
+filing an older attachment or withdrawing its source grant can leave all
+three unchanged. android re-reads retained pages on a changed presence
+response or resume. an open phone can keep showing the former control
+until either event. the source endpoint checks the current grant on access.
 
-impact: an older row can show a stale status while the owner keeps the
-conversation open.
+the browser now rechecks exposed older message ids on its foreground
+poll when the host advertises that read. an installed browser with 513
+messages reproduced the stale file and grant independently. both refreshed
+on the next poll, with the same token, selected text and scroll position.
+a retained browser on a previous release uses that host's existing reads.
 
-mitigation in that cut (owner ruling, 2026-11-28): android re-reads its
-retained pages whenever a presence read returns 200, and on resume as before.
-this covers changes that also change presence state. the rest stay stale on
-the open phone until the next presence change or resume: a file filed after the turn has gone idle, for example, or a
-projection changed from another device. web polls its visible canvas and is not
-affected in the same way; unverified for its chat sidebar.
-
-resolved when the token changes with any change to a chat row's projected
-state, and both clients need no second trigger. there is no single "updated"
-mark across message, proposal, draft and workspace-block state today, so this
-needs a schema decision.
+resolved when an open android conversation reflects both changes in exposed
+older rows through the normal refresh cycle, including after returning to
+the conversation, while preserving scroll, selection and shown receipts.

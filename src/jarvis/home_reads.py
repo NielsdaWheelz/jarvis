@@ -437,28 +437,29 @@ async def draft_for_request(
     return await read_verified_compose(connection, candidate)
 
 
-async def visible_message(
+async def visible_messages(
     connection: AsyncConnection,
     scope: str,
-    identifier: UUID,
+    identifiers: list[UUID],
     *,
     editor_epoch: UUID | None = None,
     source_grant: WorkspaceEnrollment | None = None,
-) -> Record | None:
+) -> list[Record | None]:
     result = await connection.execute(
-        text(_MESSAGES + " AND m.id=:id"),
+        text(_MESSAGES + " AND m.id = ANY(CAST(:ids AS uuid[]))"),
         {
             "scope": scope,
-            "id": identifier,
+            "ids": identifiers,
             "mail_implementation": WORKSPACE_MAIL_IMPLEMENTATION,
             "editor_epoch": str(editor_epoch) if editor_epoch else None,
         },
     )
-    row = result.mappings().one_or_none()
-    if row is None:
-        return None
-    proposals = await _proposals(connection, scope, [identifier])
-    return _chat_item(row, proposals[identifier], source_grant)
+    rows = result.mappings().all()
+    proposals = await _proposals(connection, scope, [row["id"] for row in rows])
+    items = {
+        row["id"]: _chat_item(row, proposals[row["id"]], source_grant) for row in rows
+    }
+    return [items.get(identifier) for identifier in identifiers]
 
 
 async def artifact_discussion(

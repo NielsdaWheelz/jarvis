@@ -509,7 +509,18 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     olderStale(total) {
       return total < articles().filter((node) => known.get(node.dataset.messageId)?.new).length;
     },
-    beforeLayoutChange() {
+    beforeLayoutChange(removed = []) {
+      for (const id of removed) {
+        for (const entries of [known, owed, samples, marks, reports, arrivals]) entries.delete(id);
+        if (boundary?.id === id) {
+          boundary = null;
+          separator.remove();
+        }
+        if (pendingClear?.id === id) {
+          clearTimeout(pendingClear.timeout);
+          pendingClear = null;
+        }
+      }
       for (const state of samples.values()) state.visible = [];
     },
     remember,

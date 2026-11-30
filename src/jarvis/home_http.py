@@ -46,7 +46,7 @@ from jarvis.home_reads import (
     shown_totals,
     source_slot,
     todo_results,
-    visible_message,
+    visible_messages,
 )
 from jarvis.home_uploads import attachment_response, read_submission
 from jarvis.mail_editor import MailEditor
@@ -92,7 +92,7 @@ class Submit(Protocol):
     ) -> tuple[UUID, bool]: ...
 
 
-class _ShownReport(BaseModel):
+class _MessageIds(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     ids: list[CanonicalUUID] = Field(min_length=1, max_length=200)
@@ -324,6 +324,7 @@ def create_home_app(
                         .limit(1)
                     )
                 ) is not None
+            result["visible_message_projection"] = True
             result["workspace_approval"] = (
                 workspace_approvals.pending() if workspace_approvals else None
             )
@@ -331,7 +332,9 @@ def create_home_app(
         return result
 
     async def receipt(conn: AsyncConnection, identifier: UUID) -> dict[str, Any]:
-        row = await visible_message(conn, scope, identifier, editor_epoch=editor_epoch)
+        (row,) = await visible_messages(
+            conn, scope, [identifier], editor_epoch=editor_epoch
+        )
         if row is None:
             raise HTTPException(503, "message unavailable")
         return {"id": identifier, "message": row}
@@ -340,7 +343,7 @@ def create_home_app(
         async with database.connect() as conn:
             return await shown_totals(conn, scope)
 
-    async def report_shown(body: _ShownReport) -> Response:
+    async def report_shown(body: _MessageIds) -> Response:
         async with database.begin() as conn:
             await record_shown(conn, scope, body.ids)
         return Response(status_code=204)
@@ -351,11 +354,21 @@ def create_home_app(
                 raise HTTPException(422, "clear requires a tracked message")
         return Response(status_code=204)
 
+    async def message_projection(body: _MessageIds) -> list[dict[str, Any] | None]:
+        grant = await source_grant()
+        async with database.connect() as conn:
+            await conn.execute(
+                text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            )
+            return await visible_messages(
+                conn, scope, body.ids, editor_epoch=editor_epoch, source_grant=grant
+            )
+
     async def one_message(identifier: UUID) -> dict[str, Any]:
         grant = await source_grant()
         async with database.connect() as conn:
-            row = await visible_message(
-                conn, scope, identifier, editor_epoch=editor_epoch, source_grant=grant
+            (row,) = await visible_messages(
+                conn, scope, [identifier], editor_epoch=editor_epoch, source_grant=grant
             )
         if row is None:
             raise HTTPException(404)
@@ -526,6 +539,7 @@ def create_home_app(
         methods=["POST"],
     )
     app.add_api_route("/api/messages/{identifier}", one_message, methods=["GET"])
+    app.add_api_route("/api/messages/visible", message_projection, methods=["POST"])
     app.add_api_route("/api/shown", shown, methods=["GET"])
     app.add_api_route("/api/shown", report_shown, methods=["POST"], status_code=204)
     app.add_api_route("/api/shown/clear", clear, methods=["POST"], status_code=204)

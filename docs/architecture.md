@@ -111,8 +111,10 @@ contract. the current catalog determines callable operations.
   reference can reopen the edition that was discussed. [page catalog](../src/jarvis/home_pages.py)
 - **releases and backups.** systemd runs the home and memory services from
   `/opt/jarvis/current`. activation checks the selected commit and schema.
-  the backup job encrypts a postgres dump. recovery uses a qualified reader
-  for the corresponding release. filed document bytes live in drive and have
+  schema changes use hand-authored alembic revisions. runtime table mappings
+  serve queries and credential restaging. `alembic revision --autogenerate`
+  and `alembic check` are disabled. the backup job encrypts a postgres dump.
+  recovery uses a qualified reader for the corresponding release. filed document bytes live in drive and have
   a separate recovery boundary. [activation](../deploy/activate-release)
   · [database backup](../deploy/memory-backup) · [restore](../deploy/memory-restore)
   · [document recovery](issues/drive-document-backup.md)

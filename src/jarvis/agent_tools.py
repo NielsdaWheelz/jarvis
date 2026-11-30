@@ -327,6 +327,12 @@ class TerminalUsage(_Wire):
         return self
 
 
+class SessionRef(_Wire):
+    machine: AgentMachineId
+    tmuxId: str = Field(pattern=r"^\$[0-9]+$")
+    identityToken: str = Field(min_length=1)
+
+
 class AgentTerminal(_Wire):
     terminalStatus: TerminalStatus
     terminalUsage: dict[str, object] | None = None
@@ -344,6 +350,19 @@ class AgentTerminal(_Wire):
     connection: Connection | None = None
     execution: Execution | None = None
     group: str | None = None
+    parent: SessionRef | None = None
+    parentRevision: str | None = Field(default=None, pattern=r"^(base|[0-9a-f]{32})$")
+    parentUnresolved: bool | None = Field(default=None, strict=True)
+
+    @model_validator(mode="after")
+    def lineage(self) -> AgentTerminal:
+        if self.parentUnresolved is not None and (
+            not self.parentUnresolved or self.parentRevision is not None
+        ):
+            raise ValueError("unresolved lineage cannot carry a revision")
+        if self.parent is not None and self.parentRevision is None:
+            raise ValueError("parent lacks a relationship revision")
+        return self
 
     @field_validator(
         "terminalUsage", mode="before", json_schema_input_type=TerminalUsage
@@ -397,6 +416,7 @@ class WireFailure(_Wire):
 class Profile(_Wire):
     key: str
     label: str
+    managed: bool | None = Field(default=None, strict=True)
     provider: Literal["Codex", "Claude"] | None = None
     accountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
@@ -426,10 +446,17 @@ class RecoveryFailure(_Wire):
     ]
 
 
+class RecoveryResume(_Wire):
+    requestedPanes: int = Field(ge=0, strict=True)
+    inferredPanes: int = Field(ge=0, strict=True)
+    skippedAgentPanes: int = Field(ge=0, strict=True)
+
+
 class Recovery(_Wire):
     state: Literal["tracking", "recovered", "delayed", "broken"]
     savedAt: AwareDatetime | None = None
     failure: RecoveryFailure | None = None
+    resume: RecoveryResume | None = None
 
     @model_validator(mode="after")
     def consistent(self) -> Recovery:
@@ -437,6 +464,11 @@ class Recovery(_Wire):
             raise ValueError("recovery state and failure disagree")
         if self.state == "recovered" and self.savedAt is None:
             raise ValueError("recovered state requires a saved checkpoint")
+        if self.resume is not None and (
+            self.state != "recovered"
+            or self.resume.inferredPanes > self.resume.requestedPanes
+        ):
+            raise ValueError("invalid recovered pane counts")
         return self
 
 

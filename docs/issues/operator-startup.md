@@ -30,3 +30,13 @@ the generated stock unit used the pinned daemon and synthetic enrollment. three 
 ## stopped workspace disconnect
 
 in a macbook rehearsal with two release-compiled wheels and the same postgres 0035 fixture, four fresh processes confirmed a synthetic workspace disconnect in 1.16–2.55 seconds before simplifying the settings loader and 1.16–1.27 seconds after it. this measures process launch to the first stdout line, after the local grant is durably disconnected. it includes no google request. close this case when the installed command provides truthful feedback within 400 ms while still fencing live deployment ownership and preserving the disconnect result.
+
+## stopped native admission
+
+on the macbook, a fresh installed wheel took 2.29 seconds from process launch through
+exit for `python -m jarvis check-paused`. the generated postgres 0035 scope had one
+pending request, a canonical pause, 65,537 accepted web invocations and 65,537 completed
+read positions. the previous release exceeded the postgres parameter limit on this
+history. time the installed command through its first truthful result on both empty
+and populated scopes. resolution requires feedback within 400 ms while retaining the
+release-specific repair finding or the canonical pause confirmation.

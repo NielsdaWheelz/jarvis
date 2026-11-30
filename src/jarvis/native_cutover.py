@@ -7,8 +7,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select, text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+)
 
 from jarvis._atomic_json import replace_private_json
 from jarvis.actions import unfinished_action_or_worker_ack
@@ -27,6 +37,7 @@ from jarvis.messages import (
     causal_component_ids,
     current_native_retry,
     latest_control,
+    waking_input_identity,
 )
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
@@ -34,7 +45,7 @@ from jarvis.native_protocol import (
     JarvisNativeMessage,
 )
 from jarvis.ownership import Database, lock_conversation
-from jarvis.parked import parked_inputs
+from jarvis.parked import held_repair_attempts
 from jarvis.write_tools import (
     GMAIL_CREATE_DRAFT_SPEC,
     RETIRED_DRAFT_WRITE_IDS,
@@ -54,85 +65,95 @@ class OwnerControl:
 class MaintenanceWork:
     control: OwnerControl | None
     resumable: tuple[UUID, ...]
-    pending: tuple[UUID, ...]
+    pending: bool
     unsettled: tuple[UUID, ...]
 
 
-async def _maintenance_work(connection: AsyncConnection, scope: str) -> MaintenanceWork:
-    row = (
-        await connection.execute(
-            latest_control(scope).add_columns(
-                message.c.id, message.c.control_sequence, message.c.control_targets
+def _resumable(
+    scope: str, paused_targets: ColumnElement[object]
+) -> ColumnElement[bool]:
+    return (
+        (message.c.source_conversation_id == scope)
+        & waking_input_identity
+        & (
+            message.c.request_state.in_(("pending", "waiting"))
+            | (
+                (message.c.request_state == "stopped")
+                & message.c.id.in_(select(func.unnest(paused_targets)))
             )
         )
-    ).one_or_none()
-    control = (
-        OwnerControl(
-            row.id, row.control_kind, row.control_sequence, tuple(row.control_targets)
-        )
-        if row is not None
-        else None
-    )
-    paused_targets = (
-        control.targets if control is not None and control.kind == "pause" else ()
-    )
-    requests = (
-        await connection.execute(
-            select(
-                message.c.id, message.c.request_state, message.c.processing_parked_at
-            )
-            .where(
-                message.c.source_conversation_id == scope,
-                message.c.role.in_(("owner", "host")),
-                message.c.control_kind.is_(None),
-                or_(
-                    message.c.request_state.in_(("pending", "waiting")),
-                    and_(
-                        message.c.request_state == "stopped",
-                        message.c.id.in_(paused_targets),
-                    ),
-                ),
-            )
-            .order_by(message.c.id)
-        )
-    ).all()
-    unsettled = tuple(
-        (
-            await connection.scalars(
-                select(native_attempt.c.id)
-                .where(
-                    native_attempt.c.conversation_id == scope,
-                    native_attempt.c.product_outcome.is_(None),
-                    or_(
-                        native_attempt.c.terminal_at.is_not(None),
-                        native_attempt.c.recovery_pending,
-                    ),
-                )
-                .order_by(native_attempt.c.attempt_seq)
-            )
-        ).all()
-    )
-    return MaintenanceWork(
-        control,
-        tuple(item.id for item in requests),
-        tuple(
-            item.id
-            for item in requests
-            if item.request_state == "pending" and item.processing_parked_at is None
-        ),
-        unsettled,
     )
 
 
 async def maintenance_work(database: Database, *, scope: str) -> MaintenanceWork:
     async with database.connect() as connection:
-        return await _maintenance_work(connection, scope)
+        row = (
+            await connection.execute(
+                latest_control(scope).add_columns(
+                    message.c.id, message.c.control_sequence, message.c.control_targets
+                )
+            )
+        ).one_or_none()
+        control = (
+            None
+            if row is None
+            else OwnerControl(
+                row.id,
+                row.control_kind,
+                row.control_sequence,
+                tuple(row.control_targets),
+            )
+        )
+        paused_targets = (
+            control.targets if control is not None and control.kind == "pause" else ()
+        )
+        ids = literal(list(paused_targets), message.c.control_targets.type)
+        requests = (
+            await connection.execute(
+                select(
+                    message.c.id,
+                    (
+                        (message.c.request_state == "pending")
+                        & message.c.processing_parked_at.is_(None)
+                    ).label("pending"),
+                )
+                .where(_resumable(scope, ids))
+                .order_by(message.c.id)
+            )
+        ).all()
+        attempt = native_attempt.c
+        unsettled = await connection.scalars(
+            select(attempt.id)
+            .where(
+                attempt.conversation_id == scope,
+                attempt.product_outcome.is_(None),
+                attempt.terminal_at.is_not(None) | attempt.recovery_pending,
+            )
+            .order_by(attempt.attempt_seq)
+        )
+        return MaintenanceWork(
+            control,
+            tuple(row.id for row in requests),
+            any(row.pending for row in requests),
+            tuple(unsettled),
+        )
 
 
 class NativeActivationDefect(RuntimeError):
     def __init__(self, detail: str, identifier: UUID | str | None = None) -> None:
         super().__init__(detail)
         self.identifier = identifier
+
+
+def _retired_mail(
+    tool: ColumnElement[str], contract: ColumnElement[object]
+) -> ColumnElement[bool]:
+    return tool.in_(RETIRED_DRAFT_WRITE_IDS) | (
+        (tool == GMAIL_CREATE_DRAFT_SPEC.id)
+        & contract["implementation_revision"]
+        .as_string()
+        .is_distinct_from(WORKSPACE_MAIL_IMPLEMENTATION)
+    )
 
 
 async def require_native_data(database: Database, *, conversation_id: str) -> None:
@@ -142,18 +163,16 @@ async def require_native_data(database: Database, *, conversation_id: str) -> No
         )
         if revision != APPLICATION_SCHEMA_REVISION:
             raise NativeActivationDefect("target requires its own application schema")
-        held_attempts = tuple(
-            park.attempt_id
-            for park in await parked_inputs(connection, conversation_id)
-            if park.attempt_id is not None
-            and park.reason == "native protocol requires repair"
-        )
+        attempt = native_attempt.c
+        call = native_invocation.c
+        position = read_position.c
+        turn = agy_chat_turn.c
         subscriber_attempt = None
         for claim, owned in await connection.execute(
-            select(agy_chat_turn.c.attempt_id, turn_owns_attempt()).where(
-                agy_chat_turn.c.conversation_id == conversation_id,
-                agy_chat_turn.c.state.in_(("queued", "prepared", "possibly_sent")),
-                agy_chat_turn.c.attempt_id.is_not(None),
+            select(turn.attempt_id, turn_owns_attempt()).where(
+                turn.conversation_id == conversation_id,
+                turn.state.in_(("queued", "prepared", "possibly_sent")),
+                turn.attempt_id.is_not(None),
             )
         ):
             if not owned:
@@ -161,171 +180,135 @@ async def require_native_data(database: Database, *, conversation_id: str) -> No
                     "subscriber turn does not own its native attempt", claim
                 )
             subscriber_attempt = claim
-        old_attempt = await connection.scalar(
-            select(native_attempt.c.id)
-            .where(
-                native_attempt.c.conversation_id == conversation_id,
-                native_attempt.c.id.is_distinct_from(subscriber_attempt),
-                or_(
-                    native_attempt.c.request["schema_version"]
-                    .as_string()
-                    .is_distinct_from(NATIVE_REQUEST_SCHEMA),
-                    native_attempt.c.request["output"]["name"]
-                    .as_string()
-                    .is_distinct_from(NATIVE_OUTPUT_NAME),
-                    native_attempt.c.request["output"]["schema"].is_distinct_from(
-                        JarvisNativeMessage.model_json_schema()
-                    ),
-                ),
-                or_(
-                    and_(
-                        native_attempt.c.product_outcome.is_(None),
-                        or_(
-                            native_attempt.c.terminal_at.is_not(None),
-                            native_attempt.c.recovery_pending,
-                            native_attempt.c.fenced_at.is_(None),
+        scoped = attempt.conversation_id == conversation_id
+        recoverable = attempt.product_outcome.is_(None) & (
+            attempt.terminal_at.is_not(None)
+            | attempt.recovery_pending
+            | attempt.fenced_at.is_(None)
+        )
+        paid = position.state.in_(("dispatched", "uncertain")) & (
+            position.contract["replay_policy"].as_string() == "BilledOnce"
+        )
+        paused_targets = (
+            latest_control(conversation_id)
+            .with_only_columns(
+                case((message.c.control_kind == "pause", message.c.control_targets))
+            )
+            .correlate(None)
+            .scalar_subquery()
+        )
+        resumable = _resumable(conversation_id, paused_targets)
+        retries = (
+            select(message.c.id)
+            .where(resumable, message.c.native_retry_after.is_not(None))
+            .cte("resumable_retry")
+            .prefix_with("MATERIALIZED")
+        )
+        checks = (
+            (
+                "retired native attempt requires original-release disposition",
+                select(attempt.id).where(
+                    scoped,
+                    attempt.id.is_distinct_from(subscriber_attempt),
+                    or_(
+                        attempt.request["schema_version"]
+                        .as_string()
+                        .is_distinct_from(NATIVE_REQUEST_SCHEMA),
+                        attempt.request["output"]["name"]
+                        .as_string()
+                        .is_distinct_from(NATIVE_OUTPUT_NAME),
+                        attempt.request["output"]["schema"].is_distinct_from(
+                            JarvisNativeMessage.model_json_schema()
                         ),
                     ),
-                    native_attempt.c.id.in_(held_attempts),
+                    recoverable | attempt.id.in_(held_repair_attempts(conversation_id)),
                 ),
-            )
-            .limit(1)
-        )
-        if old_attempt is not None:
-            raise NativeActivationDefect(
-                "retired native attempt requires original-release disposition",
-                old_attempt,
-            )
-        work = await _maintenance_work(connection, conversation_id)
-        old_retry = await connection.scalar(
-            select(message.c.id)
-            .where(
-                message.c.id.in_(work.resumable),
-                message.c.native_retry_after.is_not(None),
-                current_native_retry().is_not(True),
-            )
-            .limit(1)
-        )
-        if old_retry is not None:
-            raise NativeActivationDefect(
-                "retired native retry requires original-release disposition", old_retry
-            )
-        legacy = await connection.scalar(
-            select(action.c.id)
-            .join(message, message.c.id == action.c.origin_message_id)
-            .where(
-                message.c.source_conversation_id == conversation_id,
-                or_(
-                    action.c.execution_contract["schema_version"]
-                    .as_string()
-                    .is_distinct_from("jarvis.action.v2"),
-                    and_(
-                        action.c.tool_name.like("agent.%"),
-                        action.c.execution_contract["implementation_revision"]
-                        .as_string()
-                        .is_distinct_from(AGENT_IMPLEMENTATION_REVISION),
-                    ),
-                    action.c.tool_name.like("codex.%"),
-                    action.c.tool_name.in_(RETIRED_DRAFT_WRITE_IDS),
-                    and_(
-                        action.c.tool_name == GMAIL_CREATE_DRAFT_SPEC.id,
-                        action.c.execution_contract["implementation_revision"]
-                        .as_string()
-                        .is_distinct_from(WORKSPACE_MAIL_IMPLEMENTATION),
-                    ),
-                ),
-                unfinished_action_or_worker_ack(),
-            )
-            .limit(1)
-        )
-        if legacy is not None:
-            raise NativeActivationDefect(
+            ),
+            (
+                "retired native retry requires original-release disposition",
+                select(message.c.id)
+                .join(retries, retries.c.id == message.c.id)
+                .where(current_native_retry().is_not(True)),
+            ),
+            (
                 "retired action requires a disposition under the original release",
-                legacy,
-            )
-        old_mail = await connection.scalar(
-            select(native_invocation.c.id)
-            .join(native_attempt, native_attempt.c.id == native_invocation.c.attempt_id)
-            .where(
-                native_attempt.c.conversation_id == conversation_id,
-                native_attempt.c.product_outcome.is_(None),
-                or_(
-                    native_attempt.c.terminal_at.is_not(None),
-                    native_attempt.c.recovery_pending,
-                    native_attempt.c.fenced_at.is_(None),
-                ),
-                native_invocation.c.validation == "accepted",
-                native_invocation.c.reply_receipt.is_(None),
-                or_(
-                    native_invocation.c.tool_id.in_(RETIRED_DRAFT_WRITE_IDS),
-                    and_(
-                        native_invocation.c.tool_id == GMAIL_CREATE_DRAFT_SPEC.id,
-                        native_invocation.c.frozen_contract["implementation_revision"]
-                        .as_string()
-                        .is_distinct_from(WORKSPACE_MAIL_IMPLEMENTATION),
-                    ),
-                ),
-            )
-            .limit(1)
-        )
-        if old_mail is not None:
-            raise NativeActivationDefect(
-                "retired mail invocation requires original-release disposition",
-                old_mail,
-            )
-        unknown = await connection.scalar(
-            select(read_position.c.position)
-            .where(
-                ~read_position.c.position.startswith("native-invocation:"),
-                read_position.c.state.in_(("dispatched", "uncertain")),
-                read_position.c.contract["replay_policy"].as_string() == "BilledOnce",
-            )
-            .limit(1)
-        )
-        if unknown is not None:
-            raise NativeActivationDefect(
-                "retired paid read requires a disposition under the original release",
-                unknown,
-            )
-        component = set(await causal_component_ids(connection, work.resumable))
-        if component:
-            invocations = await connection.execute(
-                select(
-                    native_invocation.c.id,
-                    native_invocation.c.read_position,
-                    native_invocation.c.proposal,
-                )
-                .join(
-                    native_attempt,
-                    native_attempt.c.id == native_invocation.c.attempt_id,
-                )
+                select(action.c.id)
+                .join(message, message.c.id == action.c.origin_message_id)
                 .where(
-                    native_attempt.c.conversation_id == conversation_id,
-                    native_invocation.c.tool_id == "web.search",
-                    native_invocation.c.validation == "accepted",
+                    message.c.source_conversation_id == conversation_id,
+                    or_(
+                        action.c.execution_contract["schema_version"]
+                        .as_string()
+                        .is_distinct_from("jarvis.action.v2"),
+                        and_(
+                            action.c.tool_name.like("agent.%"),
+                            action.c.execution_contract["implementation_revision"]
+                            .as_string()
+                            .is_distinct_from(AGENT_IMPLEMENTATION_REVISION),
+                        ),
+                        action.c.tool_name.like("codex.%"),
+                        _retired_mail(action.c.tool_name, action.c.execution_contract),
+                    ),
+                    unfinished_action_or_worker_ack(),
+                ),
+            ),
+            (
+                "retired mail invocation requires original-release disposition",
+                select(call.id)
+                .join(native_attempt, attempt.id == call.attempt_id)
+                .where(
+                    scoped,
+                    recoverable,
+                    call.validation == "accepted",
+                    call.reply_receipt.is_(None),
+                    _retired_mail(call.tool_id, call.frozen_contract),
+                ),
+            ),
+            (
+                "retired paid read requires a disposition under the original release",
+                select(position.position).where(
+                    ~position.position.startswith("native-invocation:"), paid
+                ),
+            ),
+        )
+        for detail, query in checks:
+            identifier = await connection.scalar(query.limit(1))
+            if identifier is not None:
+                raise NativeActivationDefect(detail, identifier)
+        invocation_position = func.coalesce(
+            func.nullif(call.read_position, ""),
+            "native-invocation:" + cast(call.id, Text),
+        )
+        candidates = (
+            await connection.execute(
+                select(position.position, call.proposal)
+                .select_from(read_position)
+                .join(native_invocation, position.position == invocation_position)
+                .join(native_attempt, attempt.id == call.attempt_id)
+                .where(
+                    paid,
+                    select(message.c.id).where(resumable).exists(),
+                    ~position.contract.has_key("web_source_operation"),
+                    scoped,
+                    call.tool_id == "web.search",
+                    call.validation == "accepted",
                 )
             )
-            positions = tuple(
-                position or "native-invocation:" + str(identifier)
-                for identifier, position, proposal in invocations
-                if component.intersection(map(UUID, proposal["input_ids"]))
+        ).all()
+        if candidates:
+            resumable_ids = await connection.scalars(
+                select(message.c.id).where(resumable)
             )
-            unknown_web = (
-                await connection.execute(
-                    select(read_position.c.position, read_position.c.contract).where(
-                        read_position.c.position.in_(positions),
-                        read_position.c.state.in_(("dispatched", "uncertain")),
-                        read_position.c.contract["replay_policy"].as_string()
-                        == "BilledOnce",
-                    )
-                )
-            ).all()
-            for position, contract in unknown_web:
-                if "web_source_operation" not in contract:
-                    raise NativeActivationDefect(
-                        "retired web search requires original-release disposition",
-                        position,
-                    )
+            component = set(
+                await causal_component_ids(connection, tuple(resumable_ids))
+            )
+            if component:
+                for address, proposal in candidates:
+                    if component.intersection(map(UUID, proposal["input_ids"])):
+                        raise NativeActivationDefect(
+                            "retired web search requires original-release disposition",
+                            address,
+                        )
         inference = await connection.scalar(
             text("""
                 SELECT decision_id FROM model_decision

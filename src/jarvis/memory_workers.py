@@ -482,7 +482,8 @@ class DreamerWorker:
         self.definition, self.plan = definition, plan
         self.owner, self.provider, self.memory = owner, provider, memory
         self.routes = routes
-        self.timezone, self.nightly_time = ZoneInfo(owner_timezone), nightly_time
+        self.timezone = ZoneInfo(owner_timezone)
+        self.nightly_time = nightly_time.replace(fold=0)
 
     def request_interrupt(self, cancellation: CancellationToken) -> None:
         cancellation.cancel()

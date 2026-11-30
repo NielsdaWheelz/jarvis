@@ -20,3 +20,9 @@ the uncompiled linux release took 978 ms on first use and 1,027 ms median therea
 four interleaved fresh installed-wheel runs per version used the same local postgres 0033 database and dependencies on the macbook, with bytecode writes disabled. `jarvis memory status` fell from a 3,058 ms median to 1,292 ms (1,185–1,338 ms). `jarvis memory retry-compression` fell from 3,088 ms to 1,250 ms (1,214–1,393 ms). the commands loaded 714 and 709 python modules respectively. neither loaded the assistant host. these timings include process startup through exit.
 
 time both installed commands against a local migrated database with their normal settings. resolution requires the first result within 400 ms, including ordinary startup and database access.
+
+## stock host cleanup
+
+the synchronous `codex-host cleanup personal` command first signals success by exiting. on a two-vcpu emulated x86-64 ubuntu guest with one competing runnable process, four fresh interpreters took 1.91–2.57 seconds after the dependency change, down from 5.35–10.21 seconds. neither the provider nor httpx loaded. the command still verified ownership and refused a misconfigured placeholder. the original host mapping remains mandatory.
+
+the current stock unit started in 10.96 and 13.52 seconds and stopped in 6.21 and 7.02 seconds on that guest, using the pinned stock daemon and synthetic enrollment. all cycles completed without a restart. the service deadlines were met. the remaining operator gap closes when the supported command shows truthful feedback within 400 ms while preserving the cleanup result and failure status.

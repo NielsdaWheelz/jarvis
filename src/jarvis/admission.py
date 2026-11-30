@@ -29,11 +29,15 @@ class JarvisOwner:
             self.scope_id, self.token, operation_id, parent_invocation_id
         )
 
-    async def require_current(self, permit: OwnerPermit) -> None:
+    def require_issuer(self, permit: OwnerPermit) -> None:
+        """Check the permit belongs to this deployment and scope."""
         if permit.scope_id != self.scope_id or permit.owner_token != self.token:
             raise DeploymentOwnershipDefect(
                 "owner permit is stale or outside this deployment"
             )
+
+    async def require_current(self, permit: OwnerPermit) -> None:
+        self.require_issuer(permit)
         async with self.database.connect() as connection:
             await connection.execute(text("SELECT 1"))
             if permit.parent_invocation_id is not None:

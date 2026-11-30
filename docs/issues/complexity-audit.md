@@ -24,7 +24,7 @@ the root readme defines the product contract. each event starts a turn with the 
 
 ## candidates and verification gaps
 
-- the historical capture command requires a stopped schema `0020` snapshot. commit `85d137a` removed the release runner's archive rewrite call and advanced its source schema. the planner and rewriter occupy 1,111 lines. retirement must preserve migration `0021`, the retired-source addresses, and the ability to open surviving originals.
+- on 2026-11-29, pr [#159](https://github.com/NielsdaWheelz/jarvis/pull/159) retired the schema `0020` planner and rewriter at `cf7a13a`, removing 1,111 first-party lines. migration `0021` and its retired-source guard remain in the schema history.
 - `actions.py` (3,063 lines) handles durable execution, agent delegation, workspace receipts and retired worker settlement. check which historic contracts still have unresolved effects before removing a decoder. an uncertain result cannot authorize a second send. a cut needs an explicit transition model and recovery tests at the transaction boundary.
 - the presence projection and android parser admit states with disputed producers. the existing presence issue identifies candidate edges. verify reachability against current pause, recovery and approval transitions before simplifying the wire. [presence issue](presence-unreachable-states.md)
 - each sliced review must trace entity identity from origin through storage and return to the user. the repository-wide identity and invariant inventories, latency measurements and state-machine checks remain incomplete. close this issue when each slice has a verified contract, a measured before/after count and traceable outcomes, and the remaining code and size have been reconciled with the target.

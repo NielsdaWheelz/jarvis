@@ -105,7 +105,7 @@ def held_identity(directory):
     return identity
 
 
-def select_held(kit, generation, stage, image_archive, *, apfs):
+def select_held(kit, generation, stage, image_archive, files, *, apfs):
     directory = kit / "held"
     directory.mkdir(mode=0o700, exist_ok=True)
     require(private(directory, 0o700), "held storage must be owner-private")
@@ -128,7 +128,6 @@ def select_held(kit, generation, stage, image_archive, *, apfs):
         )
     with tempfile.TemporaryDirectory(dir=directory) as scratch:
         staged = candidate if existing else Path(scratch)
-        files = {}
         for name in HELD_FILES:
             source = image_archive if name == "reader.tar" else stage / name
             target = staged / name
@@ -136,9 +135,10 @@ def select_held(kit, generation, stage, image_archive, *, apfs):
                 shutil.copyfile(source, target)
             with target.open("rb") as stream:
                 os.fsync(stream.fileno())
-            files[name] = measure(target)
+            if name == "reader.tar":
+                files[name] = measure(source)
             require(
-                files[name] == measure(source),
+                measure(target) == files[name],
                 f"held/{generation}/{name} differs; move the conflicting copy aside"
                 if existing
                 else "held ciphertext or image mismatch",
@@ -203,7 +203,7 @@ def restore(location, generation, destination, started_utc, started):
                         private(config, 0o600), "R2 restore settings must be private"
                     )
                     bucket = Bucket(settings(config.read_bytes(), set()))
-                    download(
+                    manifest_file = download(
                         bucket,
                         generation,
                         "manifest.age",
@@ -291,7 +291,12 @@ def restore(location, generation, destination, started_utc, started):
                     phase = "verify and select held recovery copy"
                     apfs = kit_volume.get("FilesystemType") == "apfs"
                     report["held_generation"], previous = select_held(
-                        kit, generation, stage, archive, apfs=apfs
+                        kit,
+                        generation,
+                        stage,
+                        archive,
+                        {"manifest.age": manifest_file, "database.age": observed},
+                        apfs=apfs,
                     )
                     if previous:
                         phase = "retire previous held recovery copy"

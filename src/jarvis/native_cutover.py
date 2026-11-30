@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from jarvis._atomic_json import replace_private_json
 from jarvis.actions import unfinished_action_or_worker_ack
 from jarvis.agent_tools import AGENT_IMPLEMENTATION_REVISION
+from jarvis.antigravity_personal import recoverable_subscriber_attempt
 from jarvis.db import (
     APPLICATION_SCHEMA_REVISION,
     action,
@@ -150,6 +151,7 @@ async def require_native_data(database: Database, *, conversation_id: str) -> No
             select(native_attempt.c.id)
             .where(
                 native_attempt.c.conversation_id == conversation_id,
+                ~recoverable_subscriber_attempt(),
                 or_(
                     native_attempt.c.request["schema_version"]
                     .as_string()

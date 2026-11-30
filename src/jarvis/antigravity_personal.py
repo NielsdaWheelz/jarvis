@@ -38,7 +38,7 @@ from llm_tools import (
 from provider_runtime.agent_runtime import freeze_json_value
 from provider_runtime.agent_runtime.antigravity_acp import AcpLaunch, AcpSelection
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import ColumnElement, func, insert, select, update
 from sqlalchemy.engine import RowMapping
 
 from jarvis.admission import ExactToolBudgetFactory, JarvisOwner
@@ -276,6 +276,45 @@ async def resolve_unknown(
                 ),
             )
         )
+
+
+def recoverable_subscriber_attempt() -> ColumnElement[bool]:
+    """Recognize the armed turn and delivery that this subscriber can settle."""
+    turn = agy_chat_turn.c
+    binding = agy_session_binding.c
+    delivery = native_input_delivery.c
+    attempt = native_attempt.c
+    return (
+        select(turn.app_turn_id)
+        .join(agy_session_binding, binding.id == turn.binding_id)
+        .join(message, message.c.id == turn.app_turn_id)
+        .join(native_input_delivery, delivery.message_id == turn.app_turn_id)
+        .where(
+            turn.state == "possibly_sent",
+            turn.attempt_id == attempt.id,
+            turn.conversation_id == attempt.conversation_id,
+            binding.conversation_id == turn.conversation_id,
+            message.c.source_conversation_id == turn.conversation_id,
+            message.c.route_owner == "antigravity_personal",
+            delivery.attempt_id == attempt.id,
+            delivery.mode == "interactive",
+            attempt.request_fingerprint == turn.request_digest,
+            attempt.request
+            == func.jsonb_build_object(
+                "schema_version",
+                ACP_REQUEST_SCHEMA,
+                "input_id",
+                turn.app_turn_id,
+                "session_id",
+                binding.native_session_id,
+            ),
+            active_native_attempt,
+            attempt.terminal_at.is_(None),
+            ~attempt.recovery_pending,
+        )
+        .correlate(native_attempt)
+        .exists()
+    )
 
 
 async def recover_interactive(runner: NativeRunner) -> None:

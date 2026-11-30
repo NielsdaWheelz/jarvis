@@ -249,8 +249,10 @@ class Settings(MemoryJobSettings):
                     source["JARVIS_DELIVERY_BATCH_SIZE"]
                 )
             return cls.model_validate(values)
-        except ValueError as exc:
-            raise ConfigurationError("invalid Jarvis configuration") from exc
+        except ValueError:
+            pass
+        # Validation errors can retain every submitted setting, including secrets.
+        raise ConfigurationError("invalid Jarvis configuration")
 
 
 __all__ = [

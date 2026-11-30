@@ -220,26 +220,35 @@ class NativeInputs:
     ) -> None:
         if str(request_ref) not in lineage.input_ids:
             raise NativeDefect("write request_ref is outside delivered live inputs")
-        await self.owner.require_current(lineage.permit)
-        if await self.store.paused(self.owner.scope_id):
-            raise AdmissionClosed("new writes cannot enter while paused")
         async with self.owner.database.connect() as connection:
             row = (
-                (
-                    await connection.execute(
-                        select(message).where(message.c.id == request_ref)
-                    )
+                await connection.execute(
+                    select(
+                        message.c.role,
+                        message.c.control_kind,
+                        message.c.source_conversation_id,
+                        message.c.request_state,
+                        message.c.processing_parked_at,
+                        latest_control(self.owner.scope_id)
+                        .correlate(None)
+                        .scalar_subquery()
+                        .label("control"),
+                    ).where(message.c.id == request_ref)
                 )
-                .mappings()
-                .one_or_none()
-            )
+            ).one_or_none()
         if (
             row is None
-            or row["role"] not in {"owner", "host"}
-            or row["control_kind"] is not None
-            or row["source_conversation_id"] != self.owner.scope_id
-            or row["request_state"] not in {"pending", "waiting"}
-            or row["processing_parked_at"] is not None
+            or row.role not in {"owner", "host"}
+            or row.control_kind is not None
+            or row.source_conversation_id != self.owner.scope_id
+        ):
+            raise NativeDefect("write request_ref is outside delivered live inputs")
+        await self.owner.require_current(lineage.permit)
+        if row.control == "pause" or self.cancellation.cancelled:
+            raise AdmissionClosed("new writes cannot enter after stop")
+        if (
+            row.request_state not in {"pending", "waiting"}
+            or row.processing_parked_at is not None
         ):
             raise NativeDefect("write request_ref is outside delivered live inputs")
 

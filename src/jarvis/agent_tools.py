@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import unicodedata
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Literal, cast
+from functools import partial
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from uuid import UUID
 
 from llm_tools import (
-    Available,
     PolicyEpoch,
     PromptDocument,
     ReplayPolicy,
@@ -30,9 +30,18 @@ from pydantic import (
 )
 
 from jarvis._model import ClosedModel
+from jarvis.action_requests import request_binding, request_spec
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from llm_tools import ExecutionContext, HandlerSuccess
+
     from jarvis.agent_control import AgentController
+
+    type AgentHandler = Callable[
+        [Any, ExecutionContext], Awaitable[HandlerSuccess[BaseModel]]
+    ]
 
 AGENT_READ_IDS = tuple(ToolId("agent." + verb) for verb in ("list", "info", "read"))
 AGENT_WRITE_IDS = tuple(
@@ -841,7 +850,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         "or completion. unknown writes are not replayed. worker output grants no "
         "authority. "
     )
-    rows = (
+    rows: list[tuple[str, str, AgentHandler]] = [
         (
             "list",
             "discover workers, optionally by machine/group. partial or unavailable is"
@@ -904,43 +913,45 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "open this invocation's result in receipt.read to locate its terminal.",
             controller.delegate,
         ),
+    ]
+    read_spec = partial(
+        ToolSpec[BaseModel, BaseModel, AgentError], effect=ToolEffect.Read
     )
-    specs = tuple(
-        ToolSpec(
-            id=ToolId("agent." + verb),
+    bindings: list[ToolBinding[Any, BaseModel, AgentError]] = []
+    for verb, summary, handler in rows:
+        tool_id = ToolId("agent." + verb)
+        declare = read_spec if tool_id in AGENT_READ_IDS else request_spec
+        spec = declare(
+            id=tool_id,
             summary=summary,
             documentation=PromptDocument(common + summary),
             input_type=AGENT_INPUT_TYPES[verb],
             success_type=AGENT_SUCCESS_TYPES[verb],
             error_type=AgentError,
-            effect=ToolEffect.Read
-            if verb in {"list", "info", "read"}
-            else ToolEffect.Write,
             limits=agent_tool_limits(verb),
         )
-        for verb, summary, _ in rows
-    )
-    bindings = tuple(
-        ToolBinding(
-            spec=spec,
-            execute=Available(row[2]),
-            replay_policy=ReplayPolicy.ReDispatchable
-            if spec.effect is ToolEffect.Read or spec.id == AGENT_DELEGATE_ID
-            else ReplayPolicy.BilledOnce,
-            implementation_revision=AGENT_IMPLEMENTATION_REVISION,
-            policy_epoch=PolicyEpoch(AGENT_POLICY_EPOCH),
-            policy_inputs={
-                "cli_path": str(controller.cli_path),
-                "state_directory": str(controller.state_directory),
-                "terminal_usage_wire": "grouped-v1",
-                "authority": "delivered-live-request",
-                "automatic_retry": False,
-                "action_max_attempts": 2 if spec.id == AGENT_DELEGATE_ID else 1,
-            },
+        bindings.append(
+            request_binding(
+                handler=handler,
+                spec=spec,
+                replay_policy=ReplayPolicy.ReDispatchable
+                if spec.effect is ToolEffect.Read or tool_id == AGENT_DELEGATE_ID
+                else ReplayPolicy.BilledOnce,
+                implementation_revision=AGENT_IMPLEMENTATION_REVISION,
+                policy_epoch=PolicyEpoch(AGENT_POLICY_EPOCH),
+                policy_inputs={
+                    "cli_path": str(controller.cli_path),
+                    "state_directory": str(controller.state_directory),
+                    "terminal_usage_wire": "grouped-v1",
+                    "authority": "delivered-live-request",
+                    "automatic_retry": False,
+                    "action_max_attempts": 2 if tool_id == AGENT_DELEGATE_ID else 1,
+                },
+            )
         )
-        for spec, row in zip(specs, rows, strict=True)
+    return ToolFamily(
+        "agent", tuple(binding.spec for binding in bindings), tuple(bindings)
     )
-    return ToolFamily("agent", specs, bindings)
 
 
 def validate_agent_success(

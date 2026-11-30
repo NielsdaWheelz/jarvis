@@ -4,18 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 from uuid import UUID
 
 from llm_tools import (
-    Available,
     ExecutionContext,
     HandlerSuccess,
     PolicyEpoch,
     PromptDocument,
     ReplayPolicy,
-    ToolBinding,
-    ToolEffect,
     ToolFamily,
     ToolId,
     ToolLimits,
@@ -30,6 +27,7 @@ from pydantic import (
 )
 
 from jarvis._model import ClosedModel
+from jarvis.action_requests import ActionRequest, request_binding, request_spec
 from jarvis.mail_files import (
     MAIL_MAX_FILES,
     FileUnavailable,
@@ -51,6 +49,7 @@ from jarvis.workspace_write_models import (
 )
 from jarvis.write_connectors import (
     GoogleWriteFailure,
+    WorkspaceReceipt,
     execute_workspace_write,
 )
 
@@ -223,22 +222,21 @@ _GMAIL_FILE_GUIDANCE = (
 type GoogleFailure = GoogleWriteFailure | FileUnavailable | MailLimit
 
 
-def _workspace_spec(
+def _workspace_spec[I: BaseModel, S: BaseModel](
     name: str,
     summary: str,
     documentation: str,
-    input_type: type[BaseModel],
-    success_type: type[BaseModel],
+    input_type: type[I],
+    success_type: type[S],
     limits: ToolLimits,
-) -> ToolSpec[Any, Any, Any]:
-    return ToolSpec(
+) -> ToolSpec[ActionRequest[I], S, GoogleFailure]:
+    return request_spec(
         id=ToolId(name),
         summary=summary,
         documentation=PromptDocument(documentation),
         input_type=input_type,
         success_type=success_type,
         error_type=cast(type[GoogleFailure], GoogleFailure),
-        effect=ToolEffect.Write,
         limits=limits,
     )
 
@@ -290,36 +288,24 @@ def workspace_implementation(tool: ToolId) -> str:
     return WORKSPACE_WRITE_IMPLEMENTATION
 
 
-def _workspace_binding(
-    spec: ToolSpec[Any, Any, Any],
+def workspace_write_family(
+    reads: ToolFamily,
+    spec: ToolSpec[ActionRequest[BaseModel], WorkspaceReceipt, GoogleFailure],
     writes: WorkspaceWrites,
-) -> ToolBinding[Any, Any, Any]:
+) -> ToolFamily:
     async def execute(
         value: BaseModel, context: ExecutionContext
-    ) -> HandlerSuccess[Any]:
+    ) -> HandlerSuccess[WorkspaceReceipt]:
         return await execute_workspace_write(writes, context)
 
-    return ToolBinding(
+    write = request_binding(
         spec=spec,
-        execute=Available(execute),
+        handler=execute,
         replay_policy=ReplayPolicy.BilledOnce,
         implementation_revision=workspace_implementation(spec.id),
         policy_epoch=PolicyEpoch("jarvis-workspace-main-v2"),
         policy_inputs={"action_max_attempts": 1},
     )
-
-
-def gmail_write_family(writes: WorkspaceWrites) -> ToolFamily:
     return ToolFamily(
-        "gmail",
-        (GMAIL_CREATE_DRAFT_SPEC,),
-        (_workspace_binding(GMAIL_CREATE_DRAFT_SPEC, writes),),
-    )
-
-
-def catalog_write_family(writes: WorkspaceWrites) -> ToolFamily:
-    return ToolFamily(
-        "workspace",
-        (CATALOG_WRITE_SPEC,),
-        (_workspace_binding(CATALOG_WRITE_SPEC, writes),),
+        reads.namespace, (*reads.declarations, spec), (*reads.bindings, write)
     )

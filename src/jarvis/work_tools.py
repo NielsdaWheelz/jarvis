@@ -7,14 +7,12 @@ from typing import Annotated, Any, Literal, Protocol, cast
 from uuid import UUID
 
 from llm_tools import (
-    Available,
     DeclaredToolFailure,
     ExecutionContext,
     HandlerSuccess,
     PolicyEpoch,
     PromptDocument,
     ReplayPolicy,
-    ToolBinding,
     ToolEffect,
     ToolFamily,
     ToolId,
@@ -33,7 +31,7 @@ from pydantic import (
 )
 
 from jarvis._model import ClosedModel
-from jarvis.action_requests import CanonicalUuid
+from jarvis.action_requests import CanonicalUuid, request_binding, request_spec
 from jarvis.work_schedule import CalendarDate, RepeatRule, Wake
 
 WORK_STATES = ("doing_now", "blocked", "next_up", "backlog", "done", "cancelled")
@@ -208,7 +206,7 @@ _WAKE_CONTENT_GUIDANCE = (
     "inclusive final day in the owner's timezone and requires a repeat rule."
 )
 
-WORK_CREATE_SPEC = ToolSpec[WorkCreateInput, WorkMutationSuccess, WorkError](
+WORK_CREATE_SPEC = request_spec(
     id=ToolId("work.create"),
     summary="record one outcome, optionally with a separate deadline and wake.",
     documentation=PromptDocument(
@@ -224,10 +222,9 @@ WORK_CREATE_SPEC = ToolSpec[WorkCreateInput, WorkMutationSuccess, WorkError](
     input_type=WorkCreateInput,
     success_type=WorkMutationSuccess,
     error_type=cast(type[WorkError], WorkError),
-    effect=ToolEffect.Write,
     limits=ToolLimits(65_536, 4_096, 0, 5.0),
 )
-WORK_UPDATE_SPEC = ToolSpec[WorkUpdateInput, WorkMutationSuccess, WorkError](
+WORK_UPDATE_SPEC = request_spec(
     id=ToolId("work.update"),
     summary="change named todo fields; omitted fields retain their values.",
     documentation=PromptDocument(
@@ -242,10 +239,9 @@ WORK_UPDATE_SPEC = ToolSpec[WorkUpdateInput, WorkMutationSuccess, WorkError](
     input_type=WorkUpdateInput,
     success_type=WorkMutationSuccess,
     error_type=cast(type[WorkError], WorkError),
-    effect=ToolEffect.Write,
     limits=ToolLimits(65_536, 4_096, 0, 5.0),
 )
-WORK_DELETE_SPEC = ToolSpec[WorkDeleteInput, WorkMutationSuccess, WorkError](
+WORK_DELETE_SPEC = request_spec(
     id=ToolId("work.delete"),
     summary="physically delete a todo and disable its future wakes.",
     documentation=PromptDocument(
@@ -256,7 +252,6 @@ WORK_DELETE_SPEC = ToolSpec[WorkDeleteInput, WorkMutationSuccess, WorkError](
     input_type=WorkDeleteInput,
     success_type=WorkMutationSuccess,
     error_type=cast(type[WorkError], WorkError),
-    effect=ToolEffect.Write,
     limits=ToolLimits(1_024, 4_096, 0, 5.0),
 )
 WORK_GET_SPEC = ToolSpec[WorkGetInput, WorkGetSuccess, WorkError](
@@ -360,9 +355,9 @@ def work_family(store: WorkToolStore) -> ToolFamily:
         return HandlerSuccess(decoded, actual_attempts=0)
 
     bindings = tuple(
-        ToolBinding(
+        request_binding(
+            handler=execute,
             spec=spec,
-            execute=Available(execute),
             replay_policy=ReplayPolicy.ReDispatchable,
             implementation_revision="jarvis-"
             + str(spec.id).replace(".", "-")

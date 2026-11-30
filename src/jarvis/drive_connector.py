@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from pathlib import Path
-from typing import BinaryIO, cast
+from typing import BinaryIO, Protocol, cast
 from urllib.parse import quote
 
 from llm_tools import canonical_json_bytes
@@ -19,10 +17,19 @@ from jarvis.workspace_write_models import (
     DriveToken,
 )
 
-DriveCall = Callable[[Product, str, Obj], Awaitable[Obj]]
-DriveMaterialize = Callable[[BinaryIO, int, str], Awaitable[Path]]
-DriveTransfer = Callable[[Obj, BinaryIO, int], Awaitable[Obj]]
 NATIVE_MIME = "application/vnd.google-apps."
+
+
+class DriveCall(Protocol):
+    async def __call__(
+        self,
+        product: Product,
+        name: str,
+        args: Obj,
+        /,
+        *,
+        download: tuple[BinaryIO, int] | None = None,
+    ) -> Obj: ...
 
 
 class DriveFile(BaseModel):
@@ -128,7 +135,6 @@ def permissions(raw: Obj, source: str) -> tuple[DrivePermission, ...]:
 
 async def fetch_binary(
     call: DriveCall,
-    transfer: DriveTransfer,
     id: str,
     export_type: str | None,
     destination: BinaryIO,
@@ -146,7 +152,9 @@ async def fetch_binary(
     arguments: Obj = {"fileId": id}
     if export_type is not None:
         arguments["exportMimeType"] = export_type
-    material = await transfer(arguments, destination, maximum)
+    material = await call(
+        "drive", "download_file_content", arguments, download=(destination, maximum)
+    )
     size = material["size"]
     digest = material["sha256"]
     if type(size) is not int or not isinstance(digest, str):

@@ -97,7 +97,7 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
             grant_id=self.grant.grant_id,
             account=self.grant.account,
             access=lambda: WorkspaceReadAccess(str(self.invocation), AsyncMock()),
-            drive_materialize=self.store.materialize,
+            attachments=self.store,
             has_attachment_scope=lambda: self.attachment_granted,
         )
         self.submit = AsyncMock()
@@ -419,7 +419,7 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
             grant_id=self.grant.grant_id,
             subject=self.grant.subject,
             access=self.reads.access,
-            saved_gmail_files=self.store.saved_gmail_files,
+            attachments=self.store,
         )
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)

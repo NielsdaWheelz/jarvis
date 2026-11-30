@@ -9,8 +9,9 @@ import io
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import Annotated, Any, BinaryIO, Literal, Self, cast
+from typing import TYPE_CHECKING, Annotated, Any, BinaryIO, Literal, Self, cast
 from urllib.parse import quote
 from uuid import UUID
 
@@ -38,7 +39,6 @@ from jarvis._thread_io import joined_thread
 from jarvis.connectors import OriginalTooLarge, provider_array, provider_object
 from jarvis.drive_connector import (
     DriveFile,
-    DriveMaterialize,
     fetch_binary,
     file_href,
     metadata,
@@ -81,6 +81,10 @@ from jarvis.workspace_write_models import (
     DriveSourceFile,
 )
 from jarvis.workspace_write_models import MailObservation as MailObservation
+
+if TYPE_CHECKING:
+    from jarvis.attachments import AttachmentStore
+
 
 # Cold discovery, the selected call and any authenticated retry share this cap.
 WORKSPACE_READ_ATTEMPTS = 12
@@ -886,12 +890,8 @@ class WorkspaceReads:
         grant_id: UUID | None,
         access: Callable[[], WorkspaceReadAccess],
         subject: str | None = None,
-        drive_materialize: DriveMaterialize | None = None,
+        attachments: AttachmentStore | None = None,
         has_attachment_scope: Callable[[], bool] = lambda: False,
-        saved_gmail_files: Callable[
-            [str, str, str, tuple[str, ...]], Awaitable[dict[str, OwnerSavedDriveCopy]]
-        ]
-        | None = None,
     ) -> None:
         self.client, self.account, self.grant_id, self.access = (
             client,
@@ -901,8 +901,7 @@ class WorkspaceReads:
         )
         self.subject = subject
         self._has_attachment_scope = has_attachment_scope
-        self._materialize = drive_materialize
-        self._saved_gmail_files = saved_gmail_files
+        self._attachments = attachments
 
     @property
     def gmail_attachments(self) -> bool:
@@ -1075,41 +1074,21 @@ class WorkspaceReads:
             state="complete_visible", visibility=self.client.foreground_endpoint
         )
 
-        async def call(
-            product: Product, name: str, args: dict[str, object]
-        ) -> dict[str, object]:
-            return await self._call(tool, selectors, product, name, args)
+        call = partial(self._call, tool, selectors)
 
         try:
             if isinstance(value, Collection):
                 return await self._drive_collection(tool, value, subject, grant_id)
             if isinstance(value, DriveDownload):
-                materialize = self._materialize
-                if materialize is None:
+                if self._attachments is None:
                     raise WorkspaceError("drive_scratch_unavailable")
-
-                async def transfer(
-                    args: dict[str, object], destination: BinaryIO, maximum: int
-                ) -> dict[str, object]:
-                    return await self._call(
-                        tool,
-                        selectors,
-                        "drive",
-                        "download_file_content",
-                        args,
-                        download=(destination, maximum),
-                    )
-
-                async with self.client.drive_temporary(ATTACHMENT_MAX_BYTES) as scratch:
+                async with self._attachments.download(ATTACHMENT_MAX_BYTES) as (
+                    output,
+                    path,
+                ):
                     file, size, digest = await fetch_binary(
-                        call,
-                        transfer,
-                        value.id,
-                        value.export_type,
-                        scratch,
-                        ATTACHMENT_MAX_BYTES,
+                        call, value.id, value.export_type, output, ATTACHMENT_MAX_BYTES
                     )
-                    path = await materialize(scratch, size, digest)
                 return DrivePage(
                     downloaded=DownloadedDrive(
                         path=str(path),
@@ -1278,44 +1257,18 @@ class WorkspaceReads:
         if subject != self.subject or grant_id is None:
             raise WorkspaceError("grant_unavailable")
 
-        async def call(
-            product: Product, name: str, args: dict[str, object]
-        ) -> dict[str, object]:
-            return await self.client.call(
-                product,
-                name,
-                args,
-                grant_id=grant_id,
-                invocation_id=invocation_id,
-                before_send=before_send,
-            )
-
-        async def transfer(
-            args: dict[str, object],
-            file: BinaryIO,
-            bound: int,
-        ) -> dict[str, object]:
-            return await self.client.call(
-                "drive",
-                "download_file_content",
-                args,
-                grant_id=grant_id,
-                invocation_id=invocation_id,
-                before_send=before_send,
-                download=(file, bound),
-            )
-
+        call = partial(
+            self.client.call,
+            grant_id=grant_id,
+            invocation_id=invocation_id,
+            before_send=before_send,
+        )
         async with self.client.drive_scratch(maximum):
             output = destination.open("x+b")
             try:
                 with output:
                     file, size, digest = await fetch_binary(
-                        call,
-                        transfer,
-                        id,
-                        export_type,
-                        output,
-                        maximum,
+                        call, id, export_type, output, maximum
                     )
                 return DriveSourceFile(
                     destination, file.name, export_type or file.mime, size, digest
@@ -1519,7 +1472,7 @@ class WorkspaceReads:
                 and value.section in {"text", "full_content", "unspecified"}
                 and envelope.attachments
                 and self.subject
-                and self._saved_gmail_files is not None
+                and self._attachments is not None
             ):
                 part_ids = tuple(
                     item.part_id
@@ -1527,7 +1480,7 @@ class WorkspaceReads:
                     if item.part_id is not None
                 )
                 if part_ids:
-                    saved = await self._saved_gmail_files(
+                    saved = await self._attachments.saved_gmail_files(
                         account, mid, self.subject, part_ids
                     )
                     if saved:
@@ -1574,12 +1527,12 @@ class WorkspaceReads:
             except (ValueError, LookupError, RecursionError, OverflowError):
                 raise WorkspaceError("raw_unavailable") from None
         if isinstance(body, MailPart):
-            if self._materialize is None:
+            if self._attachments is None:
                 raise WorkspaceError("scratch_unavailable")
             assert body.content is not None and body.sha256 is not None
             with io.BytesIO(body.content) as stream:
                 try:
-                    path = await self._materialize(
+                    path = await self._attachments.materialize(
                         stream, len(body.content), body.sha256
                     )
                 except (OSError, ValueError):

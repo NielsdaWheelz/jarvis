@@ -17,9 +17,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     SerializerFunctionWrapHandler,
     StrictBool,
-    StrictInt,
     ValidationInfo,
     field_validator,
     model_serializer,
@@ -400,169 +400,6 @@ class DriveRevise(_StrictModel):
         return self
 
 
-type DocsPosition = Annotated[StrictInt, Field(ge=0, le=2**31 - 1)]
-type DocsText = Annotated[str, Field(max_length=32_768)]
-
-
-class DocsLocation(_StrictModel):
-    index: DocsPosition
-    segmentId: str | None = None
-    tabId: DriveToken | None = None
-
-
-class DocsEndLocation(_StrictModel):
-    segmentId: str | None = None
-    tabId: DriveToken | None = None
-
-
-class DocsRange(_StrictModel):
-    startIndex: DocsPosition
-    endIndex: DocsPosition
-    segmentId: str | None = None
-    tabId: DriveToken | None = None
-
-    @model_validator(mode="after")
-    def ordered(self) -> Self:
-        if self.endIndex <= self.startIndex:
-            raise ValueError("docs range must have a positive length")
-        return self
-
-
-class DocsInsert(_StrictModel):
-    location: DocsLocation | None = None
-    endOfSegmentLocation: DocsEndLocation | None = None
-
-    @model_validator(mode="after")
-    def destination(self) -> Self:
-        if (self.location is None) == (self.endOfSegmentLocation is None):
-            raise ValueError("provide one document insertion location")
-        return self
-
-
-class DocsInsertText(DocsInsert):
-    text: DocsText
-
-
-class DocsDelete(_StrictModel):
-    range: DocsRange
-
-
-class DocsContains(_StrictModel):
-    text: Annotated[str, Field(min_length=1, max_length=8192)]
-    matchCase: StrictBool | None = None
-    searchByRegex: StrictBool | None = None
-
-
-class DocsTabs(_StrictModel):
-    tabIds: Annotated[tuple[DriveToken, ...], Field(min_length=1, max_length=64)]
-
-
-class DocsReplaceAll(_StrictModel):
-    replaceText: DocsText
-    containsText: DocsContains
-    tabsCriteria: DocsTabs | None = None
-
-
-class DocsTextStyle(_StrictModel):
-    bold: StrictBool | None = None
-    italic: StrictBool | None = None
-    underline: StrictBool | None = None
-    strikethrough: StrictBool | None = None
-    smallCaps: StrictBool | None = None
-    baselineOffset: Literal["NONE", "SUPERSCRIPT", "SUBSCRIPT"] | None = None
-
-
-class DocsUpdateTextStyle(_StrictModel):
-    range: DocsRange
-    textStyle: DocsTextStyle
-    fields: Annotated[str, Field(pattern=r"^[A-Za-z]+(,[A-Za-z]+)*$")]
-
-    @field_validator("fields")
-    @classmethod
-    def mask(cls, value: str) -> str:
-        if not set(value.split(",")) <= DocsTextStyle.model_fields.keys():
-            raise ValueError("unsupported style field")
-        return value
-
-
-class DocsParagraphStyle(_StrictModel):
-    namedStyleType: (
-        Literal[
-            "NORMAL_TEXT",
-            "TITLE",
-            "SUBTITLE",
-            "HEADING_1",
-            "HEADING_2",
-            "HEADING_3",
-            "HEADING_4",
-            "HEADING_5",
-            "HEADING_6",
-        ]
-        | None
-    ) = None
-    alignment: Literal["START", "CENTER", "END", "JUSTIFIED"] | None = None
-    keepWithNext: StrictBool | None = None
-    keepLinesTogether: StrictBool | None = None
-
-
-class DocsUpdateParagraphStyle(_StrictModel):
-    range: DocsRange
-    paragraphStyle: DocsParagraphStyle
-    fields: Annotated[str, Field(pattern=r"^[A-Za-z]+(,[A-Za-z]+)*$")]
-
-    @field_validator("fields")
-    @classmethod
-    def mask(cls, value: str) -> str:
-        if not set(value.split(",")) <= DocsParagraphStyle.model_fields.keys():
-            raise ValueError("unsupported style field")
-        return value
-
-
-class DocsBullets(_StrictModel):
-    range: DocsRange
-    bulletPreset: Literal[
-        "BULLET_DISC_CIRCLE_SQUARE",
-        "BULLET_DIAMONDX_ARROW3D_SQUARE",
-        "BULLET_CHECKBOX",
-        "NUMBERED_DIGIT_ALPHA_ROMAN",
-    ]
-
-
-class DocsInsertTable(DocsInsert):
-    rows: Annotated[StrictInt, Field(ge=1, le=50)]
-    columns: Annotated[StrictInt, Field(ge=1, le=50)]
-
-
-class DocsRequest(_StrictModel):
-    """One non-notifying, documented Google Docs operation."""
-
-    replaceAllText: DocsReplaceAll | None = None
-    insertText: DocsInsertText | None = None
-    deleteContentRange: DocsDelete | None = None
-    updateTextStyle: DocsUpdateTextStyle | None = None
-    updateParagraphStyle: DocsUpdateParagraphStyle | None = None
-    createParagraphBullets: DocsBullets | None = None
-    deleteParagraphBullets: DocsDelete | None = None
-    insertPageBreak: DocsInsert | None = None
-    insertTable: DocsInsertTable | None = None
-
-    @model_validator(mode="after")
-    def operation(self) -> Self:
-        if (
-            sum(getattr(self, name) is not None for name in type(self).model_fields)
-            != 1
-        ):
-            raise ValueError("each docs request needs one supported operation")
-        return self
-
-
-class DocsUpdate(_StrictModel):
-    id: DriveId
-    revision: DriveToken
-    mode: Literal["edit", "suggest"]
-    requests: Annotated[tuple[DocsRequest, ...], Field(min_length=1, max_length=50)]
-
-
 class DrivePermission(_StrictModel):
     source: DriveId
     id: DriveToken | None
@@ -603,7 +440,15 @@ class FrozenDriveRevise(DriveRevise):
     expected: DriveExpected
 
 
-class FrozenDocsUpdate(DocsUpdate):
+class FrozenDocsUpdate(_StrictModel):
+    """Retain the ordered operands admitted by the historical document editor."""
+
+    id: DriveId
+    revision: DriveToken
+    mode: Literal["edit", "suggest"]
+    requests: Annotated[
+        tuple[dict[str, JsonValue], ...], Field(min_length=1, max_length=50)
+    ]
     tool: Literal["docs.update"] = "docs.update"
     subject: DriveId
 

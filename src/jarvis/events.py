@@ -41,7 +41,6 @@ from jarvis.event_tools import (
     SourceStatus,
     SourceStream,
     provider_id,
-    validate_event_result,
 )
 from jarvis.input_framing import host_input
 from jarvis.messages import append_waking_input, latest_control
@@ -559,7 +558,6 @@ class EventStore:
                         mode="json"
                     ),
                 }
-            validate_event_result(EVENT_CONFIGURE_SPEC.id, result)
             await complete_local_action(connection, stored, result, now)
         self.notify_changed()
         return result

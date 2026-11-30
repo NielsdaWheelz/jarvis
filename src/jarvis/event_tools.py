@@ -274,19 +274,3 @@ def events_family(store: EventToolStore) -> ToolFamily:
         for spec in EVENT_SPECS
     )
     return ToolFamily("events", EVENT_SPECS, bindings)
-
-
-def validate_event_result(tool_id: ToolId, result: ToolResult) -> None:
-    from llm_tools import canonical_json_bytes
-    from llm_tools.schema import strict_decode
-
-    spec = next(spec for spec in EVENT_SPECS if spec.id == tool_id)
-    if result["type"] == "Success" and set(result) == {"type", "value"}:
-        strict_decode(spec.success_type, spec.success_schema, result["value"])
-    elif result["type"] == "Failure" and set(result) == {"type", "error"}:
-        assert spec.declared_error_schema is not None
-        strict_decode(spec.error_type, spec.declared_error_schema, result["error"])
-    else:
-        raise RuntimeError("invalid source tool result envelope")
-    if len(canonical_json_bytes(result)) > spec.limits.max_output_bytes:
-        raise RuntimeError("source tool result exceeds its declared bound")

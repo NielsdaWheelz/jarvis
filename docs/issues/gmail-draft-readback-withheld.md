@@ -17,4 +17,4 @@ drive attachment on the enrolled agent grant. observe the acknowledged
 create and its immediate typed draft readback. close when the same
 installed path can reopen and verify the exact draft identity, message
 reference, fields and attachment bytes, or the owner explicitly accepts
-the limitation for that path. [workspace contract](../decisions/0107-google-workspace.md)
+the limitation for that path. workspace contract

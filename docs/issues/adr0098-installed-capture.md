@@ -10,10 +10,10 @@ v3 rejected two command results containing nul. a read-only replay through
 `403b1f7` matched the original checkpoint digest, skipped both results,
 and reached the end of the 34-event suffix with 13 eligible records.
 the v3 recovery excluded this separate chat. the v4 rollout preserved
-its park. [installed capture](../decisions/0098-conversation-capture.md#installed-cut-november-24-2026)
+its park. installed capture
 
 close when the ordinary retry of this conversation advances from its saved
 checkpoint, the collector acknowledges the suffix, and a later utterance
 reopens once with no raw tool records. the private `known-work2-nul-*`
 receipts are in `qualification/capture-production-20261124/` on macbook.
-[retry procedure](../operations.md#memory-operations)
+retry procedure

@@ -42,7 +42,7 @@ the public head read peaked at 181 mib rss in a fresh process. the default
 reader failed earlier at 115 mib. these are whole-process measurements on
 this one history.
 
-[adr 0089](../decisions/0089-native-capture-repair.md) targets ordinary claude
+adr 0089 targets ordinary claude
 tool results. user image and document blocks still have a 4 mib native
 projection budget. a larger attachment can therefore produce the same refusal.
 no affected user attachment was established in this incident.

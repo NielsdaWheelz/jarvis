@@ -36,8 +36,6 @@ from universal_memory.policy import BATCH_EVENTS, BODY_BYTES, NOTICE
 from universal_memory.schema import memory_lane, source_conversation
 from universal_memory.tools import (
     MEMORY_READ_SPECS,
-    NATIVE_ORIENTATION_GUIDANCE,
-    SAVE_NOTE_GUIDANCE,
     MemoryToolFailure,
     SaveNoteInput,
 )
@@ -180,7 +178,10 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
     tools.append(
         Tool(
             name="memory_save_note",
-            description=SAVE_NOTE_GUIDANCE + " " + NOTICE,
+            description=(
+                "Append a note. Repeating the same submission_id and arguments "
+                "is idempotent. " + NOTICE
+            ),
             input_schema=ExternalSaveInput.model_json_schema(),
         )
     )
@@ -304,7 +305,6 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
     mcp = Server[dict[str, object]](
         "jarvis-memory",
         version="1",
-        instructions=NATIVE_ORIENTATION_GUIDANCE,
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )

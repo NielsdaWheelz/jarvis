@@ -20,4 +20,4 @@ completeness or infer a count from a marker the command itself could print.
 resolve with a qualified public source that exposes the missing facts. prove a
 typed blocking answer, two distinct deliveries of the same words and structured
 shell truncation through the real provider. keep the raw source-read boundary.
-[contract](../decisions/0098-conversation-capture.md)
+contract

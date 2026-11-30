@@ -8,7 +8,7 @@ cognition and actual discord delivery, but does not call gmail/calendar/maps.
 existing connector qualification and unchanged configuration do not substitute
 for a current physical connector receipt.
 
-evidence: [installed memory qualification](../universal-memory.md#native-memory-installed-qualification)
+evidence: installed memory qualification
 records release `a3afcdc353029a8ea82425791cdc68fd42c5f759`, schema `0008`, the
 separate stock `0.160.0` host, canonical owner resume and successful normal main
 turn. inherited http mcp is explicitly disabled; account instruction masking,

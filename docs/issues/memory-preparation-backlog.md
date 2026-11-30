@@ -3,16 +3,16 @@
 status: the foreground dependency and installed journey are qualified. the
 final database reset committed on 2026-11-18, followed by all twelve native
 cuts and genuine owner resumption. the [calendar revision republication](calendar-revision-republication.md)
-leaves final reset acceptance open in [f2](../runtime-reliability-and-integration.md#final-database-reset-and-fresh-capture). the preliminary reset under
-[adr 0078](../decisions/0078-fresh-corpus-first-acceptance.md) is complete.
+leaves final reset acceptance open in f2. the preliminary reset under
+adr 0078 is complete.
 the owner subsequently approved
-[adr 0079's free-copy and serial-batch amendment](../decisions/0079-bounded-serial-compaction.md)
+adr 0079's free-copy and serial-batch amendment
 after genuine new capture exposed substantial preparation work. source and a
 real-model candidate are qualified; the repair was first installed as `0b33fc4`.
 complete fresh-prefix preparation and the first main dispatch are now observed;
-the [installed journey](../runtime-reliability-and-integration.md#recovered-final-and-reset-disposition)
+the installed journey
 completed. large-corpus throughput and latency remain unqualified.
-the owner additionally approved [first valid hard-fitting summaries](../decisions/0080-first-valid-compaction.md)
+the owner additionally approved first valid hard-fitting summaries
 after the real 516→504-byte soft-target retry demonstrated an extra post-valid
 call. that stopping amendment has source and real-model candidate qualification,
 and was first installed as `8bc3c15`. it does not change the fixed models or
@@ -23,7 +23,7 @@ of 3,039 leaves with no compaction error at 09:49:15 utc. production later prepa
 all then-current 3,039 leaves and starts the genuine main attempt at 12:34:16 utc.
 its terminal is retained at 12:38:36 utc. the earlier rejection's diagnostic gap
 and blocked preparation are resolved; its original cause remains unknown in
-[f2's retained evidence](../runtime-reliability-and-integration.md#compaction-rejection-diagnostic-and-observed-recovery).
+f2's retained evidence.
 
 historical problem, before adr 0081: main waits for the complete admitted-history view before opening a native
 turn. admitted capture can accumulate a substantial uncompressed tail. the original
@@ -102,7 +102,7 @@ recovery progress. later full coverage through 3,039 and native attempt
 prove preparation and main dispatch. the application then stops cleanly at
 12:40:54 utc on separate calendar precision/executor-capacity defects, preserving
 `resume` sequence 9. the fixture email has never been sent; no todo was created
-after its pre-entry budget failure. the [f2 implementation evidence](../runtime-reliability-and-integration.md#first-main-dispatch-and-stopped-write-failures)
+after its pre-entry budget failure. the f2 implementation evidence
 records those actual boundaries. no throughput or journey acceptance follows.
 
 at `2026-11-17T19:11:05.352296Z`, selected repaired release `0c3edfc` is running
@@ -112,7 +112,7 @@ remains pending and unparked, with no native main attempt since the latest
 18:19:29 restart. four new paid-required leaves after the independently recorded
 18:08:54 baseline reduce 4,180–8,000-byte originals to 501–575-byte summaries.
 this proves current committed inference progress, not per-turn timing or a
-completion estimate. the [oversized view-page rereads](../runtime-reliability-and-integration.md#bounded-view-page-repair-and-actual-consumer)
+completion estimate. the oversized view-page rereads
 contributed eight verified feedback leaves. their share of preparation latency
 is unknown.
 
@@ -125,7 +125,7 @@ its successor verifies; retain concise original receipts. both resets establish
 fresh source cuts and preserve original native/nexus chats and private data. no
 parallel compactor or skipped archive construction is adopted.
 
-current owner decision: [adr 0081](../decisions/0081-ready-memory-for-main.md)
+current owner decision: adr 0081
 removes main's foreground construction wait. share the existing fitting ready
 view with explicit coverage/admitted backlog and preserve exact operative inputs,
 recovery and the admitted archive-read scope. indefinite stale or empty historical
@@ -137,7 +137,7 @@ this proves serving availability, not historical freshness or usefulness.
 one later stopped retry builds the missing node and advances coverage; its lost
 historical failure cause remains unknown. quiet dreaming still requires full
 preparation of its frozen prefix at this installed boundary. the owner then
-adopts [adr 0082](../decisions/0082-ready-seeds-and-nightly-priority.md): ready
+adopts adr 0082: ready
 dream seeds keep the full admitted read scope and unbuilt backlog, with the
 existing due-nightly attempt ahead of compactor/indexer after main. source and
 controlled proof pass. actual stopped quiet completion on `650eb7c` consumes

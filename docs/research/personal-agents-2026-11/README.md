@@ -4,12 +4,11 @@ public-evidence snapshot, 2026-11-14. five product dossiers investigate features
 user interactions, disclosed mechanisms, commercial limits and unresolved
 questions. the research itself changes no product contract or runtime.
 the subsequent owner review is now adopted in
-[adr 0071](../../decisions/0071-simple-event-driven-v2.md) and the single
-[roadmap](../../implementation-plan.md#v2-reviewable-pr-slices). dossiers remain
+adr 0071 and the single
+roadmap. dossiers remain
 the dated public-evidence snapshot, not implementation or comparative acceptance.
 
-start with the [comparison](comparison.md), then the
-[synthesis for jarvis](synthesis.md). the main finding is that jarvis's existing v2
+the [comparison](comparison.md) and [synthesis for jarvis](synthesis.md) cover the results. the main finding is that jarvis's existing v2
 contracts already address many of the same responsibilities. this is no proof
 of comparable experience: broader execution access, everyday communication and
 interactive results remain substantive product differences. useful comparison
@@ -42,7 +41,7 @@ independent demonstration that it works reliably.
 - [unverified product behavior](../../issues/personal-agent-behavior-verification.md):
   the remaining gap between public claims and comparable observed results.
 
-the [implementation plan](../../implementation-plan.md) remains the only active
+the implementation plan remains the only active
 roadmap. its current v2 scope supersedes the research's earlier planning questions;
 the budget contract remains later scoped work.
-the [spec](../../../SPEC.md) remains authoritative.
+the spec remains authoritative.

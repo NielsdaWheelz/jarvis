@@ -19,7 +19,7 @@ denial. a turn completed during a memory outage; deleting its source preserved
 the pending export, and recovery delivered it once before acknowledgement cleanup.
 the final dependency composition passed its native journey and static checks.
 these synthetic staging checks do not establish installed private grants or
-deployment-platform images; the earlier [functional matrix](../universal-memory.md#memory-completion-source-qualification)
+deployment-platform images; the earlier functional matrix
 remains source evidence.
 
 remaining: install the selected source/migrations and private declaration under

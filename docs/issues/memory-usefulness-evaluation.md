@@ -1,10 +1,10 @@
 # memory usefulness and realistic-load evaluation
 
-the 2026-11-19 [freshness design](../decisions/0092-memory-freshness.md) takes
+the 2026-11-19 freshness design takes
 on recent correction recall, index coverage and historical capacity. broader
 usefulness under ordinary work remains open.
 
-the [private replay](../decisions/0092-memory-freshness.md#partial-private-replay)
+the private replay
 ran for 17 minutes with the fixed model under favorable idle conditions. leaves
 arrived faster than the prefix advanced before an uncertain model outcome ended
 the authorized run. the full burst remains unqualified. installed measurement
@@ -22,7 +22,7 @@ is scheduled to record all three samples in its journal. preflight at `2026-11-2
 confirmed release `d16a5077`, schema `0018`, resume 20 and an unparked compactor.
 5,801 of 49,006 admitted leaves were covered, leaving 43,205 leaves and 86,427
 aligned nodes pending. the oldest uncovered arrival was almost 30 hours old.
-preflight is outside the measurement window. use the [operations procedure](../operations.md#chronological-capacity-observation)
+preflight is outside the measurement window. use the operations procedure
 to assess scheduler time and the fixed cutoff after the final sample.
 
 on november 23 the original observer samples were recovered from dev-server's
@@ -84,7 +84,7 @@ the actual release and control state. the recovered `7e9d887` interval above has
 timing evidence. the capture team's separate `0019` baseline uses the
 same dates to count incoming records and retained bytes.
 
-the [adr 0100](../decisions/0100-host-bound-summary-fields.md#c-production-recovery-and-capacity)
+the adr 0100
 fixture exercised the same postgres snapshot query. it held cutoff 8 through
 quiet end, with prefix 8 and 14 of 15 aligned nodes. the one-parent deficit
 and three later arrivals were measured separately. the
@@ -98,7 +98,7 @@ compare quiet-end progress only within the same generation. measure
 construction on the actual selected release and annotate any later switch.
 
 the installed writer on `ea2b825/0022` resumed at 06:58:17 utc on
-november 24. the [two-commit recovery read](../decisions/0100-host-bound-summary-fields.md#installed-writer-recovery)
+november 24. the two-commit recovery read
 at 06:59:17 found a ready prefix of 7,854 of 20,234 admitted, with a
 clear mark. the rewrite, v5 capture repair, mail rollout and writer cut
 all preceded the first scheduled sample. use the already declared
@@ -118,7 +118,7 @@ mixed sample.
 adr 0105 stopped both services before the first boundary and selected
 `c8d1751/0023`. the 09:08:48 utc read found prefix 16,693 of 22,730
 admitted, a clear mark, and both services and sampler active. generation
-2 and the writer implementation continued. the [blinded recall case](../decisions/0100-host-bound-summary-fields.md#installed-correction-recall)
+2 and the writer implementation continued. the blinded recall case
 passed on the restored read service using an ancestor built under
 `4d05a92`. the capacity result still requires the three declared samples
 on their actual release.
@@ -135,7 +135,7 @@ the next two samples determine the busy-end cutoff and quiet-end result.
 
 ## broader usefulness evaluation
 
-after the [conversation capture cut](../decisions/0098-conversation-capture.md),
+after the conversation capture cut,
 count external retrievals at the memory service during a predeclared observation
 window. capture-side tool rows cease to measure them. use content-free counts or
 mark the metric unavailable. measure admitted bytes and positions separately from
@@ -150,7 +150,7 @@ impact: relevant old evidence, corrections or preferences may be missed or
 outcompeted; compression/capture backlogs may impair ordinary use. current work
 must report integration behavior without claiming those broader outcomes.
 
-evidence: [memory delivery](../memory-delivery.md) deliberately scopes current
+evidence: memory delivery deliberately scopes current
 acceptance to live api/mcp/jarvis/native/nexus composition, content-contract cases
 and recovery. no realistic-load or usefulness evaluation has been run here.
 
@@ -205,3 +205,45 @@ give a fresh agent the question and score whether it recovers the referent and
 cites the right original. include an interleaved conversation and a later
 correction. record tokens and tool calls alongside correctness. this is one
 observed discovery problem and a proposed experiment. [hermes retrieval experiment](https://github.com/NousResearch/hermes-agent/tree/v0.23.5/evals/session_search_schema)
+
+## native recall after startup, 2026-11-29
+
+the audit covered macbook sessions started from november 27 at 08:00 utc to
+november 29 at 18:00 utc that used at least one work tool by the cutoff.
+a targeted read is a shared zoom, search or open. columns overlap.
+
+| client | working sessions | any targeted read | targeted read after other work on turn one | targeted read on a later turn / multi-turn sessions |
+| --- | ---: | ---: | ---: | ---: |
+| codex | 19 | 10 | 10 | 2 / 15 |
+| claude | 22 | 4 | 2 | 2 / 19 |
+
+the sample covers personal, work and work2. it excludes nested native transcripts
+and includes separately launched reviewers. count distinct native calls, including
+literal invocations inside codex `functions.exec`. a turn can contain several
+steering messages. eight of the nine sessions without a direct view explicitly
+received an orientation handoff. the counts cannot identify use of remembered
+context or decisions where a lookup would have helped.
+
+two fresh codex children using `gpt-6.2-sol` at medium effort answered a rate
+question after reading four startup pages. both views covered `[0,38938)`.
+one child also received a sentence inviting recall throughout the session.
+both then received the same shop handoff with an incorrect reprint instruction.
+both independently reopened the original, recovered the 0.30 mm change, kept
+the existing floor and wall, and distinguished predicted fit from a bench test.
+the baseline linked a print file removed since the handoff. the other child
+checked the repository and identified the old revision. this is one paired
+case. an earlier pair first oriented on the follow-up and was excluded from
+the post-orientation comparison. the original handoff is source record
+`31e0407c-dc85-498c-903b-bffcc2dce947`. the macbook codex-work2 sessions
+were `01a2288e-1ff4-7061-b11d-3d43c7fb0de9` for the baseline and
+`01a2288e-34d8-7d11-b721-54887c7b67a3` for the added cue.
+
+the owner selected one sentence for the shared instructions.
+
+> shared memory is available throughout the session, across agents and projects.
+
+the remaining question is how often an agent misses usable evidence in ordinary
+work. a repeat question or an attempt at a previously rejected fix makes a
+test case if the earlier answer was retrievable at that point. compare answers
+with and without the cue, including a task settled by the current checkout.
+score avoided rework, stale claims and unnecessary lookup time.

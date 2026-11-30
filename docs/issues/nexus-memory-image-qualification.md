@@ -7,7 +7,7 @@ problem: this macbook's successful arm64 image proof does not qualify an amd64
 release on the intended host. the local amd64 attempt failed with `exec format
 error`; no emulation was installed and no remote docker service was started.
 
-source/evidence: [current integration record](../universal-memory.md#memory-completion-source-qualification)
+source/evidence: current integration record
 records nexus `12f74c865eb289e186ff33b310f8d34a28c9220d`, the three exact local
 image ids, frozen packages, actual compose consumers and credential scans.
 anonymous no-cache api/worker/worker-checkout builds pass; 51 raw/decompressed

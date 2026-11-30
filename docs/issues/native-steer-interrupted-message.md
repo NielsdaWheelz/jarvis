@@ -1,6 +1,6 @@
 # an interrupted answer item prevented a later answer from settling
 
-the [adr 0106 source candidate](../decisions/0106-interrupted-answers-and-parked-work.md#source-qualification--2026-11-24)
+the adr 0106 source candidate
 settled the reproduced interrupted draft over stock's default websocket.
 this incident stays open for the separately authorized installed cut and
 the owner's disposition of the original four requests.
@@ -80,8 +80,8 @@ missing or mismatched summary and a malformed application answer must still
 fail their respective checks. a steer acknowledgment alone proves no message
 was abandoned.
 
-adr 0106 qualified the historical item sequence. [adr 0134](../decisions/0134-google-workspace-catchup.md) removed main steering. the open obligation concerns the owner’s recorded disposition of the four installed inputs and their two original action receipts. the stopped multi-id release command only makes those inputs eligible again.
+adr 0106 qualified the historical item sequence. adr 0134 removed main steering. the open obligation concerns the owner’s recorded disposition of the four installed inputs and their two original action receipts. the stopped multi-id release command only makes those inputs eligible again.
 
 [pinned provider guard](https://github.com/NielsdaWheelz/llm-calling/blob/1faa4912f13bd376eefbb1213c27a8015f4e1e9f/src/provider_runtime/agent_runtime/codex_sdk.py#L1910-L1937) ·
 [stock responses decoder](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/codex-api/src/sse/responses.rs#L550-L589) ·
-[release contract](../decisions/0086-native-recovery-and-memory-availability.md)
+release contract

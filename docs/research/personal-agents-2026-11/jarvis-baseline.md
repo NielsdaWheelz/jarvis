@@ -6,7 +6,7 @@ of current repository contracts and recorded delivery evidence, not a fresh code
 audit or deployment inspection.
 
 this preserves the baseline read before the subsequent owner scope decision.
-[adr 0071](../../decisions/0071-simple-event-driven-v2.md) now adopts the simpler
+adr 0071 now adopts the simpler
 v2 target: conversational consent, scheduled todos and ordinary event handling.
 selected dream wakes remain deferred. linked feature contracts have since been
 updated; the historical comparisons below do not override their current status.
@@ -19,8 +19,8 @@ the main uncertainty.
 
 ## current contract and recorded implementation
 
-the [spec](../../../SPEC.md) and its accepted native/memory amendments govern.
-the [roadmap's current-position section](../../implementation-plan.md#current-position)
+the spec and its accepted native/memory amendments govern.
+the roadmap's current-position section
 distinguishes source completion, qualification, installation and activation.
 
 | capability | current contract or recorded source state | comparison implication |
@@ -35,15 +35,15 @@ distinguishes source completion, qualification, installation and activation.
 | proactivity | owner-requested one-shot wakes; restricted wake authority; quiet memory dreaming | this is narrower than background monitoring, recurring commitments or independent external action |
 | control and inspection | deployment ownership, host stop/pause/resume, request/action/read journals and cli status | visible product explanations can improve without inventing another execution ledger |
 
-memory specifics come from the [consolidated memory contract](../../universal-memory.md)
-and [repair contract](../../memory-repairs.md). worker/native implementation and
-qualification are recorded in [the native handoff](../../native-agent-integration.md)
-and [acceptance](../../acceptance.md#native-cutover-acceptance).
+memory specifics come from the consolidated memory contract
+and repair contract. worker/native implementation and
+qualification are recorded in the native handoff
+and acceptance.
 
 the roadmap last records the deployment as stopped and paused. that is a dated
 repository statement, not a finding that it remains stopped today. this pass made
 no service query. outstanding cutovers are already owned by the
-[operational section](../../implementation-plan.md#operational-cutovers-and-upkeep)
+operational section
 and its linked issues.
 
 ## v2 direction already written
@@ -54,15 +54,15 @@ do not silently supersede the current spec.
 
 | proposed behavior | owning document | material difference from the baseline |
 | --- | --- | --- |
-| one main for every event | [o6](../../one-main-events.md) | owner messages, wakes and results use the same capabilities; remove the owner-grounding model gate; preserve deterministic connector approvals and effect recovery |
-| useful work records | [o7](../../work-records.md) | one mutable table for work, with doing now, blocked, next up and backlog; bookkeeping does not become execution authority |
-| delegated follow-through | [o9](../../delegated-follow-through.md) | main chooses delegation, integration and further work; conversational stop becomes interpreted intent; operational pause remains separate |
-| private notes and people records | [notes](../../private-notes-and-rolodex.md) | an ordinary persistent git checkout and native tools; a deliberate expansion to trusted native execution, not a repo-only sandbox |
-| continuable searches | [search](../../complete-and-continuable-searches.md) | bounded pages/chunks without application-wide traversal ceilings; no invented completeness when the provider is incomplete |
-| event sources and recurrence | [events](../../event-sources-and-recurring-work.md) | incoming mail, calendar changes/attention, recurring schedules, daily work review and selected dream suggestions wake the same main |
-| work-informed dreaming | [dreamer context](../../dreamer-work-context.md) | current active work informs a bounded dream; it is context, not summary evidence or a second work controller |
-| durable attachments | [attachments](../../attachments-and-durable-originals.md) | exact private originals, ordinary native reading and explicit deletion; outgoing sharing and a dedicated reader remain separate |
-| budget bookkeeping | [budget](../../budget-integration.md) | integrate the existing ledger and command api; automatic bookkeeping does not include payments, banking or purchases |
+| one main for every event | o6 | owner messages, wakes and results use the same capabilities; remove the owner-grounding model gate; preserve deterministic connector approvals and effect recovery |
+| useful work records | o7 | one mutable table for work, with doing now, blocked, next up and backlog; bookkeeping does not become execution authority |
+| delegated follow-through | o9 | main chooses delegation, integration and further work; conversational stop becomes interpreted intent; operational pause remains separate |
+| private notes and people records | notes | an ordinary persistent git checkout and native tools; a deliberate expansion to trusted native execution, not a repo-only sandbox |
+| continuable searches | search | bounded pages/chunks without application-wide traversal ceilings; no invented completeness when the provider is incomplete |
+| event sources and recurrence | events | incoming mail, calendar changes/attention, recurring schedules, daily work review and selected dream suggestions wake the same main |
+| work-informed dreaming | dreamer context | current active work informs a bounded dream; it is context, not summary evidence or a second work controller |
+| durable attachments | attachments | exact private originals, ordinary native reading and explicit deletion; outgoing sharing and a dedicated reader remain separate |
+| budget bookkeeping | budget | integrate the existing ledger and command api; automatic bookkeeping does not include payments, banking or purchases |
 
 these contracts matter to the research. for example, comparing a competitor's
 automatic email triage with jarvis's current wake restrictions identifies a real
@@ -71,7 +71,7 @@ budget proposal would conflate bookkeeping and spending.
 
 ## product boundaries to preserve in interpretation
 
-the [roadmap](../../implementation-plan.md#deferred-from-universal-memory) explicitly
+the roadmap explicitly
 leaves generic computer use, android, extra discord channels, selected
 onepassword access, api-backed cognition and wider nexus product integration
 outside the present delivery. the current spec also excludes voice, a visible

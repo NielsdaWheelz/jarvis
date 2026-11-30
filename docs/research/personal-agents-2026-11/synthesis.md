@@ -6,12 +6,12 @@ not benchmark results or accepted implementation decisions. the
 distinguishes current contracts from proposed v2 behavior.
 
 the subsequent owner review is adopted by
-[adr 0071](../../decisions/0071-simple-event-driven-v2.md). current scope is one
+adr 0071. current scope is one
 main for events, the existing todo concept with optional scheduled wakes, a private
 repo, durable attachments and skid follow-through. approvals/results remain
 ordinary conversation. browser control, credential features and interactive
 television/artifacts are deferred; shared memory stays in its separate pr.
-the [roadmap](../../implementation-plan.md#v2-reviewable-pr-slices) owns delivery.
+the roadmap owns delivery.
 the research judgments below remain hypotheses, not additional scope.
 
 the useful competitive target is work the owner can leave with the system and
@@ -37,7 +37,7 @@ evidence in this pass establishes which one completes this owner's work best.
 for jarvis, the strongest immediate research finding is the overlap with existing
 v2 intent at the level of responsibilities. event-driven continuation, useful work records, recurring review,
 authored notes and durable originals already have
-[focused contracts](../../implementation-plan.md#delivery-map). assess those
+focused contracts. assess those
 contracts against concrete journeys before replacing their architecture. this
 overlap establishes neither equivalent usability nor comparable outcomes.
 
@@ -73,7 +73,7 @@ can be implemented by event delivery, periodic checks, timers and resumed work.
 the important product facts are what triggers attention, what survives downtime,
 and how pending work returns. much of the competitors' internal scheduling is
 undisclosed. jarvis already has owners for
-[event ingestion and recurrence](../../event-sources-and-recurring-work.md).
+event ingestion and recurrence.
 
 **access, permission and completion are distinct facts.** a working login permits
 entry to a service. it does not settle whether an operation is authorized. an
@@ -95,14 +95,14 @@ understanding its consequences is distinct from reopening that choice.
 **a broad computer is an execution domain.** it brings filesystem, network,
 browser-session and process authority. it cannot be treated as just another
 connector when those paths bypass connector policy. the
-[workspace contract](../../private-notes-and-rolodex.md#capability-contract)
+workspace contract
 already states this consequence explicitly. adding a remote browser later would
 need equally clear ownership, access and effect semantics.
 
 **parallel work needs integration.** worker count says little about the finished
 result. the owner benefits when someone resolves inconsistent findings, notices
 missing evidence, carries useful work forward and reports the actual outcome.
-jarvis's [delegated follow-through contract](../../delegated-follow-through.md)
+jarvis's delegated follow-through contract
 already places that responsibility with main. specialist interfaces are optional;
 integration is not.
 
@@ -183,7 +183,7 @@ choosing features.
 
 then map each missing behavior to an existing contract, a delivery/activation
 gap, or a genuinely new product choice. keep those categories separate. revisit
-the one [implementation plan](../../implementation-plan.md), adopting changed
+the one implementation plan, adopting changed
 contracts where needed. the owner has now selected a first cut and reviewable pr
 slices there; this research adds no independent sequencing or pr commitments.
 

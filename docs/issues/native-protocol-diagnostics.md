@@ -1,13 +1,13 @@
 # unexplained native defect during candidate qualification
 
-status: open; accepted for [f2 reliability/integration](../implementation-plan.md#v2-finishing-prs)
+status: open; accepted for f2 reliability/integration
 under adr 0075. retain bounded content-free diagnostics, reproduce and repair the
-owning layer; the [contract](../runtime-reliability-and-integration.md#b-native-diagnostics-and-repair)
+owning layer; the contract
 records implemented diagnostics and isolated fault proof. the selected stack
 subsequently completed representative worker, workspace and restart journeys.
 the original exceptions remain unknown.
 
-[adr 0077](../decisions/0077-production-acceptance-and-fresh-reset.md) permits final
+adr 0077 permits final
 acceptance with this issue explicitly OPEN if safe diagnostics and representative
 actual reproduction cannot identify the historical cause. new demonstrated defects
 still require repair. this is an accepted residual risk, not issue closure.
@@ -34,7 +34,7 @@ preserved; the obsolete wake/todo was stopped/deleted without replaying launch.
 a task-only private diagnostic wrapper rethrows future failures unchanged and
 records only controlled error/frame/schema coordinates. the corrected scheduled
 journey reached worker observation across restart; final evidence belongs to
-[slice 3](../delegated-follow-through.md#implementation-evidence--2026-11-15).
+slice 3.
 temporary diagnostics were removed after qualification, not installed as a feature.
 
 slice 4 adds two retained failures under candidate `a649e58`: attempts
@@ -52,7 +52,7 @@ or claiming the older slice-3 failure has the same cause.
 explicit named operator release and a new inspect-state owner request completed
 the existing merge without replaying its original edit/commit. both original
 attempt/fence snapshots and callback replies remained unchanged. final successful
-continuation qualifies that path, not the failed turns. see [slice 4 evidence](../private-notes-and-rolodex.md#implementation-evidence--2026-11-15).
+continuation qualifies that path, not the failed turns. see slice 4 evidence.
 
 resolved when: reproduce with sufficient content-free evidence to identify the
 actual owning layer, repair any demonstrated defect there and verify the affected
@@ -80,7 +80,7 @@ cause leak and verify the new safe exit; bounded helper probes cover unknown
 property/code/class names, cause cycles, all limits and valid json. source static
 checks pass. the f2 contract owns final artifacts and temporary-probe disposition.
 
-the [installed write/restart journey](../runtime-reliability-and-integration.md#recovered-final-and-reset-disposition)
+the installed write/restart journey
 reused the original worker, workspace and send receipt. those successful paths
 and the separate explicit usage, lineage and cross-root incidents did not
 reproduce the historical exceptions. the diagnostic issue remains open under

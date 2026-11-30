@@ -9,7 +9,7 @@ before this rollout, dev-server managed only `statusLine`, `autoUpdatesChannel`
 and `minimumVersion`, so nothing raised retention. the remaining host is arch.
 
 impact: every day before the change removes another day of claude history. the
-[universal memory contract](../universal-memory.md) captures from activation
+universal memory contract captures from activation
 onward and recovers missed events from native history, so retention also bounds
 recovery after a collector or service outage. deferred v2 backfill can only
 import what survives.

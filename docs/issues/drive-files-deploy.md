@@ -1,7 +1,7 @@
 # finish installed drive verification
 
-[adr 0120](../decisions/0120-drive-files.md) is installed on stock release
-`45fe785` at schema `0027`. the [0131](../decisions/0131-stock-drive-rollout.md)
+adr 0120 is installed on stock release
+`45fe785` at schema `0027`. the 0131
 cut preserved the stock model routes and the existing run control. actual
 full-scope desktop consent preserved the agent grant, account and gmail label.
 the files viewer uses an independent read-only grant for the same account.
@@ -31,7 +31,7 @@ same drive id and verified the new strong tag, head and bytes. the outgoing
 mail attachment matched the revised digest in the staged descriptor and in
 the owner’s gmail download. gmail withheld jarvis’s automatic draft readback.
 the draft stayed unsent. [provider follow-up](gmail-draft-readback-withheld.md)
-the [phone witness](../decisions/0125-new-shown-and-owed.md#installed-acceptance)
+the phone witness
 passed in the matched rollout. preserve unrelated inputs in the private notes
 checkout. the old bucket is offline from jarvis and has separate disposal
 authority. [deployment tracker](https://github.com/NielsdaWheelz/jarvis/issues/129)

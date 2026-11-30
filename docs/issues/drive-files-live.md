@@ -1,8 +1,8 @@
 # live drive files qualification
 
-open for [adr 0120](../decisions/0120-drive-files.md). the test project
+open for adr 0120. the test project
 `jarvis-workspace-test-20261124` has the four drive/docs services and google
-sign-in configured. [0127](../decisions/0127-drive-prototype-qualification.md)
+sign-in configured. 0127
 authorizes this check on the owner's account. use an empty private fixture
 folder and separate disposable writer and read-only clients. account for
 cleanup in that folder. [google setup](https://developers.google.com/workspace/guides/configure-mcp-servers)
@@ -33,7 +33,7 @@ the native doc and returned valid file metadata. its docs server returned
 a developer-preview tool error for the same created doc with
 `commentsIncluded: false` and with that option omitted. google's setup
 lists docs as generally available, while its preview application excludes
-personal gmail addresses. [0128](../decisions/0128-docs-rest.md) replaces
+personal gmail addresses. 0128 replaces
 that path with the standard docs api.
 
 the direct api and the typed jarvis adapter both passed on the intended
@@ -84,7 +84,7 @@ directory are `live-rollout-max-01/facts.json` with sha256
 `ab7c09bf3ca72ffaa14e6c1dd66bfc83e70c095471747917e9ece04751c6644f` and
 `live-rollout-rest-01/facts.json` with sha256
 `8657e2b622484fea1ae6029fd7b9a3d9929cb0f75700e1889effa7a9e81fd64c`.
-[0129](../decisions/0129-drive-blob-rest.md) selects the standard byte path.
+0129 selects the standard byte path.
 the matched jarvis client, binary revision boundary and installed cut
 remain to be qualified.
 
@@ -125,7 +125,7 @@ direct drive v2 media updates passed a current-tag 100 mib write and
 returned http 412 for the exact old tag. an in-flight stale write also
 returned 412 after a rival update. the rival's bytes, v2 tag and head
 revision survived. the diagnostic's broader v3 version check failed,
-so its overall outcome remains incomplete. [0130](../decisions/0130-drive-conditional-revision.md)
+so its overall outcome remains incomplete. 0130
 uses the v2 tag and head revision for this contract. both folders were
 verified in trash and grants revoked. reopened evidence is
 `live-rollout-rest-v2-media-02/facts.json` with sha256

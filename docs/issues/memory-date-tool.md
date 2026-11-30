@@ -7,7 +7,7 @@ problem: `memory_date` may overlap timestamp metadata already available when
 opening source records and notes. a separate operation adds a tool-selection
 choice; no observed retrieval failure establishes that it should be removed.
 
-evidence: the [retrieval contract](../universal-memory.md#6-retrieval) defines
+evidence: the retrieval contract defines
 `memory_date(position)` as a lookup of source occurrence and central receipt
 times, identifying note creation time separately. it is not date-range search.
 its direct tree-position lookup differs from opening a record by identity, so

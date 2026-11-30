@@ -3,7 +3,7 @@
 the installed poller established 44 quiet baselines and delivered genuine
 fixture mail and calendar attention. after restart main read `events.status`
 and later reopened the exact archived attention notice. the selected source
-remained enabled. [f2 records the disposition](../runtime-reliability-and-integration.md#recovered-final-and-reset-disposition).
+remained enabled. f2 records the disposition.
 
 the remaining slice 6 criterion is a genuine conversational request to change
 one source through `events.configure`. verify the committed scope and enabled

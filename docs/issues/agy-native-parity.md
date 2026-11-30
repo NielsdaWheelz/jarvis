@@ -1,6 +1,6 @@
 # agy native parity
 
-**held · november 26, 2026 utc.** the owner chose fresh native children and default inherited effort in [0111](../decisions/0111-native-antigravity-neon.md). the fork and resume-copy results below describe the prior qualification target. later probes verified cli tool-call attribution and stop during a child. paid request binding and workspace credential isolation remain open. the effort observations below record the earlier explicit-selection tests. adapter, routing, release composition and paid qualification await a passing gate.
+**held · november 26, 2026 utc.** the owner chose fresh native children and default inherited effort in 0111. the fork and resume-copy results below describe the prior qualification target. later probes verified cli tool-call attribution and stop during a child. paid request binding and workspace credential isolation remain open. the effort observations below record the earlier explicit-selection tests. adapter, routing, release composition and paid qualification await a passing gate.
 
 ## default child qualification
 
@@ -19,7 +19,7 @@ the sdk's direct host-tool fixture verified root-only execution using its typed 
 
 the owner selected the official sdk for 0111 and chose next-turn follow-up delivery with immediate stop. exact callback replay, original receipt preservation and installed workspace isolation still gate release. the cli results describe the retired candidate.
 
-the installed stock host uses the distro bubblewrap apparmor profile for its user namespace. the agy tests found that the dev-server restricts unprivileged user namespaces and the bundled shell launcher returns `operation not permitted`. test the exact staged launcher before assigning cause or changing host policy. [installed kernel setup](../operations.md) · [vendor sandbox requirements](https://antigravity.google/docs/sandbox-mode?app=antigravity)
+the installed stock host uses the distro bubblewrap apparmor profile for its user namespace. the agy tests found that the dev-server restricts unprivileged user namespaces and the bundled shell launcher returns `operation not permitted`. test the exact staged launcher before assigning cause or changing host policy. installed kernel setup · [vendor sandbox requirements](https://antigravity.google/docs/sandbox-mode?app=antigravity)
 
 | bundle | sha-256 of manifest or named file |
 |---|---|

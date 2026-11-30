@@ -79,7 +79,7 @@ a useful convention to consider:
   a historical name does not request impersonation or establish a specialist role.
 - use the name as the agent's herdr name (`[a-z][a-z0-9_-]{0,31}`) and retain
   the references list and start return for controls, as required by
-  [the agent-control contract](../SPEC.md#73-tool-contracts-and-exact-catalog).
+  the agent-control contract.
 
 **open question:** how should jarvis's cabinet names coexist with skid's dwarf
 identities? the owner explicitly deferred that decision.

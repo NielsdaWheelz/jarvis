@@ -230,11 +230,6 @@ install_selection() {
 
 pages=/var/lib/jarvis-notes/.git/jarvis-pages
 
-catalog_writer() {
-  runuser -u "$(stat -c %U "$pages")" -g codex-clients -- \
-    "$release/.venv/bin/python" -I -m jarvis.convert_artifact_catalog "$@"
-}
-
 catalog_reader() {
   runuser -u jarvis -g codex-clients -- \
     "$release/.venv/bin/python" -I -m jarvis.convert_artifact_catalog "$@"
@@ -250,11 +245,9 @@ if [[ "$change" == bootstrap ]]; then
   systemctl is-active --quiet jarvis-codex-contained.service
   check_source_activation "$release"
   if [[ ! -e "$pages/catalog.json" ]]; then
-    catalog_bootstrap="$(mktemp)"
-    trap 'rm -f -- "$catalog_bootstrap"; if [[ "$incoming" != none ]]; then rm -rf -- "$incoming"; fi' EXIT
-    catalog_writer plan --new-empty >"$catalog_bootstrap"
-    catalog_writer apply <"$catalog_bootstrap"
-    catalog_reader verify <"$catalog_bootstrap"
+    runuser -u "$(stat -c %U "$pages")" -g codex-clients -- \
+      "$release/.venv/bin/python" -I -m jarvis.convert_artifact_catalog init
+    catalog_reader check-created
   else
     catalog_reader check-empty
   fi
@@ -284,6 +277,10 @@ if [[ "$phase" == committed || "$phase" == not-applied ]]; then
   if [[ "$phase" == committed ]]; then prune_releases; else exit 1; fi
   exit
 fi
+
+held=/var/lib/jarvis-cutover/held
+[[ ! -f "$held/artifact-catalog.json" ]] ||
+  refuse "held catalog conversion. retry its original target, or use a converting target with --repair-of after startup failure"
 
 source_commit="$("$custody" source "$change")"
 source_release="/opt/jarvis/releases/$source_commit"
@@ -316,6 +313,12 @@ if [[ "$phase" == unknown && "$repair_of" != none ]]; then
       "/var/lib/jarvis-cutover/held/qualification-$repair_of.json" </dev/null
     source_schema="$observed"
   fi
+fi
+# Inspect an unfamiliar source or a new repair before taking its hold. A v1 cut
+# can have stopped its source without having persisted a conversion plan yet.
+if [[ "$phase" == unknown && ( "$repair_of" != none || ! -f "$source_release/src/jarvis/convert_artifact_catalog.py" ) ]]; then
+  catalog_reader check ||
+    refuse "activation requires a readable v2 catalog. select a converting target for an unfinished v1 cut"
 fi
 if [[ "$source_schema" == "$target_schema" && "$rehearsal" != none ]]; then
   refuse "schema is unchanged, so no migration qualification receipt applies"
@@ -352,7 +355,6 @@ mapping=/etc/jarvis/codex-host.json
 [[ "$(stat -c '%U:%G:%a' "$mapping")" == root:root:644 ]] ||
   refuse "installed native mapping has unexpected ownership or mode"
 units=jarvis.service,jarvis-memory.service,jarvis-codex-contained.service,jarvis-backup.service
-held=/var/lib/jarvis-cutover/held
 stored_mapping="$held/mapping-$change.json"
 mapping_source="$mapping"
 if [[ -f "$stored_mapping" ]]; then
@@ -494,9 +496,7 @@ if [[ "$source_schema" != "$target_schema" ]]; then
     cmp -s "$rehearsal" "$qualification" || refuse "held $change already binds another qualification receipt"
   fi
 elif [[ "$phase" == held && "$repair_of" == none ]]; then
-  if [[ -f "$held/preflight-$change.json" ]]; then
-    cp -- "$held/preflight-$change.json" "$scratch/source-check.json"
-  elif ! check_maintenance "$preflight_release" "$scratch/authority.json" "$scratch/source-check.json"; then
+  if ! check_maintenance "$preflight_release" "$scratch/authority.json" "$scratch/source-check.json"; then
     if [[ -s "$scratch/source-check.json" ]]; then cat "$scratch/source-check.json"; fi
     if safe_source_return "$scratch/source-check.json" && check_source_activation "$source_release"; then
       "$custody" not-applied "$change" --evidence "$scratch/source-check.json"
@@ -555,33 +555,11 @@ PYCODE
   [[ -f "$native_inventory" ]] || refuse "held $change. original native inventory is missing"
 fi
 
-# Retain the preimage and exact target in the named hold. A repair takes
-# custody of the same directory and can continue a verified partial cut.
-catalog_plan="$held/artifact-catalog.json"
-if [[ ! -f "$source_release/src/jarvis/convert_artifact_catalog.py" || -f "$catalog_plan" ]]; then
-  if [[ -f "$scratch/source-check.json" && ! -f "$held/preflight-$change.json" ]]; then
-    persist "$scratch/source-check.json" "$held/preflight-$change.json"
-  fi
-  "$custody" close-native "$change"
-  "$custody" check "$change"
-  if [[ ! -f "$catalog_plan" ]]; then
-    [[ "$phase" == held ]] || refuse "held $change. artifact catalog preimage is missing"
-    catalog_writer plan >"$scratch/artifact-catalog.json"
-    persist "$scratch/artifact-catalog.json" "$catalog_plan"
-  fi
-  catalog_reader check-plan <"$catalog_plan"
-else
-  catalog_reader check
-fi
-
+catalog_reader check
 if [[ "$phase" == held && -f "$scratch/source-check.json" ]]; then
   "$custody" applying "$change" --evidence "$scratch/source-check.json"
 else
   "$custody" applying "$change"
-fi
-if [[ -f "$catalog_plan" ]]; then
-  catalog_writer apply <"$catalog_plan"
-  catalog_reader verify <"$catalog_plan"
 fi
 if [[ "$source_schema" != "$target_schema" ]]; then migration migrate "$qualification"; fi
 "$release/deploy/install-contained-host" --held "$change" "$commit" "$mapping_source"

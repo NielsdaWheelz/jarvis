@@ -72,6 +72,15 @@ present a choice requested by google. gmail arrival polling uses the
 unattended endpoint. [tool composition](../src/jarvis/tool_composition.py)
 · [google transport](../src/jarvis/workspace_mcp.py)
 
+workspace writes retain each grant’s verified google subject. during stopped maintenance,
+`jarvis workspace-identify-grant` lists unidentified grants with unresolved writes in
+the owner scope. pass one grant uuid to inspect its subject, provenance and scoped
+action count. the command records a matching connected enrollment or verified original
+when available. when both are missing, pass `--subject` with the exact subject the
+owner identifies for that grant. contradictory evidence refuses the change. the mapping
+only informs overlap admission; old effects retain their original status and private
+sources retain their issuing grant checks. [stopped identification](../src/jarvis/workspace_grants.py)
+
 sending mail requires the owner's input in the mail editor. the owner reviews
 a specific draft version and approves an expiring token bound to it. an
 interrupted send holds that draft as `send_unknown`. the agent may create

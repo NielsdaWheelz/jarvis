@@ -36,9 +36,7 @@ from universal_memory.policy import (
 )
 
 from jarvis._atomic_json import read_private_json
-from jarvis.actions import (
-    ActionStore,
-)
+from jarvis.actions import ActionStore
 from jarvis.activation import (
     ActivationCheck,
     ActivationFinding,
@@ -147,6 +145,7 @@ from jarvis.tool_composition import (
 from jarvis.tool_results import memory_result_size, memory_view_size
 from jarvis.work import WorkStore
 from jarvis.workspace_enrollment import enroll_workspace
+from jarvis.workspace_grants import identify_workspace_grant, observe_workspace_grant
 from jarvis.workspace_host import WorkspaceHost, current_workspace_read
 from jarvis.workspace_mcp import WorkspaceError
 from jarvis.workspace_write_models import DraftEditorStamp
@@ -543,6 +542,7 @@ async def _serve(
                         _memory_service(settings, config, database)
                     )
                     tokens = google_tokens(settings, google_oauth_http)
+                    await observe_workspace_grant(database, tokens.enrollment())
                     editor_directory = owner_gmail_directory(
                         settings.owner_gmail_state_directory
                     )
@@ -848,6 +848,18 @@ async def workspace_operator(settings: Settings, arguments: argparse.Namespace) 
                 print("recorded the verified absence of the named pending label.")
                 return
             tokens = google_tokens(settings, http)
+            if arguments.command in {"workspace-enroll", "workspace-disconnect"}:
+                await observe_workspace_grant(database, tokens.enrollment())
+            if arguments.command == "workspace-identify-grant":
+                result = await identify_workspace_grant(
+                    database,
+                    settings.owner_scope,
+                    arguments.grant_id,
+                    arguments.subject,
+                    tokens.enrollment(),
+                )
+                print(json.dumps(result, sort_keys=True))
+                return
             if arguments.command == "workspace-enroll":
                 enrollment = await enroll_workspace(
                     tokens,
@@ -859,6 +871,7 @@ async def workspace_operator(settings: Settings, arguments: argparse.Namespace) 
                     confirm=lambda text: input(f"{text}\ntype yes: ") == "yes",
                     show_url=print,
                 )
+                await observe_workspace_grant(database, enrollment)
                 print(f"enrolled {enrollment.account} in {enrollment.project_id}.")
                 return
             enrollment = tokens.enrollment()
@@ -1325,6 +1338,7 @@ def run_host_command(arguments: argparse.Namespace) -> int:
             "workspace-disconnect",
             "workspace-restore-gap",
             "workspace-enroll-arrivals",
+            "workspace-identify-grant",
             "workspace-confirm-removed",
         }:
             asyncio.run(workspace_operator(settings, arguments))

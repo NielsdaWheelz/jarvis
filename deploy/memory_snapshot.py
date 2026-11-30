@@ -16,6 +16,7 @@ TABLE_KEYS = {
     "message": "id",
     "owner_shown": "message_id",
     "workspace_block": "id",
+    "workspace_grant_subject": "grant_id",
     "action": "id",
     "model_decision": 'decision_id COLLATE "C"',
     "read_position": 'position COLLATE "C"',
@@ -49,7 +50,7 @@ SEQUENCES = (
     "message_control_sequence",
 )
 # A new app schema can ship before its restore boundary is qualified.
-SCHEMA_REVISION = "0035"
+SCHEMA_REVISION = "0036"
 VECTOR_VERSION = "0.8.6"
 WRITER_ROLES = ("jarvis_migrator", "jarvis_runtime", "jarvis_memory")
 RESTORE_ROLES = (*WRITER_ROLES, "jarvis_backup")

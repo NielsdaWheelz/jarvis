@@ -23,6 +23,7 @@ from sqlalchemy import (
     Table,
     Text,
     TypeDecorator,
+    case,
     func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
@@ -38,7 +39,7 @@ from jarvis.database_config import (
 ASSISTANT_MEMORY_READS = 1
 SERVICE_MEMORY_READS = READ_POOL_SIZE - ASSISTANT_MEMORY_READS
 
-APPLICATION_SCHEMA_REVISION = "0035"
+APPLICATION_SCHEMA_REVISION = "0036"
 
 metadata = MetaData()
 
@@ -121,6 +122,14 @@ owner_shown = Table(
     Column("via", Text),
 )
 
+workspace_grant_subject = Table(
+    "workspace_grant_subject",
+    metadata,
+    Column("grant_id", UUID(as_uuid=True), primary_key=True),
+    Column("subject", Text, nullable=False),
+    Column("provenance", Text, nullable=False),
+)
+
 action = Table(
     "action",
     metadata,
@@ -165,6 +174,19 @@ read_position = Table(
     Column("created_at", DateTime(timezone=True), server_default=FetchedValue()),
     Column("updated_at", DateTime(timezone=True), server_default=FetchedValue()),
 )
+
+# Read a frozen UUID in its historical PostgreSQL spellings. Opaque records can
+# also contain arbitrary JSON, which must not abort another grant's admission.
+_workspace_grant_text = func.regexp_replace(
+    action.c.execution_contract["workspace"]["grant_id"].as_string(), "^urn:uuid:", ""
+)
+workspace_action_grant = case(
+    (
+        func.pg_input_is_valid(_workspace_grant_text, "uuid"),
+        _workspace_grant_text.cast(UUID(as_uuid=True)),
+    ),
+)
+
 
 native_attempt = Table(
     "native_attempt",

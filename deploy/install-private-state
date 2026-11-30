@@ -20,7 +20,6 @@ else
   printf 'usage: deploy/install-private-state --change ID [--repair-of ID] | --bootstrap FRESH_RELEASE_COMMIT\n' >&2
   exit 64
 fi
-target=dev-server-deploy
 source_environment="${JARVIS_SOURCE_ENVIRONMENT:-$repo_dir/.secrets/jarvis.slice0.env}"
 source_memory="${JARVIS_SOURCE_MEMORY_CONFIG:-$repo_dir/deploy/memory-config.example.json}"
 
@@ -31,25 +30,26 @@ for path in "$source_environment" "$source_memory"; do
   }
 done
 
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/jarvis-private-state.XXXXXX")"
-cleanup() {
-  case "$scratch" in
-  "${TMPDIR:-/tmp}"/jarvis-private-state.*) rm -rf -- "$scratch" ;;
-  *) return 1 ;;
-  esac
-}
-trap cleanup EXIT HUP INT TERM
-chmod 0700 "$scratch"
+owner="${JARVIS_AGENT_STATE_OWNER:?supply the enrolled account}"
+source_state="${JARVIS_AGENT_SOURCE_STATE_DIRECTORY:?supply the enrolled state path}"
+source_cli="${JARVIS_AGENT_SOURCE_CLI:?supply the enrolled executable}"
+[[ "$owner" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
+for path in "$source_state" "$source_cli"; do [[ "$path" =~ ^/[a-zA-Z0-9_./-]+$ ]]; done
+
 umask 077
-
-uv run --project "$repo_dir" --frozen --no-dev python - \
-  "$source_environment" "$scratch/jarvis.env" <<'PY'
-import pathlib
+exec uv run --project "$repo_dir" --frozen --no-dev python - \
+  "$source_environment" "$source_memory" "$owner" "$source_state" "$source_cli" \
+  "$operation" "$change_id" "$release" "${repair[@]}" <<'PY'
+import io
+import json
 import re
+import subprocess
 import sys
+from pathlib import Path
 
-source = pathlib.Path(sys.argv[1])
-target = pathlib.Path(sys.argv[2])
+from jarvis.memory_config import MemoryConfig
+
+source_environment, source_memory, owner, state, cli, operation, change, release, *repair = sys.argv[1:]
 required = {
     "JARVIS_BRAVE_API_KEY",
     "JARVIS_OWNER_SCOPE",
@@ -62,7 +62,7 @@ allowed = required | {
     "JARVIS_GOOGLE_OAUTH_CLIENT_SECRET", "JARVIS_CONNECTOR_ENCRYPTION_KEY_VERSION",
     "JARVIS_CONNECTOR_ENCRYPTION_SECRET",
 }
-raw = source.read_bytes()
+raw = Path(source_environment).read_bytes()
 if b"\x00" in raw:
     raise SystemExit("private environment contains a NUL byte")
 text = raw.decode("utf-8")
@@ -93,51 +93,33 @@ JARVIS_MEMORY_HTTP_PORT=8768
 JARVIS_MEMORY_NIGHTLY_TIME=03:00
 JARVIS_DELIVERY_BATCH_SIZE=20
 """
-target.write_bytes(raw.rstrip(b"\n") + b"\n" + static.encode("utf-8"))
-target.chmod(0o600)
-PY
 
-uv run --project "$repo_dir" --frozen --no-dev python - \
-  "$source_memory" "$scratch/memory.json" <<'PY'
-import pathlib
-import shutil
-import sys
-
-from jarvis.config import ConfigurationError
-from jarvis.memory_config import MemoryConfig
-
-source = pathlib.Path(sys.argv[1])
-target = pathlib.Path(sys.argv[2])
+# The target binds the original text as read with universal newline handling.
+environment = io.StringIO(text.rstrip("\n") + "\n" + static, newline=None).read()
 try:
-    MemoryConfig.load(source)
-except ConfigurationError:
+    declaration = Path(source_memory).read_text(encoding="utf-8")
+    MemoryConfig.model_validate_json(declaration)
+except (OSError, ValueError):
     raise SystemExit("memory declaration is invalid") from None
-shutil.copyfile(source, target)
-target.chmod(0o600)
+
+payload = json.dumps({"jarvis.env": environment, "memory.json": declaration, "agent": [owner, state, cli]}).encode()
+def ssh(*args, **options):
+    command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "dev-server-deploy", *args]
+    result = subprocess.run(command, **options)
+    if result.returncode:
+        raise SystemExit(result.returncode if result.returncode > 0 else 128 - result.returncode)
+    return result.stdout
+
+
+if operation == "private-state":
+    release = ssh("readlink", "-e", "/opt/jarvis/current", stdout=subprocess.PIPE).decode().rstrip("\n")
+    if not re.fullmatch(r"/opt/jarvis/releases/[0-9a-f]{40}", release):
+        raise SystemExit("invalid selected release")
+
+ssh(
+    "sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+    "--property=Type=exec", "/usr/bin/flock", "--exclusive", "/opt/jarvis/.deploy.lock",
+    f"{release}/.venv/bin/python", f"{release}/deploy/provision-change",
+    operation, change, release.rsplit("/", 1)[1], *repair, input=payload,
+)
 PY
-
-
-owner="${JARVIS_AGENT_STATE_OWNER:?supply the enrolled account}"
-source_state="${JARVIS_AGENT_SOURCE_STATE_DIRECTORY:?supply the enrolled state path}"
-source_cli="${JARVIS_AGENT_SOURCE_CLI:?supply the enrolled executable}"
-[[ "$owner" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
-for path in "$source_state" "$source_cli"; do [[ "$path" =~ ^/[a-zA-Z0-9_./-]+$ ]]; done
-if [[ "$operation" == private-state ]]; then
-  selected="$(ssh -T -o BatchMode=yes -o ForwardAgent=no "$target" readlink -e /opt/jarvis/current)"
-  [[ "$selected" =~ ^/opt/jarvis/releases/[0-9a-f]{40}$ ]]
-  release="$selected"
-fi
-python3 - "$scratch" "$owner" "$source_state" "$source_cli" <<'PYCODE' |
-import json
-import sys
-from pathlib import Path
-stage = Path(sys.argv[1])
-payload = {name: (stage / name).read_text() for name in ("jarvis.env", "memory.json")}
-payload["agent"] = sys.argv[2:]
-json.dump(payload, sys.stdout)
-PYCODE
-ssh -T -o BatchMode=yes -o ForwardAgent=no "$target" sudo -n \
-  systemd-run --quiet --wait --pipe --collect --property=Type=exec \
-  /usr/bin/flock --exclusive /opt/jarvis/.deploy.lock \
-  "$release/.venv/bin/python" "$release/deploy/provision-change" \
-  "$operation" "$change_id" "${release##*/}" "${repair[@]}"

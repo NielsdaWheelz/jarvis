@@ -53,7 +53,7 @@ from jarvis.actions import (
     validate_workspace_receipt,
     workspace_invocation_live,
 )
-from jarvis.admission import ExactToolBudgetFactory
+from jarvis.admission import AdmissionClosed, ExactToolBudgetFactory
 from jarvis.agent_control import AgentController
 from jarvis.agent_tools import (
     AGENT_WRITE_IDS,
@@ -88,10 +88,6 @@ from jarvis.write_tools import WRITE_TOOL_IDS
 
 _INVALID_INPUT: ToolResult = {"type": "Failure", "error": {"type": "InvalidInput"}}
 LOGGER = logging.getLogger(__name__)
-
-
-class _WriteAdmissionStopped(Exception):
-    """A stopped callback may no longer admit a new action."""
 
 
 class WriteAuthority(Protocol):
@@ -216,7 +212,10 @@ class WriteToolDispatcher:
         lineage: NativeDispatchLineage,
     ) -> DispatchResult:
         request_id = UUID(request.request_ref)
-        await self._checkpoint.require_live_request(lineage, request_id)
+        try:
+            await self._checkpoint.require_live_request(lineage, request_id)
+        except AdmissionClosed:
+            return host_rejected("write_admission_stopped")
         await self._read.recover_budget(lineage=lineage, budgets=budgets)
         tool_id = binding.spec.id
         payload = request.arguments
@@ -350,7 +349,7 @@ class WriteToolDispatcher:
             if authorize is not None:
                 await authorize(connection)
             if cancellation.cancelled or self._closing:
-                raise _WriteAdmissionStopped
+                raise AdmissionClosed("write admission stopped")
 
         if cancellation.cancelled or self._closing:
             return host_rejected("write_admission_stopped")
@@ -445,7 +444,7 @@ class WriteToolDispatcher:
         except BaseException as exc:
             if staging and await self._actions.get(action_id) is None:
                 await _discard_mail_stage(self._mail_files, action_id)
-            if isinstance(exc, _WriteAdmissionStopped):
+            if isinstance(exc, AdmissionClosed):
                 return host_rejected("write_admission_stopped")
             if isinstance(exc, WorkspaceError):
                 return before_entry_failure(exc)

@@ -59,7 +59,7 @@ from sqlalchemy import text as sql_text
 from universal_memory import MemoryError, render_ready_view
 
 from jarvis.actions import ActionStore, retired_worker_predicate
-from jarvis.admission import ExactToolBudgetFactory, JarvisOwner
+from jarvis.admission import AdmissionClosed, ExactToolBudgetFactory, JarvisOwner
 from jarvis.antigravity_personal import (
     ACP_REQUEST_SCHEMA,
     Permissions,
@@ -218,9 +218,11 @@ class NativeInputs:
     async def require_live_request(
         self, lineage: NativeDispatchLineage, request_ref: UUID
     ) -> None:
+        if str(request_ref) not in lineage.input_ids:
+            raise NativeDefect("write request_ref is outside delivered live inputs")
         await self.owner.require_current(lineage.permit)
         if await self.store.paused(self.owner.scope_id):
-            raise NativeDefect("new writes cannot enter while paused")
+            raise AdmissionClosed("new writes cannot enter while paused")
         async with self.owner.database.connect() as connection:
             row = (
                 (
@@ -238,7 +240,6 @@ class NativeInputs:
             or row["source_conversation_id"] != self.owner.scope_id
             or row["request_state"] not in {"pending", "waiting"}
             or row["processing_parked_at"] is not None
-            or str(request_ref) not in lineage.input_ids
         ):
             raise NativeDefect("write request_ref is outside delivered live inputs")
 

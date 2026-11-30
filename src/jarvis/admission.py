@@ -12,6 +12,10 @@ from jarvis.db import native_attempt, native_invocation
 from jarvis.ownership import Database, DeploymentOwnershipDefect
 
 
+class AdmissionClosed(NativeDefect):
+    """The owner stopped admission or the original native attempt has ended."""
+
+
 class JarvisOwner:
     def __init__(self, database: Database, scope_id: str) -> None:
         self.database = database
@@ -71,13 +75,16 @@ class JarvisOwner:
                     .mappings()
                     .one_or_none()
                 )
+                if attempt is not None and attempt["owner_epoch"] != str(self.token):
+                    raise NativeDefect("native attempt authority is no longer current")
                 if attempt is not None and (
-                    attempt["owner_epoch"] != str(self.token)
-                    or attempt["fenced_at"] is not None
+                    attempt["fenced_at"] is not None
                     or attempt["terminal_at"] is not None
                     or attempt["settled"]
                 ):
-                    raise NativeDefect("native attempt authority is no longer current")
+                    raise AdmissionClosed(
+                        "native attempt authority is no longer current"
+                    )
 
 
 class ExactToolBudgetFactory:

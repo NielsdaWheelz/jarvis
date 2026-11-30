@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import cast
 from urllib.parse import urlsplit
@@ -28,6 +28,7 @@ from mcp.types import (
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from universal_memory import MemoryError, NexusSubmission, Submission
@@ -320,50 +321,46 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
         if lane.provider != value.lane.provider:
             raise MemoryError("forbidden")
 
+    async def lane_receipts(
+        connection: AsyncConnection, machine: str, declared: Mapping[str, Lane]
+    ) -> dict[str, LaneReceipt]:
+        if not declared:
+            return {}
+        rows = await connection.execute(
+            select(memory_lane).where(
+                memory_lane.c.machine == machine,
+                memory_lane.c.account.in_(list(declared)),
+            )
+        )
+        return {
+            row.account: LaneReceipt(
+                lane=declared[row.account],
+                activated_at=row.activated_at,
+                last_inventory_at=row.last_inventory_at,
+            )
+            for row in rows
+            if row.provider == declared[row.account].provider
+        }
+
     async def lanes(request: Request) -> JSONResponse:
         machine = request.scope["memory_machine"]
-        statuses: list[CaptureLane] = []
+        admitted = {
+            lane.account: lane
+            for lane in config.lanes
+            if lane.machine == machine and lane.admit and lane.provider != "jarvis"
+        }
         async with memory.database.connect() as connection:
-            for configured in config.lanes:
-                if (
-                    configured.machine != machine
-                    or not configured.admit
-                    or configured.provider == "jarvis"
-                ):
-                    continue
-                lane = Lane(
-                    machine=configured.machine,
-                    account=configured.account,
-                    provider=configured.provider,
+            active = await lane_receipts(connection, machine, admitted)
+        statuses: list[CaptureLane] = []
+        for account, lane in admitted.items():
+            receipt = active.get(account)
+            statuses.append(
+                CaptureLane(
+                    lane=lane,
+                    status="active" if receipt else "pending",
+                    receipt=receipt,
                 )
-                row = (
-                    (
-                        await connection.execute(
-                            select(memory_lane).where(
-                                memory_lane.c.machine == lane.machine,
-                                memory_lane.c.account == lane.account,
-                            )
-                        )
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
-                receipt = (
-                    None
-                    if row is None
-                    else LaneReceipt(
-                        lane=lane,
-                        activated_at=row["activated_at"],
-                        last_inventory_at=row["last_inventory_at"],
-                    )
-                )
-                statuses.append(
-                    CaptureLane(
-                        lane=lane,
-                        status="pending" if receipt is None else "active",
-                        receipt=receipt,
-                    )
-                )
+            )
         return JSONResponse(CaptureLanes(lanes=tuple(statuses)).model_dump(mode="json"))
 
     async def sync(request: Request) -> JSONResponse:
@@ -405,31 +402,25 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
                 }
                 returned = tuple(by_native[key] for key in sampled if key in by_native)
             else:
-                row = (
-                    await connection.execute(
-                        select(
-                            memory_lane.c.activated_at, memory_lane.c.last_inventory_at
-                        ).where(
-                            memory_lane.c.machine == lane.machine,
-                            memory_lane.c.account == lane.account,
-                            memory_lane.c.provider == lane.provider,
-                        )
+                declared = {lane.account: lane}
+                try:
+                    returned = await memory.library.sync_conversations(
+                        connection,
+                        lane,
+                        value.conversations,
+                        value.observed_at,
+                        value.complete,
                     )
-                ).one_or_none()
-                if row is None:
-                    raise MemoryError("forbidden")
-                receipt = LaneReceipt(
-                    lane=lane,
-                    activated_at=row.activated_at,
-                    last_inventory_at=row.last_inventory_at,
-                )
-                returned = await memory.library.sync_conversations(
-                    connection,
-                    lane,
-                    value.conversations,
-                    value.observed_at,
-                    value.complete,
-                )
+                except MemoryError as error:
+                    # An inactive lane cannot submit even a malformed ordinary inventory.
+                    if error.code == "invalid_input" and not await lane_receipts(
+                        connection, lane.machine, declared
+                    ):
+                        raise MemoryError("forbidden") from None
+                    raise
+                receipt = (await lane_receipts(connection, lane.machine, declared))[
+                    lane.account
+                ]
             known_query = select(source_conversation).where(
                 source_conversation.c.machine == lane.machine,
                 source_conversation.c.account == lane.account,

@@ -20,13 +20,17 @@ async def retire_workspace_retries(
             text("""
                 WITH retired AS (
                     UPDATE message SET request_state='completed', wait_reason=NULL,
-                        processed_at=coalesce(processed_at, now()), native_retry_after=NULL,
-                        processing_parked_at=NULL, trace=trace || '{"retired_workspace_retry": true}'
-                    WHERE source_conversation_id=:scope AND role='host' AND source='workspace_retry'
+                        processed_at=coalesce(processed_at, now()),
+                        native_retry_after=NULL, processing_parked_at=NULL,
+                        trace=trace || '{"retired_workspace_retry": true}'
+                    WHERE source_conversation_id=:scope AND role='host'
+                      AND source='workspace_retry'
                       AND request_state IN ('pending', 'waiting')
                 )
-                SELECT EXISTS (SELECT FROM event_cursor WHERE enabled AND next_poll_at IS NULL
-                               AND error->>'code'='ConsentRequired' AND progress ? 'grant_id')
+                SELECT EXISTS (
+                    SELECT FROM event_cursor WHERE enabled AND next_poll_at IS NULL
+                    AND error->>'code'='ConsentRequired' AND progress ? 'grant_id'
+                )
             """),
             {"scope": scope},
         )
@@ -39,8 +43,9 @@ async def retire_workspace_retries(
         await conn.execute(
             text("""
                 UPDATE event_cursor SET next_poll_at=:next_poll
-                WHERE account_id=:account AND progress->>'grant_id'=:grant AND progress->>'label_id'=:label
-                  AND enabled AND next_poll_at IS NULL AND error->>'code'='ConsentRequired'
+                WHERE account_id=:account AND progress->>'grant_id'=:grant
+                  AND progress->>'label_id'=:label AND enabled AND next_poll_at IS NULL
+                  AND error->>'code'='ConsentRequired'
             """),
             {
                 "account": grant.account,

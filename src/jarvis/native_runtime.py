@@ -317,7 +317,9 @@ class NativeRunner:
         await self.memory.publish()
 
     async def recover_memory(self) -> None:
-        await _recover_native_note_saves(self.owner, self.memory)
+        await _recover_native_note_saves(
+            self.owner, self.memory, callbacks_pending=bool(self._dispatchers)
+        )
         await self.memory.publish()
         await self.memory.recover_stock_observations()
         self.notify_delivery()
@@ -995,17 +997,26 @@ async def _settle_native_product(
         return await _mark_stale(owner, UUID(attempt_id), "request_authority_changed")
 
 
-async def _recover_native_note_saves(owner: JarvisOwner, memory: MemoryService) -> None:
+async def _recover_native_note_saves(
+    owner: JarvisOwner, memory: MemoryService, *, callbacks_pending: bool = True
+) -> None:
     """Link existing local note receipts after the old callback owner is fenced."""
     async with owner.database.connect() as connection:
         rows = (
             (
                 await connection.execute(
-                    select(native_invocation)
+                    select(
+                        native_invocation.c.id,
+                        native_invocation.c.frozen_contract,
+                        native_invocation.c.proposal,
+                        read_position.c.position,
+                    )
+                    .select_from(native_invocation)
                     .join(
                         native_attempt,
                         native_attempt.c.id == native_invocation.c.attempt_id,
                     )
+                    .outerjoin(read_position, original_read_position())
                     .where(
                         native_attempt.c.conversation_id == owner.scope_id,
                         native_attempt.c.fenced_at.is_not(None),
@@ -1035,6 +1046,9 @@ async def _recover_native_note_saves(owner: JarvisOwner, memory: MemoryService) 
             "input_digest": raw_input_digest(ParsedJson(arguments)),
             "replay_policy": ReplayPolicy.ReDispatchable.value,
         }
+        # An in-flight callback can occupy its original position after this scan.
+        if row["position"] is None and not callbacks_pending:
+            continue
         result = await recorder.recover_committed_note_save(
             position=position, arguments=arguments, contract=contract, memory=memory
         )

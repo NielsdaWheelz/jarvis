@@ -16,11 +16,10 @@ function pinnedLabel(rev, day, neighbors) {
   return (day || "date unknown") + " · " + rev.slice(0, length);
 }
 
-function editionLabels(work) {
-  const format = datesIn(work.timezone);
+function editionLabels(editions, format) {
   const labels = new Map();
   const counts = new Map();
-  for (const edition of work.editions) {
+  for (const edition of editions) {
     const day = format(edition.published_at);
     labels.set(edition.rev, day);
     counts.set(day, (counts.get(day) || 0) + 1);
@@ -42,6 +41,17 @@ function readerLabel(work, edition) {
   return pinnedLabel(edition.rev, day, work.editions.map(other => other.rev));
 }
 
+function matchesHistory(item, work) {
+  if (!work || work.slug !== item.slug) return false;
+  if (item.history_digest || work.history_digest) return item.history_digest === work.history_digest;
+  // Across rollback an unversioned reply can substantiate the visible summary for this read.
+  const current = work.editions.find(edition => edition.rev === item.current);
+  const stamp = value => value ? Date.parse(value) : -Infinity;
+  const latest = work.editions.reduce((last, edition) => Math.max(last, stamp(edition.published_at)), -Infinity);
+  return item.current === work.current && item.edition_count === work.editions.length &&
+    current && current.title === item.title && current.description === item.description && latest === stamp(item.last_published_at);
+}
+
 const view = (slug, rev) => ({ kind: "view", slug, rev });
 
 export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty, discuss }) {
@@ -54,7 +64,7 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
   let renderedShelf = "";
   let renderedReader = "";
   let restoreShelf = false;
-  let savedWorks = [];
+  let savedWorks = new Map();
 
   function position(origin) {
     return { scroll: canvas.scrollTop, control: origin?.closest("[data-artifact-control]")?.dataset.artifactControl };
@@ -72,31 +82,39 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
     restoreShelf = true;
     renderedShelf = "";
     renderedReader = "";
-    savedWorks = [];
+    savedWorks.clear();
     status.hidden = true;
     shelf.replaceChildren();
   }
 
-  async function showShelf(same) {
+  async function showShelf(same, retry = true) {
     const page = await read("/api/artifacts");
     if (!same()) return;
     if (!page) throw new Error("artifact collection missing");
     const selection = history.state.openArtifacts?.join(" ") || "";
-    const open = (history.state.openArtifacts || []).filter(slug => page.items.some(item =>
-      item.edition_count > 1 && item.slug === slug
-    ));
-    const works = await Promise.all(open.map(async slug => {
+    const open = new Set(history.state.openArtifacts || []);
+    const expanded = page.items.filter(item => item.edition_count > 1 && open.has(item.slug));
+    const stale = new Set();
+    let changedDuringRead = false;
+    const works = new Map(await Promise.all(expanded.map(async item => {
+      const previous = savedWorks.get(item.slug);
+      if (item.history_digest && previous?.history_digest === item.history_digest)
+        return [item.slug, previous];
       try {
-        return await read("/api/artifacts/" + slug);
+        const work = await read("/api/artifacts/" + item.slug);
+        if (matchesHistory(item, work)) return [item.slug, work];
+        changedDuringRead = true;
       } catch (error) {
         if (error.login || error.upgrade) throw error;
-        const previous = savedWorks.find(work => work?.slug === slug);
-        return { ...previous, slug, stale: true };
       }
-    }));
+      stale.add(item.slug);
+      return [item.slug, previous];
+    })));
     if (!same() || selection !== (history.state.openArtifacts?.join(" ") || "")) return;
+    if (changedDuringRead && retry) return showShelf(same, false);
     status.hidden = true;
-    const signature = JSON.stringify([page, open, works]);
+    const signature = JSON.stringify([page, [...works].map(([slug, work]) =>
+      [slug, work?.history_digest ?? work, stale.has(slug)])]);
     if (signature === renderedShelf) return;
     const returning = restoreShelf ? history.state.artifactPosition : position(document.activeElement);
     renderedShelf = signature;
@@ -115,8 +133,8 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
       if (item.description) row.append(el("p", item.description));
       if (item.last_published_at) row.append(el("small", dates(item.last_published_at)));
       if (item.edition_count > 1) {
-        const work = works.find(work => work?.slug === item.slug);
-        const expanded = open.includes(item.slug);
+        const work = works.get(item.slug);
+        const expanded = works.has(item.slug);
         const list = el("ol", undefined, "artifact-editions");
         const toggle = button(item.edition_count + " editions", () => {
           const selected = history.state.openArtifacts || [];
@@ -136,18 +154,18 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
         list.id = "artifact-editions-" + i;
         list.hidden = !expanded;
         if (expanded) {
-          const labels = work?.editions && editionLabels(work);
+          const labels = work?.editions && editionLabels(work.editions, dates);
           for (const edition of work?.editions || []) {
             const entry = el("li");
             const pin = objectPath(view(item.slug, edition.rev));
             const opens = link(labels.get(edition.rev), pin);
             opens.dataset.artifactControl = pin + ":edition";
             entry.append(opens);
-            if (edition.rev === work.current) entry.append(el("small", "current", "artifact-current"));
+            if (edition.rev === item.current) entry.append(el("small", "current", "artifact-current"));
             if (edition.change) entry.append(el("p", edition.change));
             list.append(entry);
           }
-          if (!work || work.stale) {
+          if (stale.has(item.slug)) {
             const unavailable = el("li", work?.editions ? "showing the last checked editions. " : "edition history unavailable. ");
             unavailable.append(button("retry", refresh));
             list.append(unavailable);
@@ -166,8 +184,7 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
       canvas.scrollTop = returning.scroll;
       if (returning.control) (focus || heading).focus({ preventScroll: true });
     }
-    if (open.length !== (history.state.openArtifacts || []).length)
-      changeState({ openArtifacts: open });
+    if (works.size !== open.size) changeState({ openArtifacts: [...works.keys()] });
   }
 
   function unavailable() {

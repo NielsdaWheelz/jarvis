@@ -12,6 +12,7 @@ import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
+from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Annotated, Literal, Self, TypedDict
@@ -76,6 +77,10 @@ class PublishedWork(CatalogRecord):
     current: Revision
     editions: list[Edition]
 
+    def history_digest(self) -> str:
+        # The wire model fixes field order and emits every field, including nulls.
+        return sha256(self.model_dump_json().encode()).hexdigest()
+
 
 class CatalogFile(CatalogRecord):
     format: Literal[2]
@@ -103,6 +108,7 @@ def read_catalog(root: Path) -> CatalogFile:
 
 class ShelfItem(TypedDict):
     slug: str
+    history_digest: str
     current: str
     title: str
     description: str | None
@@ -135,6 +141,7 @@ class CatalogSnapshot:
             rows.append(
                 {
                     "slug": slug,
+                    "history_digest": work.history_digest(),
                     "current": work.current,
                     "title": current.title,
                     "description": current.description,
@@ -155,6 +162,7 @@ class CatalogSnapshot:
             return None
         return {
             "slug": slug,
+            "history_digest": work.history_digest(),
             "current": work.current,
             "editions": [edition.model_dump() for edition in reversed(work.editions)],
         }

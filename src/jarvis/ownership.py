@@ -48,16 +48,19 @@ def memory_is_admitted(connection: AsyncConnection) -> bool:
     return connection.info.get("jarvis_memory_admitted") is True
 
 
-class _OwnedDatabase:
+class OwnedDatabase:
     def __init__(self, connection: AsyncConnection) -> None:
         self._connection = connection
         self._lock = asyncio.Lock()
+        self._transaction_task: asyncio.Task[object] | None = None
+        self._cancel_at_exit = False
         self.active = True
 
     @asynccontextmanager
     async def _transaction(self) -> AsyncIterator[AsyncConnection]:
         if not self.active or self._connection.closed or self._connection.invalidated:
             raise DeploymentOwnershipDefect("deployment owner connection is unusable")
+        self._transaction_task = asyncio.current_task()
         try:
             async with self._connection.begin():
                 yield self._connection
@@ -68,6 +71,11 @@ class _OwnedDatabase:
                     "deployment owner connection was lost"
                 ) from exc
             raise
+        finally:
+            self._transaction_task = None
+            cancel, self._cancel_at_exit = self._cancel_at_exit, False
+        if cancel:
+            raise asyncio.CancelledError
 
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[AsyncConnection]:
@@ -76,6 +84,14 @@ class _OwnedDatabase:
 
     def connect(self) -> AbstractAsyncContextManager[AsyncConnection]:
         return self.begin()
+
+    def cancel_between_transactions(self, *tasks: asyncio.Task[None]) -> None:
+        """Stop each task at once or when its current lease transaction completes."""
+        for task in tasks:
+            if task is self._transaction_task:
+                self._cancel_at_exit = True
+            else:
+                task.cancel()
 
     async def check_available(self) -> bool:
         """Bound the wait for the writer before dispatching an embedding request."""
@@ -104,20 +120,20 @@ def deployment_ownership(
     *,
     lock_key: int = DEPLOYMENT_LOCK_KEY,
     memory_admitted: bool = False,
-) -> AbstractAsyncContextManager[_OwnedDatabase]:
+) -> AbstractAsyncContextManager[OwnedDatabase]:
     return _ownership(engine, (lock_key,), memory_admitted)
 
 
 def maintenance_ownership(
     engine: AsyncEngine, *, memory_admitted: bool = False
-) -> AbstractAsyncContextManager[_OwnedDatabase]:
+) -> AbstractAsyncContextManager[OwnedDatabase]:
     return _ownership(engine, (DEPLOYMENT_LOCK_KEY, MEMORY_LOCK_KEY), memory_admitted)
 
 
 @asynccontextmanager
 async def _ownership(
     engine: AsyncEngine, keys: tuple[int, ...], memory_admitted: bool
-) -> AsyncIterator[_OwnedDatabase]:
+) -> AsyncIterator[OwnedDatabase]:
     async with engine.connect() as connection:
         connection.info["jarvis_memory_admitted"] = memory_admitted
         try:
@@ -135,7 +151,7 @@ async def _ownership(
                     "writer lock acquisition failed"
                 ) from exc
             raise
-        database = _OwnedDatabase(connection)
+        database = OwnedDatabase(connection)
         try:
             yield database
         finally:
@@ -163,6 +179,7 @@ __all__ = [
     "Database",
     "DeploymentAlreadyOwned",
     "DeploymentOwnershipDefect",
+    "OwnedDatabase",
     "deployment_ownership",
     "maintenance_ownership",
 ]

@@ -1050,10 +1050,10 @@ function showNativePermission(permission) {
   }
 }
 
-async function messagePage(cursor) {
+async function messagePage(cursor, signal = AbortSignal.timeout(6000)) {
   const sequence = attention.reading();
   const data = await read("/api/messages" + (cursor ? "?before=" + encodeURIComponent(cursor) : ""),
-    { signal: AbortSignal.timeout(6000) });
+    { signal });
   if (!Array.isArray(data?.items) || !Array.isArray(data.new) ||
       !Array.isArray(data.owed) || data.owed.length !== data.owed_total ||
       !Number.isSafeInteger(data.new_total) || data.new.length > data.new_total)
@@ -1072,6 +1072,7 @@ async function settlePage(version) {
   return currentProjection(version) && (!draft.uncertain || draft.id === id);
 }
 async function messages(ver, paired) {
+  const signal = () => AbortSignal.any([chatVisit.signal, AbortSignal.timeout(6000)]);
   const version = receiptSequence;
   const initial = latest === null;
   const allPages = initial || reread;
@@ -1089,7 +1090,7 @@ async function messages(ver, paired) {
   }
   try {
     do {
-      data = await messagePage(cursor);
+      data = await messagePage(cursor, signal());
       if (ver !== routeVersion || document.hidden) {
         reread ||= allPages;
         return;
@@ -1143,7 +1144,7 @@ async function messages(ver, paired) {
       !rows.some((row) => row.id === returning.messageId)) {
     let origin;
     try {
-      origin = await read("/api/messages/" + returning.messageId, { signal: AbortSignal.timeout(6000) });
+      origin = await read("/api/messages/" + returning.messageId, { signal: signal() });
       if (!(await settlePage(version)) || !currentProjection(version) || ver !== routeVersion) {
         reread ||= allPages;
         return;
@@ -1437,6 +1438,8 @@ function startRoute(previousEntry, filePage = false) {
   }
   inspection.close();
   routeVersion++;
+  chatVisit?.abort();
+  chatVisit = new AbortController();
   fontOpening = null;
   failures.delete("canvas");
   failures.delete("detail");
@@ -1676,32 +1679,20 @@ async function poll(part, load) {
     if (inFlight.get(part) === ver) inFlight.delete(part);
   }
 }
-let pendingChat = null, readingChat = false, chatPoll = 0;
+let chatVisit, chatRead, chatPoll = 0;
 async function refreshChat(ver, fresh) {
   const pollNumber = ++chatPoll;
-  const paired = await presence.read(fresh);
+  const [paired] = await Promise.all([presence.read(fresh), chatRead]);
   if (pollNumber !== chatPoll || document.hidden || undoingTraversal || loginRequired || ver !== routeVersion)
     return;
-  pendingChat = { ver, paired };
-  if (readingChat) return;
-  readingChat = true;
-  try {
-    while (pendingChat) {
-      const next = pendingChat;
-      pendingChat = null;
-      if (document.hidden || undoingTraversal || loginRequired || next.ver !== routeVersion) continue;
-      await poll("chat", async current => {
-        try {
-          await messages(current, next.paired);
-        } catch (error) {
-          if (current === routeVersion) presence.chatFailed(next.paired);
-          throw error;
-        }
-      });
+  chatRead = poll("chat", async current => {
+    try {
+      await messages(current, paired);
+    } catch (error) {
+      if (current === routeVersion) presence.chatFailed(paired);
+      throw error;
     }
-  } finally {
-    readingChat = false;
-  }
+  });
 }
 
 function refresh() {
@@ -1765,7 +1756,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     finishAdvance();
     armed = null;
-    pendingChat = null;
+    chatPoll++;
     presence.suspend();
     inspection.close();
   } else {

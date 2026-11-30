@@ -40,7 +40,6 @@ from jarvis.event_tools import (
     EventsStatusSuccess,
     FailureCode,
     MailProgress,
-    MailResidual,
     RestoredInterval,
     SourceError,
     SourceStatus,
@@ -58,7 +57,7 @@ from jarvis.workspace_mcp import WorkspaceError
 class Cursor:
     account_id: str
     enabled: bool
-    progress: dict[str, object]
+    progress: MailProgress
     next_poll_at: datetime | None
     last_success_at: datetime | None
     error: SourceError | None
@@ -85,16 +84,16 @@ def source_identity(identity: tuple[object, ...]) -> str:
     return hashlib.sha256(canonical_json_bytes(identity)).hexdigest()
 
 
-def _progress(value: dict[str, object]) -> dict[str, object]:
-    return MailProgress.model_validate(value).model_dump(mode="json")
-
-
 def _ack_repair(
-    account: str, progress: dict[str, object], error_code: str | None
+    account: str, progress: MailProgress | dict[str, object], error_code: str | None
 ) -> AckRepair | None:
     if error_code not in {"AuthUnavailable", "AckUncertain"}:
         return None
-    marker = MailProgress.model_validate(progress)
+    marker = (
+        progress
+        if isinstance(progress, MailProgress)
+        else MailProgress.model_validate(progress)
+    )
     if marker.ack is None or (
         error_code == "AckUncertain" and marker.ack.phase != "entered"
     ):
@@ -136,14 +135,9 @@ class EventStore:
         Rebinding cannot discard a ready or entered acknowledgment.
         """
         account = provider_id(account)
-        progress = _progress(
-            {
-                "grant_id": str(grant_id),
-                "label_id": label_id,
-                "ack": None,
-                "residual": None,
-            }
-        )
+        progress = MailProgress(
+            grant_id=grant_id, label_id=label_id, ack=None, residual=None
+        ).model_dump(mode="json")
         async with self._database.begin() as connection:
             await lock_conversation(connection, self._conversation_id)
             row = (
@@ -210,7 +204,7 @@ class EventStore:
         return Cursor(
             account_id=provider_id(row["account_id"]),
             enabled=row["enabled"],
-            progress=_progress(row["progress"]),
+            progress=MailProgress.model_validate(row["progress"]),
             next_poll_at=row["next_poll_at"],
             last_success_at=row["last_success_at"],
             error=None if error is None else SourceError.model_validate(error),
@@ -444,7 +438,7 @@ class EventStore:
     async def commit_progress(
         self,
         cursor: Cursor,
-        progress: dict[str, object],
+        progress: MailProgress,
         observations: Sequence[Observation] = (),
         *,
         complete: bool = False,
@@ -452,7 +446,6 @@ class EventStore:
         partial: Sequence[WorkspaceError] = (),
         episode: UUID | None = None,
     ) -> bool:
-        progress = _progress(progress)
         published = False
         async with self._database.begin() as connection:
             await lock_conversation(connection, self._conversation_id)
@@ -477,7 +470,7 @@ class EventStore:
                     await self._publish(connection, observation, now) or published
                 )
             values: dict[str, object] = {
-                "progress": progress,
+                "progress": progress.model_dump(mode="json"),
                 "next_poll_at": now + timedelta(seconds=POLL_SECONDS)
                 if complete
                 else now,
@@ -616,12 +609,8 @@ class EventStore:
             now = datetime.now(UTC)
             paused = await self._paused(connection)
             cursor = await self._load_cursor(connection)
-        residual = (
-            None
-            if cursor is None or cursor.progress["residual"] is None
-            else (MailResidual.model_validate(cursor.progress["residual"]))
-        )
-        catching_up = cursor is not None and cursor.progress["ack"] is not None
+        residual = None if cursor is None else cursor.progress.residual
+        catching_up = cursor is not None and cursor.progress.ack is not None
         blocked = cursor is not None and cursor.next_poll_at is None
         failing = cursor is not None and cursor.error is not None
         return EventsStatusSuccess(

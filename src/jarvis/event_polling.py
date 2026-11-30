@@ -6,12 +6,16 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import cast
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
-from jarvis.event_tools import POLL_SECONDS
+from jarvis.event_tools import (
+    POLL_SECONDS,
+    MailAcknowledgment,
+    MailProgress,
+    MailResidual,
+)
 from jarvis.events import Cursor, EventStore, Failure, Observation
 from jarvis.gmail_arrivals import (
     GmailArrivalSource,
@@ -122,7 +126,7 @@ class EventPoller:
     async def _commit(
         self,
         cursor: Cursor,
-        progress: dict[str, object],
+        progress: MailProgress,
         observations: tuple[Observation, ...] = (),
         *,
         complete: bool = False,
@@ -145,8 +149,9 @@ class EventPoller:
         self, cursor: Cursor, label: str, *, recovering: bool
     ) -> Cursor | None:
         assert self._source is not None
-        pending = cast(dict[str, object], cursor.progress["ack"])
-        message_id = identity(pending, "message_id")
+        pending = cursor.progress.ack
+        assert pending is not None
+        message_id = pending.message_id
         args: dict[str, object] = {"messageId": message_id, "labelIds": [label]}
 
         def unknown_ack(*, label_present: bool = False) -> Failure:
@@ -174,7 +179,7 @@ class EventPoller:
                     },
                 )
             except WorkspaceError as exc:
-                if pending["phase"] == "entered" and exc.kind in _UNREADABLE_ITEM:
+                if pending.phase == "entered" and exc.kind in _UNREADABLE_ITEM:
                     self._partial.append(exc)
                     await self._commit(
                         cursor,
@@ -182,10 +187,10 @@ class EventPoller:
                         failure=unknown_ack(),
                     )
                     return None
-                if pending["phase"] == "ready" and exc.kind in _UNREADABLE_ITEM:
+                if pending.phase == "ready" and exc.kind in _UNREADABLE_ITEM:
                     # No effect was entered. Preserve the Gmail tag; inspect other
                     # reachable messages on a subsequent scan.
-                    return await self._commit(cursor, {**cursor.progress, "ack": None})
+                    return await self._commit(cursor, cursor.progress.with_state(None))
                 raise
             if identity(fresh) != message_id:
                 raise ValueError("returned a different message during ack recovery")
@@ -193,8 +198,8 @@ class EventPoller:
             # write it is also no positive evidence of tag removal.
             labels = message_labels(fresh) if "labelIds" in fresh else None
             if labels is not None and label not in labels:
-                return await self._commit(cursor, {**cursor.progress, "ack": None})
-            if pending["phase"] == "entered":
+                return await self._commit(cursor, cursor.progress.with_state(None))
+            if pending.phase == "entered":
                 await self._commit(
                     cursor,
                     cursor.progress,
@@ -204,16 +209,15 @@ class EventPoller:
                 )
                 return None
             if labels is None or not eligible_labels(labels):
-                return await self._commit(cursor, {**cursor.progress, "ack": None})
+                return await self._commit(cursor, cursor.progress.with_state(None))
 
         async def enter() -> None:
             nonlocal cursor
             cursor = await self._commit(
                 cursor,
-                {
-                    **cursor.progress,
-                    "ack": {"message_id": message_id, "phase": "entered"},
-                },
+                cursor.progress.with_state(
+                    MailAcknowledgment(message_id=message_id, phase="entered")
+                ),
             )
 
         try:
@@ -230,10 +234,9 @@ class EventPoller:
             # After entry, even an ambiguous reply never dispatches again.
             progress = cursor.progress
             if exc.known_no_effect:
-                progress = {
-                    **progress,
-                    "ack": {"message_id": message_id, "phase": "ready"},
-                }
+                progress = progress.with_state(
+                    MailAcknowledgment(message_id=message_id, phase="ready")
+                )
             failure = (
                 unknown_ack()
                 if exc.kind == "uncertain" and not exc.known_no_effect
@@ -248,9 +251,7 @@ class EventPoller:
                 failure=Failure("InvalidResponse", blocked=True),
             )
             return
-        return await self._commit(
-            cursor, {**cursor.progress, "ack": None, "residual": None}
-        )
+        return await self._commit(cursor, cursor.progress.with_state(None))
 
     async def _drain(self, cursor: Cursor, name: str, count: int, label: str) -> None:
         token: str | None = None
@@ -315,11 +316,9 @@ class EventPoller:
                         continue
                     ready = await self._commit(
                         cursor,
-                        {
-                            **cursor.progress,
-                            "residual": None,
-                            "ack": {"message_id": message_id, "phase": "ready"},
-                        },
+                        cursor.progress.with_state(
+                            MailAcknowledgment(message_id=message_id, phase="ready")
+                        ),
                         (fact,),
                     )
                     cleared = await self._acknowledge(ready, label, recovering=False)
@@ -347,13 +346,11 @@ class EventPoller:
             seen.add(token)
         await self._commit(
             cursor,
-            {
-                **cursor.progress,
-                "residual": {
-                    "total": count,
-                    "recheck_at": (self._now() + timedelta(minutes=30)).isoformat(),
-                },
-            },
+            cursor.progress.with_state(
+                MailResidual(
+                    total=count, recheck_at=self._now() + timedelta(minutes=30)
+                )
+            ),
             complete=True,
         )
 
@@ -366,8 +363,8 @@ class EventPoller:
             if (
                 source is None
                 or source.account != cursor.account_id
-                or str(source.grant_id) != cursor.progress.get("grant_id")
-                or source.label_id != cursor.progress.get("label_id")
+                or source.grant_id != cursor.progress.grant_id
+                or source.label_id != cursor.progress.label_id
             ):
                 await self._commit(
                     cursor,
@@ -375,7 +372,7 @@ class EventPoller:
                     failure=Failure("AuthUnavailable", blocked=True),
                 )
                 return
-            if cursor.progress.get("ack") is not None:
+            if cursor.progress.ack is not None:
                 await self._acknowledge(cursor, source.label_id, recovering=True)
                 return
             response = await self._call(cursor, "list_labels", {})
@@ -400,12 +397,12 @@ class EventPoller:
                 return
             if count == 0:
                 await self._commit(
-                    cursor, {**cursor.progress, "residual": None}, complete=True
+                    cursor, cursor.progress.with_state(None), complete=True
                 )
                 return
-            residual = cast(dict[str, object] | None, cursor.progress.get("residual"))
-            if residual and residual["total"] == count:
-                if self._now() < datetime.fromisoformat(str(residual["recheck_at"])):
+            residual = cursor.progress.residual
+            if residual and residual.total == count:
+                if self._now() < residual.recheck_at:
                     if cursor.error is not None and cursor.error.code == "Partial":
                         await self._commit(
                             cursor,
@@ -416,9 +413,7 @@ class EventPoller:
                         await self._commit(cursor, cursor.progress, complete=True)
                     return
             if residual:
-                cursor = await self._commit(
-                    cursor, {**cursor.progress, "residual": None}
-                )
+                cursor = await self._commit(cursor, cursor.progress.with_state(None))
             await self._drain(cursor, name, count, source.label_id)
         except _NotAdmitted:
             return

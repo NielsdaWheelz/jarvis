@@ -377,10 +377,6 @@ class StoredAction:
             raise ActionPersistenceDefect("worker action lacks its captured machine")
         return placement
 
-    @property
-    def recovered_external_attempts(self) -> int:
-        return _recovery_external_attempts(self)
-
 
 @dataclass(frozen=True, slots=True)
 class ResolutionInsert:
@@ -568,10 +564,6 @@ class ActionStore:
                 else await recorded_action(connection, action_id)
             )
 
-    async def original_invocation(self, stored: StoredAction) -> UUID:
-        async with self.engine.connect() as connection:
-            return await _workspace_invocation(connection, stored)
-
     async def record_workspace_ack(
         self, action_id: UUID, invocation_id: UUID, receipt: WorkspaceReceipt
     ) -> None:
@@ -693,39 +685,6 @@ class ActionStore:
             _agent_evidence(stored, staged)
             return await _update_action(connection, action_id, result=staged)
 
-    async def stage_external_attempts(
-        self,
-        *,
-        action_id: UUID,
-        actual_external_attempts: int,
-    ) -> StoredAction:
-        """Persist the exact cumulative count before an external mutation attempt."""
-
-        if type(actual_external_attempts) is not int or actual_external_attempts <= 0:
-            raise ValueError("external attempt count must be a positive integer")
-        async with self.engine.begin() as connection:
-            stored = await require_locked_action(connection, action_id)
-            if stored.execution_contract.replay_policy is ReplayPolicy.BilledOnce:
-                raise ActionPersistenceDefect("BilledOnce work is never readmitted")
-            if stored.status != "executing":
-                raise ActionPersistenceDefect(
-                    "external attempts require an executing action"
-                )
-            prior = _recovery_external_attempts(stored)
-            if actual_external_attempts < prior:
-                raise ActionPersistenceDefect("external attempt count moved backwards")
-            if actual_external_attempts == prior:
-                return stored
-            return await _update_action(
-                connection,
-                action_id,
-                result={
-                    "type": "action_recovery_v1",
-                    "actual_external_attempts": actual_external_attempts,
-                    "reconciliation_basis": None,
-                },
-            )
-
     async def requeue_after_proved_absence(
         self,
         action_id: UUID,
@@ -780,31 +739,27 @@ class ActionStore:
                 },
             )
 
-    async def resolve_reconciliation(
-        self,
-        *,
-        action_id: UUID,
-        status: Literal["succeeded", "failed", "uncertain"],
-        result: Mapping[str, object],
-        resolved_at: datetime | None = None,
-    ) -> StoredAction:
+    async def fail_exhausted_local_action(self, action_id: UUID) -> None:
+        """Close an interrupted local write that spent its final executor entry."""
         async with self.engine.begin() as connection:
             stored = await require_locked_action(connection, action_id)
             if (
-                stored.tool_name in WRITE_TOOL_IDS
-                or stored.tool_name in _RETIRED_WORKSPACE_REVISIONS
+                stored.tool_name not in LOCAL_RETRY_ACTION_IDS
+                or stored.attempts != stored.execution_contract.max_attempts
             ):
+                raise ActionPersistenceDefect("action has no exhausted local retry")
+            failure: ToolResult = {
+                "type": "Failure",
+                "error": {"type": "BudgetExceeded"},
+            }
+            replay = action_replay_result(stored)
+            if replay == failure:
+                return
+            if replay is not None:
                 raise ActionPersistenceDefect(
-                    "workspace resolution requires its entered acknowledgement"
+                    "local action already has a different receipt"
                 )
-            return await resolve_reconciliation_in_transaction(
-                connection,
-                stored,
-                status=status,
-                result=result,
-                resolved_at=resolved_at or datetime.now(UTC),
-                source_conversation_id=None,
-            )
+            await complete_local_action(connection, stored, failure, datetime.now(UTC))
 
     async def mark_workspace_uncertain(self, action_id: UUID) -> StoredAction:
         async with self.engine.begin() as connection:
@@ -1665,14 +1620,15 @@ async def _record_workspace_ack(
             )
         ).scalar_one()
         await _publish_action_outcome(connection, stored, scope)
-        return await resolve_reconciliation_in_transaction(
+        settled = await _update_action(
             connection,
-            stored,
+            stored.id,
             status="succeeded",
+            completed_at=datetime.now(UTC),
             result={"type": "Success", "value": value},
-            resolved_at=datetime.now(UTC),
-            source_conversation_id=scope,
         )
+        await _publish_action_outcome(connection, settled, scope)
+        return settled
     elif stored.status != "succeeded" or not _same_workspace_ack(
         _stored_tool_result(stored)["value"], value
     ):
@@ -1944,47 +1900,6 @@ async def require_locked_action(
     if stored is None:
         raise ActionPersistenceDefect("action does not exist")
     return stored
-
-
-async def resolve_reconciliation_in_transaction(
-    connection: AsyncConnection,
-    stored: StoredAction,
-    *,
-    status: Literal["succeeded", "failed", "uncertain"],
-    result: Mapping[str, object],
-    resolved_at: datetime,
-    source_conversation_id: str | None,
-) -> StoredAction:
-    """Resolve current evidence with caller-owned state and optional publication."""
-    _aware(resolved_at, "action reconciliation time")
-    canonical = _json_object(dict(result), "action result")
-    if status == "uncertain":
-        canonical = _uncertainty_result(stored, canonical)
-    else:
-        tool_result = _tool_result(canonical)
-        if (status == "succeeded") != (tool_result["type"] == "Success"):
-            raise ValueError("action status disagrees with its tool result")
-    if stored.status in {"succeeded", "failed"} or (
-        stored.status == "uncertain" and status == "uncertain"
-    ):
-        if stored.status != status or stored.result != canonical:
-            raise ActionPersistenceDefect("terminal action resolution changed")
-        settled = stored
-    else:
-        if stored.status not in {"executing", "uncertain"}:
-            raise ActionPersistenceDefect(
-                "only executing or uncertain work can be reconciled"
-            )
-        settled = await _update_action(
-            connection,
-            stored.id,
-            status=status,
-            completed_at=resolved_at,
-            result=canonical,
-        )
-    if source_conversation_id is not None:
-        await _publish_action_outcome(connection, settled, source_conversation_id)
-    return settled
 
 
 async def complete_local_action(
@@ -3045,7 +2960,6 @@ __all__ = [
     "recorded_action",
     "recorded_action_result",
     "require_locked_action",
-    "resolve_reconciliation_in_transaction",
     "retired_worker_action",
     "retired_worker_revision",
     "terminal_report_pending",

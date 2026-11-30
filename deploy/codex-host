@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -514,9 +515,13 @@ def verify_notes_acl(config: CodexHostConfig) -> None:
             for host in (config.personal, config.google_neon, config.agy_neon)
         ),
     }
-    for path, directories, _ in notes.walk():
-        if path == notes / ".git/jarvis-mail" and "incoming" in directories:
-            directories.remove("incoming")
+    def directories_to_check():
+        for path, directories, _ in notes.walk():
+            if path == notes / ".git/jarvis-mail" and "incoming" in directories:
+                directories.remove("incoming")
+            yield path
+
+    for paths in batched(directories_to_check(), 16):
         result = subprocess.run(
             [
                 "getfacl",
@@ -525,15 +530,22 @@ def verify_notes_acl(config: CodexHostConfig) -> None:
                 "--omit-header",
                 "--no-effective",
                 "--",
-                path,
+                *paths,
             ],
             check=True,
             capture_output=True,
             text=True,
         )
-        entries = set(result.stdout.splitlines())
-        if not required.issubset(entries) or not entries.intersection(
-            {"group::r-x", "group::r--", "group::--x", "group::---"}
+        # Without headers getfacl omits directories that have no default ACL.
+        acls = [
+            set(record.splitlines()) for record in result.stdout.strip().split("\n\n")
+        ]
+        if len(acls) != len(paths) or any(
+            not required.issubset(entries)
+            or entries.isdisjoint(
+                {"group::r-x", "group::r--", "group::--x", "group::---"}
+            )
+            for entries in acls
         ):
             raise RuntimeError(
                 "a shared notes directory lacks the inherited account ACL"

@@ -31,7 +31,7 @@ from jarvis.workspace_reads import (
 )
 
 if TYPE_CHECKING:
-    from jarvis.terminal import Source
+    from jarvis.native_protocol import Source
 
 type Data = dict[str, Any]
 type Record = Mapping[str, Any]

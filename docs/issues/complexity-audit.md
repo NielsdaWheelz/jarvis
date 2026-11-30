@@ -127,6 +127,37 @@ drive create and copy accept a preassigned destination id for supported file typ
 
 at `9cdffdb7`, full workspace enrollment issued a fresh grant uuid. an incremental grant preserved the verified subject, address and original uuid. citations require the issuing grant and subject. generic write admission compares the recorded email across grants and can misidentify a renamed or reassigned account. [enrollment](../../src/jarvis/workspace_enrollment.py) · [citation visibility](../../src/jarvis/citation_sources.py) · [write identity and reproduction](workspace-action-account.md)
 
+## november 30 baseline and feature map
+
+the november 30 review starts at `30b2a330`, with 73,098 first-party physical text lines across 247 counted paths using the exclusions above. one fifth of this base, rounded down, is 14,619 lines, a gap of 58,479. the 15,196 figure above belongs to the earlier baseline. the current browser and android implementations together occupy 15,295 lines. this measures the existing implementations and establishes no lower bound.
+
+| category and responsibility | lines | representative entry points |
+|---|---:|---|
+| python service composition and conversation admission | 5,597 | [service and worker](../../src/jarvis/service.py), [message store](../../src/jarvis/messages.py) |
+| python native provider turns and settlement | 6,044 | [runner](../../src/jarvis/native_runtime.py), [journal](../../src/jarvis/native_journal.py), [settlement](../../src/jarvis/native_settlement.py) |
+| python tool execution and durable receipts | 5,442 | [read positions](../../src/jarvis/read_positions.py), [write dispatcher](../../src/jarvis/write_dispatch.py), [action store](../../src/jarvis/actions.py) |
+| python google enrollment, transport and typed operations | 8,525 | [enrollment](../../src/jarvis/workspace_enrollment.py), [transport](../../src/jarvis/workspace_mcp.py), [reads](../../src/jarvis/workspace_reads.py), [writes](../../src/jarvis/workspace_writes.py) |
+| python owner mail editing and file custody | 4,743 | [mail editor](../../src/jarvis/mail_editor.py), [attachment store](../../src/jarvis/attachments.py), [owner drive reader](../../src/jarvis/home_drive.py) |
+| python private home, pages and notices | 3,324 | [home api](../../src/jarvis/home_http.py), [page catalog](../../src/jarvis/home_pages.py), [notices](../../src/jarvis/home_notices.py) |
+| python work, events and delegation | 4,578 | [scheduled work](../../src/jarvis/work.py), [polling](../../src/jarvis/event_polling.py), [delegation](../../src/jarvis/delegation.py) |
+| python shared memory, capture and cognition | 3,846 | [collector](../../src/jarvis/collector.py), [memory api](../../src/jarvis/memory_http.py), [memory workers](../../src/jarvis/memory_workers.py) |
+| python database ownership and release admission | 1,600 | [writer ownership](../../src/jarvis/ownership.py), [activation](../../src/jarvis/activation.py) |
+| python maps, common read contracts and utilities | 748 | [maps and read contracts](../../src/jarvis/read_tools.py), [file io](../../src/jarvis/_thread_io.py) |
+| **python subtotal** | **44,447** | includes the packaged native session contract |
+| browser home | 6,741 | [home shell](../../src/jarvis/static/home/home.js), [chat reader](../../src/jarvis/static/home/chat-reader.js) |
+| android app and packaging | 8,554 | [activity](../../android/app/src/main/java/dev/niels/jarvis/MainActivity.kt), [reader](../../android/app/src/main/java/dev/niels/jarvis/MessageDocument.kt) |
+| deployment, backup and restore | 8,785 | [activation](../../deploy/activate-release), [backup](../../deploy/memory-backup), [restore](../../deploy/memory-restore) |
+| migrations | 1,726 | [fresh schema](../../migrations/schema_0030.sql), [0035 parent index](../../migrations/versions/0035_index_message_parent.py) |
+| tests | 2,573 | [subscriber acceptance](../../tests/antigravity_personal_acceptance.py), [gmail attachments](../../tests/gmail_attachments.py) |
+| project configuration and tooling | 272 | [project](../../pyproject.toml), [verify](../../scripts/verify) |
+| **total** | **73,098** | files are assigned once by primary responsibility |
+
+a separate syntax screen at `43483257` examined 1,157 function bodies of at least four source lines in the 115 top-level python modules. two exact duplicate groups were protocol stubs and a utc-offset check. normalizing names and literal values returned 11 groups, including those two. a field-name screen found 69 pairs among 229 classes using at least three shared fields and 60% overlap of the smaller class. these counts omit signature and validation semantics. for example, drive observations carry trashed state and raw capabilities, while the published entry binds subject and link and has a typed capability projection. the scan does not estimate attainable reduction. [drive observation](../../src/jarvis/drive_connector.py) · [published entry](../../src/jarvis/workspace_reads.py)
+
+an old generic workspace action can retain an email and grant uuid after the verified subject is gone. synthetic enrollment produced identical retained evidence for two different subjects. the address cannot settle subject identity, and the old decoder still exposes the surviving action evidence. installed occupancy is unknown. collection suffixes have a different open cost. a large calendar page is read and fingerprinted on each continuation, with freshness and omission behavior still part of the contract. [historical account evidence](workspace-action-account.md) · [collection drain](workspace-collection-drain.md)
+
+close the november 30 audit when a named revision meets the 14,619-line target and verified normal, recovery and compatibility cases show the retained behavior. if the owner changes the target or scope, record the new acceptance criteria and verify them before closing.
+
 ## candidates and verification gaps
 
 - the 400 ms first-response requirement is still open. a verified linux release produced its first parked inventory in 435 ms under load. four editions took 764 ms from a fresh android process in one controlled sample. target-handset repeat measurements are outstanding. [operator measurements](operator-startup.md) · [edition first frame](android-edition-first-frame.md) · [cold share recovery](android-share-recovery-latency.md)

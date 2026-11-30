@@ -211,8 +211,12 @@ class MemoryWorker:
             counts,
         )
         pending: tuple[CompactionTask, ...] = batch.tasks
-        calls = {(task.start, task.count): 0 for task in pending}
-        failures = {(task.start, task.count): 0 for task in pending}
+
+        def address(task: CompactionTask) -> tuple[int, int]:
+            return task.start, task.count
+
+        calls = {address(task): 0 for task in pending}
+        failures = calls.copy()
         completed: dict[tuple[int, int], str] = {}
         feedback: dict[tuple[int, int], JsonValue] = {}
         park: tuple[CompactionTask, str] | None = None
@@ -268,9 +272,9 @@ class MemoryWorker:
                                     "ruler": "-" * NODE_TARGET_BYTES,
                                     "target_bytes": NODE_TARGET_BYTES,
                                     "size_feedback": {
-                                        name: feedback[task.start, task.count]
+                                        name: feedback[address(task)]
                                         for name, task in slots
-                                        if (task.start, task.count) in feedback
+                                        if address(task) in feedback
                                     },
                                 }
                             ),
@@ -295,7 +299,7 @@ class MemoryWorker:
                 if cancellation.cancelled or latest != control:
                     return False
                 for _, task in slots:
-                    calls[task.start, task.count] += 1
+                    calls[address(task)] += 1
                 inference_started = perf_counter()
                 outcome = await run_one_shot(
                     decisions=TransientModelDecisions(),
@@ -321,7 +325,7 @@ class MemoryWorker:
                     run_id,
                     (perf_counter() - inference_started) * 1000,
                     len(slots),
-                    sum(calls[task.start, task.count] > 1 for _, task in slots),
+                    sum(calls[address(task)] > 1 for _, task in slots),
                     outcome.metrics.provider_turns,
                     outcome.metrics.usage.input_tokens,
                     outcome.metrics.usage.output_tokens,
@@ -340,8 +344,7 @@ class MemoryWorker:
                 if outcome.type is not OneShotStopKind.protocol_error:
                     break
                 if correction_spent or any(
-                    calls[task.start, task.count] >= COMPACTION_CALLS
-                    for _, task in slots
+                    calls[address(task)] >= COMPACTION_CALLS for _, task in slots
                 ):
                     break
                 correction_spent = True
@@ -353,22 +356,21 @@ class MemoryWorker:
             if isinstance(outcome, OneShotCompleted):
                 result = cast(Mapping[str, str], outcome.result)
                 for name, task in slots:
-                    address = (task.start, task.count)
                     value = result[name].strip()
                     size = len(value.encode())
                     if size <= NODE_HARD_BYTES:
-                        completed[address] = value
+                        completed[address(task)] = value
                     else:
-                        feedback[address] = {
+                        feedback[address(task)] = {
                             "measured_bytes": size,
                             "candidate": value,
                             "target_cut": clip_utf8(value, NODE_TARGET_BYTES),
                         }
             elif transient:
                 for _, task in slots:
-                    address = (task.start, task.count)
-                    failures[address] += 1
-                    if failures[address] >= COMPACTION_FAILURES:
+                    key = address(task)
+                    failures[key] += 1
+                    if failures[key] >= COMPACTION_FAILURES:
                         park = task, "inference_failed"
                         break
             else:
@@ -385,8 +387,8 @@ class MemoryWorker:
             if park is not None:
                 break
             for _, task in slots:
-                address = (task.start, task.count)
-                if address not in completed and calls[address] >= COMPACTION_CALLS:
+                key = address(task)
+                if key not in completed and calls[key] >= COMPACTION_CALLS:
                     park = (
                         task,
                         "inference_failed" if transient else "candidate_too_large",
@@ -394,9 +396,7 @@ class MemoryWorker:
                     break
             if park is not None:
                 break
-            pending = tuple(
-                task for task in pending if (task.start, task.count) not in completed
-            )
+            pending = tuple(task for task in pending if address(task) not in completed)
             if transient:
                 try:
                     await asyncio.wait_for(
@@ -422,7 +422,7 @@ class MemoryWorker:
                         Node(
                             start=task.start,
                             count=task.count,
-                            text=completed[task.start, task.count],
+                            text=completed[address(task)],
                         )
                         for task in batch.tasks
                     ),

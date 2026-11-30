@@ -62,7 +62,6 @@ class FcmSender:
         self._project = project
         self._account = account
         self._credentials: Credentials | None = None
-        self._token_lock = asyncio.Lock()
 
     def _access_token(self) -> str:
         if self._credentials is None:
@@ -85,27 +84,10 @@ class FcmSender:
         message_id: UUID,
         kind: NoticeKind,
     ) -> str | PushFailure:
-        result = await self._send(
-            fid,
-            {"notice_id": str(notice_id), "message_id": str(message_id), "kind": kind},
-            priority="HIGH" if kind == "question" else "NORMAL",
-            ttl="2419200s",
-        )
-        return result
-
-    async def _send(
-        self,
-        fid: str,
-        data: dict[str, str],
-        *,
-        priority: str,
-        ttl: str,
-    ) -> str | PushFailure:
         if self._project is None:
             return PushFailure("configuration")
         try:
-            async with self._token_lock:
-                token = await asyncio.to_thread(self._access_token)
+            token = await asyncio.to_thread(self._access_token)
         except (OSError, TypeError, ValueError, GoogleAuthError):
             self._credentials = None
             return PushFailure("configuration")
@@ -117,10 +99,14 @@ class FcmSender:
                 json={
                     "message": {
                         "fid": fid,
-                        "data": data,
+                        "data": {
+                            "notice_id": str(notice_id),
+                            "message_id": str(message_id),
+                            "kind": kind,
+                        },
                         "android": {
-                            "priority": priority,
-                            "ttl": ttl,
+                            "priority": "HIGH" if kind == "question" else "NORMAL",
+                            "ttl": "2419200s",
                             "restricted_package_name": "dev.niels.jarvis",
                         },
                     }

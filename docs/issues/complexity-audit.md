@@ -22,6 +22,27 @@ git grep -I -h -e '' 1085a37 -- . ':!docs/**' ':!README.md' ':!uv.lock' \
 
 the root readme defines the product contract. each event starts a turn with the same capabilities. the agent decides what to do. effects that send mail or change a calendar event involving another person require owner input. postgres holds product state. the provider runtime, agent kernel, tool library and universal memory library each own separate mechanisms. removing an adapter requires checking its entry point and its caller across that boundary.
 
+## checkpoint at `f84f6044` (pr 353)
+
+**72,991 first-party lines remain across 250 paths.** the original 75,980-line baseline is down 2,989, leaving 57,795 above its fixed 15,196-line target. measured against their first parents, the 80 reviewed merges removed 848 lines net. the remaining 115 first-parent changes removed 2,141 net. the independent november 30 baseline of 73,098 at `30b2a330` keeps its own 14,619 target and a 58,372-line gap at this checkpoint. the count command above applies to both.
+
+each path appears once under its primary responsibility, using the november 30 allocation. the staged-mail scanner belongs to mail custody. the two new shared helpers belong to utilities.
+
+| responsibility | lines | responsibility | lines |
+|---|---:|---|---:|
+| deployment, backup and restore | 8,825 | work, external events and delegation | 4,527 |
+| android client and packaging | 8,534 | memory, capture and cognition | 3,839 |
+| google enrollment, transport and operations | 8,472 | private home, pages and notices | 3,323 |
+| browser client | 6,714 | tests | 2,573 |
+| native provider turns and settlement | 6,043 | migrations | 1,726 |
+| service composition and conversation admission | 5,527 | database ownership and release admission | 1,618 |
+| tool execution and durable receipts | 5,479 | maps, common read contracts and utilities | 772 |
+| owner mail editing and file custody | 4,747 | project configuration and tooling | 272 |
+
+historical releases already owned their cutover checks. removing the current copies saved 575 lines and preserved stopped recovery. letting the foreground service interrupt its background memory work through the token it already owns saved 21 more. three larger substitutions failed distinct contracts. the workspace client libraries exceeded the response-byte ceiling. a one-request android cold scan could strand a queued question. dropping the worker inventory’s recovery checks would admit a recovered session with no checkpoint. the installer and the owner-facing worker tool both consume that inventory. [cutover proof](https://github.com/NielsdaWheelz/jarvis/pull/162) · [service-owned interruption](https://github.com/NielsdaWheelz/jarvis/pull/351) · [library and worker trials](#adapter-replacement-trials) · [cold notice counterexample](held-notice-history.md)
+
+the native-turn and tool-execution areas together occupy 11,522 lines. a larger cut would require proving that their postgres admission and settlement can share an implementation. trace one paid read and one external write through a process death, preserving callback identity, possible charge, provider acknowledgement and publication as independently recoverable facts. compare the entire replacement, including consumers, against the current paths. no measured saving for this proposal exists. [durable identities and recovery](../architecture.md#dispatch-and-recovery)
+
 ## size and product boundaries at `f5ab81f`
 
 first-party source totals 72,859 lines, down 3,121 from `1085a37` and 57,663 above the 15,196 target. the server python package and its session contract account for 44,419 lines. android including packaging accounts for 8,470 and the browser for 6,698. at their current size the two clients occupy 15,168 lines, leaving 28 for the rest of the system under that target. the same count rose from 71,934 at `b395bac` to 73,165 at `18dd85e` when the independent gmail attachment feature added 1,231 first-party lines. [gmail attachment change](https://github.com/NielsdaWheelz/jarvis/pull/238)

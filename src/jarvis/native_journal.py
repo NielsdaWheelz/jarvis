@@ -76,7 +76,12 @@ from jarvis.db import (
     proven_native_delivery,
     read_position,
 )
-from jarvis.messages import current_native_retry, latest_control, native_retry_pin
+from jarvis.messages import (
+    current_native_retry,
+    latest_control,
+    live_waking_input,
+    native_retry_pin,
+)
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
     NATIVE_REQUEST_SCHEMA,
@@ -688,18 +693,15 @@ class PostgresNativeJournal:
         }
         async with self.database.begin() as connection:
             await lock_conversation(connection, self.owner.scope_id)
-            owner_input = None
+            live = None
             if request_id is not None:
-                owner_input = (
-                    (
-                        await connection.execute(
-                            select(message)
-                            .where(message.c.id == request_id)
-                            .with_for_update()
-                        )
+                live = await connection.scalar(
+                    select(
+                        live_waking_input
+                        & (message.c.source_conversation_id == self.owner.scope_id)
                     )
-                    .mappings()
-                    .one_or_none()
+                    .where(message.c.id == request_id)
+                    .with_for_update()
                 )
             await lock_native_attempt(connection, self.owner, proposal.attempt_id)
             old = (
@@ -757,12 +759,7 @@ class PostgresNativeJournal:
                     )
                 )
                 if (
-                    owner_input is None
-                    or owner_input["role"] not in {"owner", "host"}
-                    or owner_input["source_conversation_id"] != self.owner.scope_id
-                    or owner_input["request_state"] not in {"pending", "waiting"}
-                    or owner_input["processing_parked_at"] is not None
-                    or owner_input["control_kind"] is not None
+                    not live
                     or str(request_id) not in proposal.input_ids
                     or delivered is None
                 ):

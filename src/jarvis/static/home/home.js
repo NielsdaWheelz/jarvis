@@ -922,13 +922,29 @@ chat.addEventListener("scroll", () => {
 for (const event of ["wheel", "touchstart", "pointerdown", "keydown"])
   chat.addEventListener(event, finishAdvance, { capture: true, passive: true });
 
-function merge(items) {
-  if (items.some(m => $("msg-" + m.id)?.dataset.version !== JSON.stringify(m))) finishAdvance();
+let checkingVisible = new Set();
+function merge(items, absent = []) {
+  if (absent.length || items.some(m => $("msg-" + m.id)?.dataset.version !== JSON.stringify(m))) finishAdvance();
   const anchor = chatAnchor();
-  let mutated = false;
+  let mutated = Boolean(absent.length);
+  if (mutated) {
+    attention.beforeLayoutChange(absent.map(node => node.dataset.messageId));
+    const edge = $("msg-" + oldest)?.dataset.order;
+    for (const node of absent) {
+      checkingVisible.delete(node.dataset.messageId);
+      const shown = JSON.parse(node.dataset.version).present;
+      if (shown) presentations.delete(shown.request_id);
+      node.remove();
+    }
+    const remaining = [...transcript.querySelectorAll(":scope > article")];
+    if (!$("msg-" + oldest)) oldest = remaining.find(node => node.dataset.order >= edge)?.dataset.messageId ?? null;
+    if (!$("msg-" + latest)) latest = remaining.at(-1)?.dataset.messageId ?? null;
+    $("chat-live").textContent = "an earlier message is no longer available.";
+  }
   // Only messages participate in the order, including when reading around a day head.
   const ordered = [...transcript.querySelectorAll(":scope > article")];
   for (const m of items) {
+    checkingVisible.delete(m.id);
     const existing = $("msg-" + m.id);
     if (m.present) {
       const {ref, request_id} = m.present;
@@ -1190,6 +1206,48 @@ async function messages(ver, paired) {
     chat.scrollHeight - before - chat.clientHeight < 48) scrollChat(chat.scrollHeight);
   if (!isDetail(location.pathname)) restoreChatReturn();
   if (arriving) refreshChat(ver, true);
+  if (pages[0].visible_message_projection) poll("visible chat history", () => refreshVisibleHistory(ver, version, rows));
+  else {
+    checkingVisible.clear();
+    failures.delete("visible chat history");
+  }
+}
+
+async function refreshVisibleHistory(ver, version, fresh) {
+  if (!chat.clientHeight || !oldest || !currentProjection(version)) return;
+  const seen = new Set(fresh.map(row => row.id));
+  const route = address(location.href);
+  if (route?.kind === "message") seen.add(route.id);
+  const bounds = chat.getBoundingClientRect();
+  const articles = [...transcript.querySelectorAll(":scope > article")];
+  const visible = articles.filter(node => {
+    if (seen.has(node.dataset.messageId)) return false;
+    const box = node.getBoundingClientRect();
+    return box.bottom > bounds.top && box.top < bounds.bottom;
+  });
+  if (!visible.length) return;
+  // A newer head, earlier page or exact read owns each row it refreshes.
+  checkingVisible = new Set(visible.map(node => node.dataset.messageId));
+  const current = () => checkingVisible.size && ver === routeVersion && currentProjection(version);
+  const ids = [...checkingVisible];
+  for (let start = 0; start < ids.length; start += 200) {
+    const batch = ids.slice(start, start + 200);
+    const result = await read("/api/messages/visible", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ ids: batch }), signal: AbortSignal.timeout(6000),
+    }).catch(error => { if (current()) throw error; });
+    if (!current()) return;
+    if (!Array.isArray(result) || result.length !== batch.length ||
+        result.some((row, i) => row !== null && row?.id !== batch[i]))
+      throw new Error("incomplete conversation projection");
+    const updates = [], gone = [];
+    for (const [i, id] of batch.entries()) {
+      if (!checkingVisible.has(id)) continue;
+      if (result[i]) updates.push(result[i]);
+      else if ($("msg-" + id)) gone.push($("msg-" + id));
+    }
+    if (updates.length || gone.length) merge(updates, gone);
+  }
 }
 
 async function earlierMessages() {
@@ -1890,7 +1948,12 @@ async function detailRead(ver) {
     const m = await read("/api/messages/" + id, { signal: AbortSignal.timeout(6000) });
     if (!(await settlePage(version)) || !currentProjection(version) || ver !== routeVersion) return;
     $("message-unavailable").hidden = Boolean(m);
-    if (!m) return;
+    if (!m) {
+      const node = $("msg-" + id);
+      if (node) merge([], [node]);
+      selectedMessage = null;
+      return;
+    }
     attention.remember(m);
     const alreadySelected = selectedMessage === id;
     const restore = reloadReading?.id === id;

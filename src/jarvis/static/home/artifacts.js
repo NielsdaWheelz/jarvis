@@ -1,19 +1,45 @@
 import { button, el, link } from "./home-dom.js";
 
-const day = (date, zone) => date && new Intl.DateTimeFormat(undefined, {
-  month: "short", day: "numeric", year: "numeric", timeZone: zone,
-}).format(new Date(date));
+function datesIn(zone) {
+  const formatter = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: zone });
+  return date => date && formatter.format(new Date(date));
+}
 
-function editionLabel(edition, work) {
-  const published = day(edition.published_at, work.timezone);
-  const ambiguous = !published || work.editions.some(other =>
-    other.rev !== edition.rev && day(other.published_at, work.timezone) === published
-  );
-  let prefix = 8;
-  while (ambiguous && work.editions.some(other =>
-    other.rev !== edition.rev && other.rev.slice(0, prefix) === edition.rev.slice(0, prefix)
-  )) prefix++;
-  return (published || "date unknown") + (ambiguous ? " · " + edition.rev.slice(0, prefix) : "");
+function pinnedLabel(rev, day, neighbors) {
+  let length = 8;
+  for (const other of neighbors) {
+    if (!other || other === rev) continue;
+    let shared = 0;
+    while (shared < rev.length && rev[shared] === other[shared]) shared++;
+    length = Math.max(length, shared + 1);
+  }
+  return (day || "date unknown") + " · " + rev.slice(0, length);
+}
+
+function editionLabels(work) {
+  const format = datesIn(work.timezone);
+  const labels = new Map();
+  const counts = new Map();
+  for (const edition of work.editions) {
+    const day = format(edition.published_at);
+    labels.set(edition.rev, day);
+    counts.set(day, (counts.get(day) || 0) + 1);
+  }
+  // Only a revision's sorted neighbors can share its longest prefix.
+  const sorted = [...labels.keys()].sort();
+  for (const [i, rev] of sorted.entries()) {
+    const day = labels.get(rev);
+    if (!day || counts.get(day) > 1)
+      labels.set(rev, pinnedLabel(rev, day, [sorted[i - 1], sorted[i + 1]]));
+  }
+  return labels;
+}
+
+function readerLabel(work, edition) {
+  const format = datesIn(work.timezone);
+  const day = format(edition.published_at);
+  if (day && !work.editions.some(other => other.rev !== edition.rev && format(other.published_at) === day)) return day;
+  return pinnedLabel(edition.rev, day, work.editions.map(other => other.rev));
 }
 
 const view = (slug, rev) => ({ kind: "view", slug, rev });
@@ -79,6 +105,7 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
     const heading = el("h1", "artifacts");
     heading.tabIndex = -1;
     const rows = el("ul", undefined, "artifact-works");
+    const dates = datesIn(page.timezone);
     page.items.forEach((item, i) => {
       const row = el("li");
       const pinned = objectPath(view(item.slug, item.current));
@@ -86,7 +113,7 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
       title.dataset.artifactControl = "work:" + item.slug;
       row.append(title);
       if (item.description) row.append(el("p", item.description));
-      if (item.last_published_at) row.append(el("small", day(item.last_published_at, page.timezone)));
+      if (item.last_published_at) row.append(el("small", dates(item.last_published_at)));
       if (item.edition_count > 1) {
         const work = works.find(work => work?.slug === item.slug);
         const expanded = open.includes(item.slug);
@@ -109,10 +136,11 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
         list.id = "artifact-editions-" + i;
         list.hidden = !expanded;
         if (expanded) {
+          const labels = work?.editions && editionLabels(work);
           for (const edition of work?.editions || []) {
             const entry = el("li");
             const pin = objectPath(view(item.slug, edition.rev));
-            const opens = link(editionLabel(edition, work), pin);
+            const opens = link(labels.get(edition.rev), pin);
             opens.dataset.artifactControl = pin + ":edition";
             entry.append(opens);
             if (edition.rev === work.current) entry.append(el("small", "current", "artifact-current"));
@@ -178,7 +206,7 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
       tools.replaceChildren(copy, ask, current, delivery, copied);
       tools.hidden = false;
     }
-    const title = location.pathname === "/" ? edition.title : edition.title + " · " + editionLabel(edition, work);
+    const title = location.pathname === "/" ? edition.title : edition.title + " · " + readerLabel(work, edition);
     const titleLink = locationLabel.firstElementChild;
     if (titleLink?.getAttribute("href") !== canonical) locationLabel.replaceChildren(link(title, canonical));
     else if (titleLink.textContent !== title) titleLink.textContent = title;

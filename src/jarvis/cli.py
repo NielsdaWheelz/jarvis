@@ -31,14 +31,11 @@ from provider_runtime.agent_runtime import (
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from sqlalchemy import RowMapping, and_, or_, select, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import SQLAlchemyError
 from universal_memory import MemoryError, MemoryStore
 from universal_memory.policy import (
     ARCHIVE_GENERATION,
     EMBEDDING_BATCH_SIZE,
-    bounded_text,
 )
-from universal_memory.schema import source_conversation
 
 from jarvis._atomic_json import read_private_json
 from jarvis.actions import (
@@ -51,7 +48,8 @@ from jarvis.admission import JarvisOwner
 from jarvis.agent_control import AgentController
 from jarvis.antigravity_personal import HostConfig, recover_interactive
 from jarvis.codex_config import NEON_CONTROL_SOCKET, CodexHostConfig
-from jarvis.config import ConfigurationError
+from jarvis.commands import run
+from jarvis.config import ConfigurationError, StartupDefect
 from jarvis.connectors import GoogleTokenManager
 from jarvis.db import (
     APPLICATION_SCHEMA_REVISION,
@@ -88,9 +86,10 @@ from jarvis.kernel import (
     resolve_role_providers,
 )
 from jarvis.mail_editor import MailEditor
-from jarvis.memory_config import MEMORY_IDENTITIES, MemoryConfig
+from jarvis.memory_config import MemoryConfig
+from jarvis.memory_operator import memory_status as memory_status
+from jarvis.memory_operator import retry_memory as retry_memory
 from jarvis.memory_rpc import MemoryRPC
-from jarvis.memory_server import serve_memory
 from jarvis.memory_service import MemoryService
 from jarvis.memory_tools import compose_memory_catalog
 from jarvis.memory_workers import DreamerRunCompleted, DreamerWorker, MemoryWorker
@@ -120,14 +119,12 @@ from jarvis.owner_gmail_state import (
     read_editor_stamp,
 )
 from jarvis.ownership import (
-    DEPLOYMENT_LOCK_KEY,
-    MEMORY_LOCK_KEY,
     Database,
     DeploymentAlreadyOwned,
     deployment_ownership,
     maintenance_ownership,
 )
-from jarvis.parked import list_command, list_parked
+from jarvis.parked import list_parked
 from jarvis.phone import PHONE_DIRECTORY, PhoneSlot
 from jarvis.presence import Presence
 from jarvis.proactivity import WorkWakeTimer
@@ -137,11 +134,8 @@ from jarvis.read_positions import PostgresReadRecorder
 from jarvis.service import JarvisService
 from jarvis.settings import (
     CutoverSettings,
-    DatabaseSettings,
     IsolatedRoleSettings,
     MemoryJobSettings,
-    MemoryServerSettings,
-    MemoryStatusSettings,
     NativeStateSettings,
     PausedSettings,
     Settings,
@@ -168,10 +162,6 @@ from jarvis.write_dispatch import (
 
 LOGGER = logging.getLogger(__name__)
 HOME_SOCKET_GROUP = "jarvis-home"
-
-
-class StartupDefect(RuntimeError):
-    """The configured private runtime layout is unsafe or incomplete."""
 
 
 class _MemoryWriter(Database, Protocol):
@@ -1596,104 +1586,6 @@ async def rebuild_memory(
                         ) from None
 
 
-async def memory_status(settings: MemoryStatusSettings) -> dict[str, object]:
-    config = MemoryConfig.load(settings.memory_config_path)
-    async with settings.open_engine(memory_reads=ASSISTANT_MEMORY_READS) as engine:
-        memory = MemoryService(
-            library=MemoryStore(
-                engine,
-                result_size=memory_result_size,
-                view_size=memory_view_size,
-            ),
-            database=engine,
-            admitted_lanes=config.admitted_lanes,
-            nexus_admitted_owner=config.nexus_admitted_owner,
-            owner_scope=settings.owner_scope,
-            owner_archive_key=settings.owner_archive_key,
-        )
-        declared = {(lane.machine, lane.account): lane for lane in config.lanes}
-        registration = None
-        if config.nexus_client is not None:
-            async with engine.connect() as connection:
-                state = await memory.library.nexus_capture_state(
-                    connection, config.nexus_client.owner_user_id
-                )
-            if state.registration is not None:
-                registration = state.registration.model_dump(mode="json")
-        return {
-            "memory": await memory.library.status(),
-            "publication_backlog": len(await memory.pending_publication()),
-            "declaration_sha256": config.declaration_sha256,
-            "nexus_client": {
-                "declared": config.nexus_client is not None,
-                "admit": config.nexus_admitted_owner is not None,
-                "connect": config.nexus_client is not None
-                and config.nexus_client.connect,
-                "capture": config.nexus_client is not None
-                and config.nexus_client.capture,
-                "registration": registration,
-                "processors": list(config.processors.nexus_model_processors),
-            },
-            "lanes": [
-                {
-                    "machine": machine,
-                    "account": account,
-                    "declared": (machine, account) in declared,
-                    "admit": (machine, account) in config.admitted_lanes,
-                    "connect": (machine, account) in declared
-                    and declared[machine, account].connect,
-                }
-                for machine, account in sorted(MEMORY_IDENTITIES)
-            ],
-        }
-
-
-async def retry_memory(settings: DatabaseSettings, conversation: str | None) -> None:
-    async with settings.open_engine() as engine:
-        if conversation is None:
-            async with (
-                deployment_ownership(engine) as database,
-                database.begin() as connection,
-            ):
-                await MemoryStore.retry_compression(connection)
-            return
-        try:
-            selector = source_conversation.c.id == UUID(conversation)
-        except ValueError:
-            provider, separator, native_id = conversation.partition(":")
-            if not separator or provider not in {"codex", "claude", "jarvis", "nexus"}:
-                raise MemoryError("invalid_input") from None
-            bounded_text(native_id, 256)
-            selector = (source_conversation.c.provider == provider) & (
-                source_conversation.c.native_id == native_id
-            )
-        query = (
-            select(source_conversation.c.id, source_conversation.c.provider)
-            .where(selector)
-            .limit(2)
-        )
-        async with engine.connect() as connection:
-            matches = (await connection.execute(query)).all()
-        if not matches:
-            raise MemoryError("not_found")
-        if len(matches) > 1:
-            raise MemoryError("ambiguous_source_use_uuid")
-        identifier, provider = matches[0]
-        key = DEPLOYMENT_LOCK_KEY if provider == "jarvis" else MEMORY_LOCK_KEY
-        async with (
-            deployment_ownership(engine, lock_key=key) as database,
-            database.begin() as connection,
-        ):
-            expected_role = (
-                "jarvis_runtime" if provider == "jarvis" else "jarvis_memory"
-            )
-            if await connection.scalar(text("SELECT current_user")) != expected_role:
-                raise StartupDefect("capture retry requires the source writer role")
-            if (await connection.execute(query)).all() != matches:
-                raise MemoryError("source_conflict")
-            await MemoryStore.retry_capture(connection, identifier)
-
-
 async def owner_chat_operator(arguments: argparse.Namespace) -> None:
     from jarvis.antigravity_personal import resolve_unknown, retire_binding
 
@@ -1735,38 +1627,11 @@ async def owner_chat_operator(arguments: argparse.Namespace) -> None:
         await engine.dispose()
 
 
-def run(arguments: argparse.Namespace) -> int:
+def run_host_command(arguments: argparse.Namespace) -> int:
     try:
-        if arguments.command == "serve-memory":
-            asyncio.run(
-                serve_memory(MemoryServerSettings.from_env(), embedding_key_from_env())
-            )
-            return 0
-        if arguments.command == "memory":
-            if arguments.memory_command == "status":
-                print(
-                    json.dumps(
-                        asyncio.run(memory_status(MemoryStatusSettings.from_env())),
-                        sort_keys=True,
-                    )
-                )
-            else:
-                source = (
-                    arguments.source
-                    if arguments.memory_command == "retry-capture"
-                    else None
-                )
-                asyncio.run(retry_memory(DatabaseSettings.from_env(), source))
-                print(
-                    "memory retry armed; "
-                    "original boundaries and completed progress preserved"
-                )
-            return 0
         if arguments.command == "owner-chat-route":
             asyncio.run(owner_chat_operator(arguments))
             return 0
-        if arguments.command == "list-parked":
-            return list_command()
         if arguments.command == "release-parked":
             message_ids = tuple(arguments.message_ids)
             if len(set(message_ids)) != len(message_ids):
@@ -1882,21 +1747,6 @@ def run(arguments: argparse.Namespace) -> int:
     except WorkspaceError as exc:
         LOGGER.error("workspace command failed: %s", exc.kind)
         return 1
-    except (
-        ConfigurationError,
-        RuntimeError,
-        OSError,
-        ValueError,
-        SQLAlchemyError,
-    ) as exc:
-        if isinstance(exc, MemoryError):
-            LOGGER.error("Jarvis command failed: code=%s", exc.code)
-        else:
-            LOGGER.error("Jarvis command failed: type=%s", type(exc).__name__)
-        return 1
-    except KeyboardInterrupt:
-        LOGGER.info("Jarvis stopped by operator signal")
-        return 130
     return 0
 
 

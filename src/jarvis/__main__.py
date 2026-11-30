@@ -123,12 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     arguments = _parser().parse_args(argv)
-    if arguments.command == "list-parked":
-        from jarvis.parked import list_command
-
-        return list_command()
-
-    from jarvis.cli import run
+    from jarvis.commands import run
 
     return run(arguments)
 

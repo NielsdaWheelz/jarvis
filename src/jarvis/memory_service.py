@@ -10,14 +10,13 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from llm_tools import canonical_json_bytes
 from pydantic import ValidationError
-from sqlalchemy import exists, func, literal, or_, select, update
+from sqlalchemy import func, literal, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
@@ -57,6 +56,7 @@ from jarvis.embeddings import (
     MemoryEmbedder,
 )
 from jarvis.input_framing import archive_message_text
+from jarvis.memory_publication import Publication, pending_publications
 from jarvis.memory_rpc import (
     MemoryRequestStopped,
     MemoryRPC,
@@ -96,12 +96,6 @@ async def _finish_archive_sql(operation: Coroutine[Any, Any, None]) -> None:
         # PostgreSQL's transaction-local bounds end this work safely.
         await asyncio.gather(task, return_exceptions=True)
         raise
-
-
-@dataclass(frozen=True, slots=True)
-class Publication:
-    kind: Literal["message", "call", "reply"]
-    id: UUID
 
 
 class ArchiveIdentityDefect(RuntimeError):
@@ -367,64 +361,9 @@ class MemoryService:
     ) -> tuple[Publication, ...]:
         """Freeze eligible canonical identities, including late callback replies."""
         async with self._archive_transaction(bounded=best_effort) as connection:
-            conversation_id = await connection.scalar(
-                select(source_conversation.c.id).where(
-                    source_conversation.c.provider == "jarvis",
-                    source_conversation.c.native_id == self.native_id,
-                )
+            return await pending_publications(
+                connection, scope=self.owner_scope, archive_key=self.native_id
             )
-            rows = (
-                (
-                    await connection.execute(
-                        select(message.c.id)
-                        .where(
-                            message.c.memory_admitted,
-                            message.c.source_conversation_id == self.owner_scope,
-                            ~exists().where(
-                                source_record.c.conversation_id == conversation_id,
-                                source_record.c.native_event_id
-                                == literal("message:")
-                                + message.c.id.cast(message.c.text.type),
-                            ),
-                        )
-                        .order_by(message.c.created_at, message.c.id)
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            pending = [Publication("message", identifier) for identifier in rows]
-            for kind in ("call", "reply"):
-                conditions = [
-                    native_attempt.c.memory_admitted,
-                    native_attempt.c.conversation_id == self.owner_scope,
-                    ~exists().where(
-                        source_record.c.conversation_id == conversation_id,
-                        source_record.c.native_event_id
-                        == literal("invocation:")
-                        + native_invocation.c.id.cast(message.c.text.type)
-                        + literal(":" + kind),
-                    ),
-                ]
-                if kind == "reply":
-                    conditions.append(native_invocation.c.reply_receipt.is_not(None))
-                ids = (
-                    (
-                        await connection.execute(
-                            select(native_invocation.c.id)
-                            .join(native_attempt)
-                            .where(*conditions)
-                            .order_by(
-                                native_attempt.c.attempt_seq,
-                                native_invocation.c.ordinal,
-                            )
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
-                pending.extend(Publication(kind, i) for i in ids)
-        return tuple(pending)
 
     async def publish(self) -> None:
         """Projection follows canonical commit; its failure cannot replace a receipt."""

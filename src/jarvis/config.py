@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 
 
+class StartupDefect(RuntimeError):
+    """The configured runtime layout or database role is unsafe or incomplete."""
+
+
 class ConfigurationError(ValueError):
     """A required setting is missing or malformed."""
 

@@ -74,7 +74,7 @@ schema 0033 removed the subscriber’s second tool receipt after checking typed 
 
 ## candidates and verification gaps
 
-- one controlled process death on android api 36 restored the share receiver after its file had committed. the same draft acquired two slots containing the same original. a fresh, intentional second share may contain identical bytes. the missing identity is the delivery of the intent. installed incidence remains unknown. [share receiver](../../android/app/src/main/java/dev/niels/jarvis/ShareActivity.kt)
+- android can restore one share into the same draft twice. identical file bytes can also represent a deliberate second share. [receiver identity and reproduction](android-share-replay.md)
 - the 400 ms first-response requirement is still open. a verified linux release produced its first parked inventory in 435 ms under load. four editions took 764 ms from a fresh android process in one controlled sample. target-handset repeat measurements are outstanding. [operator measurements](operator-startup.md) · [edition first frame](android-edition-first-frame.md)
 - removing an action decoder requires checking for unresolved historical effects before retiring its recovery path. an uncertain outcome cannot authorize a second send. [action store](../../src/jarvis/actions.py)
 - the release workstation checks the chosen commit, tree and lock against the installed release. the target owns the stopped observation and its exact rehearsal receipt. migration and host publication each cross a boundary where the target must observe the database again. historical cutover sidecars travel to the matching installed target.

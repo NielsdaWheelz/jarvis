@@ -17,7 +17,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from universal_memory import MemoryStore
 
-from jarvis.db import APPLICATION_SCHEMA_REVISION, SERVICE_MEMORY_READS, create_engine
+from jarvis.db import APPLICATION_SCHEMA_REVISION, SERVICE_MEMORY_READS
 from jarvis.embeddings import OpenAIEmbedder
 from jarvis.memory_config import MemoryConfig
 from jarvis.memory_http import create_memory_app
@@ -64,10 +64,10 @@ def _private_listener(path: Path) -> Iterator[socket]:
 
 async def serve_memory(settings: MemoryServerSettings, key: SecretStr) -> None:
     config = MemoryConfig.load(settings.memory_config_path)
-    url = settings.database_url.get_secret_value()
-    engine = create_engine(url)
-    reads = create_engine(url, memory_reads=SERVICE_MEMORY_READS)
-    try:
+    async with (
+        settings.open_engine() as engine,
+        settings.open_engine(memory_reads=SERVICE_MEMORY_READS) as reads,
+    ):
         async with (
             deployment_ownership(engine, lock_key=MEMORY_LOCK_KEY) as database,
             httpx.AsyncClient(trust_env=False, follow_redirects=False) as http,
@@ -146,6 +146,3 @@ async def serve_memory(settings: MemoryServerSettings, key: SecretStr) -> None:
                     )
                     for sig in (signal.SIGTERM, signal.SIGINT):
                         loop.remove_signal_handler(sig)
-    finally:
-        await reads.dispose()
-        await engine.dispose()

@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from jarvis.database_config import PausedSettings, create_engine
+from jarvis.database_config import PausedSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,15 +94,11 @@ ORDER BY m.processing_parked_at, m.id
 
 
 async def list_parked(settings: PausedSettings) -> str:
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
-        async with engine.begin() as connection:
-            await connection.execute(
-                text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            )
-            inputs = await parked_inputs(connection, settings.owner_scope)
-    finally:
-        await engine.dispose()
+    async with settings.open_engine() as engine, engine.begin() as connection:
+        await connection.execute(
+            text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        )
+        inputs = await parked_inputs(connection, settings.owner_scope)
 
     if not inputs:
         return "no parked requests"

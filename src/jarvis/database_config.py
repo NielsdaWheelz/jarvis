@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Self
 
@@ -38,6 +39,16 @@ OwnerScope = Annotated[str, AfterValidator(_owner_scope)]
 class DatabaseSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     database_url: SecretStr = Field(repr=False)
+
+    @asynccontextmanager
+    async def open_engine(self, *, memory_reads: int = 0) -> AsyncIterator[AsyncEngine]:
+        engine = create_engine(
+            self.database_url.get_secret_value(), memory_reads=memory_reads
+        )
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Self:

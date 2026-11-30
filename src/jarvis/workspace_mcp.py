@@ -937,8 +937,30 @@ def _reason(detail: Obj, token: str) -> str | None:
     return None
 
 
+def _raw_parts_refusal(message: object, content: object) -> bool:
+    if message not in (None, "", _RAW_PARTS_REFUSAL):
+        return False
+    matched = message == _RAW_PARTS_REFUSAL
+    if isinstance(content, list):
+        for block in cast(list[object], content):
+            match block:
+                case {"type": "text", "text": str(value)}:
+                    if value in _READ_REFUSALS:
+                        return False
+                    if value == _RAW_PARTS_REFUSAL:
+                        matched = True
+                case _:
+                    pass
+    return matched
+
+
 def _provider_error(
-    error: Obj, write: bool, retry: datetime | None, *, raw_message: bool = False
+    error: Obj,
+    write: bool,
+    retry: datetime | None,
+    *,
+    raw_message: bool = False,
+    content: object = None,
 ) -> WorkspaceError:
     reasons: set[str] = set()
     for detail in _items(error.get("details", [])):
@@ -955,12 +977,14 @@ def _provider_error(
         return WorkspaceError("service_disabled", known_no_effect=True)
     if "ACCESS_TOKEN_SCOPE_INSUFFICIENT" in reasons:
         return WorkspaceError("scope_missing", known_no_effect=True)
+    data = error.get("data")
     if (
         raw_message
-        and error.get("message") == _RAW_PARTS_REFUSAL
         and not reasons
+        and not (isinstance(data, dict) and cast(Obj, data).get("reason"))
         and error.get("status") in {None, "INVALID_ARGUMENT", "FAILED_PRECONDITION"}
         and error.get("code") in {None, 400, -32602}
+        and _raw_parts_refusal(error.get("message"), content)
     ):
         return WorkspaceError("raw_parts_unavailable", known_no_effect=True)
     if error.get("status") == "FAILED_PRECONDITION":
@@ -1219,28 +1243,22 @@ class WorkspaceMcpClient:
                     raise WorkspaceError("unattended_unavailable", known_no_effect=True)
                 if result.get("isError") is True:
                     meta = _obj(result.get("_meta", {}))
-                    if "google.com/error" in meta:
-                        detail = _obj(meta["google.com/error"])
-                        reason = _reason(detail, token)
-                        raise _provider_error(
-                            detail, write, retry, raw_message=raw_message
-                        )
-                    match result.get("content"):
-                        case [{"type": "text", "text": str(msg)}] if (
-                            raw_message and msg == _RAW_PARTS_REFUSAL
-                        ):
-                            raise WorkspaceError(
-                                "raw_parts_unavailable", known_no_effect=True
-                            )
-                        case [{"type": "text", "text": str(msg)}] if (
-                            not write or owner_declined
-                        ) and msg in _READ_REFUSALS:
-                            raise WorkspaceError(
-                                _READ_REFUSALS[msg], known_no_effect=True
-                            )
-                        case _:
-                            pass
-                    raise WorkspaceError("uncertain" if write else "unknown")
+                    content = result.get("content")
+                    if "google.com/error" not in meta:
+                        match content:
+                            case [{"type": "text", "text": str(msg)}] if (
+                                not write or owner_declined
+                            ) and msg in _READ_REFUSALS:
+                                raise WorkspaceError(
+                                    _READ_REFUSALS[msg], known_no_effect=True
+                                )
+                            case _:
+                                pass
+                    detail = _obj(meta.get("google.com/error", {}))
+                    reason = _reason(detail, token)
+                    raise _provider_error(
+                        detail, write, retry, raw_message=raw_message, content=content
+                    )
                 if (
                     result.get("truncated", False) is not False
                     or result.get("isTruncated", False) is not False

@@ -390,11 +390,19 @@ class Chunk(Closed):
     text: str
 
 
+class OwnerSavedDriveCopy(Closed):
+    link: str
+    drive_file_id: DriveId
+    retained_size: Annotated[int, Field(ge=0, le=ATTACHMENT_MAX_BYTES)]
+    retained_sha256: Digest
+
+
 class AttachmentMetadata(Closed):
     part_id: GoogleId | None
     name: str | None
     name_truncated: bool
     mime: str | None
+    owner_saved_drive_copy: OwnerSavedDriveCopy | None = None
 
 
 class DownloadedMail(Closed):
@@ -761,6 +769,10 @@ class WorkspaceReads:
         access: Callable[[], WorkspaceReadAccess],
         subject: str | None = None,
         drive_materialize: DriveMaterialize | None = None,
+        saved_gmail_files: Callable[
+            [str, str, str, tuple[str, ...]], Awaitable[dict[str, OwnerSavedDriveCopy]]
+        ]
+        | None = None,
     ) -> None:
         self.client, self.account, self.grant_id, self.access = (
             client,
@@ -770,6 +782,7 @@ class WorkspaceReads:
         )
         self.subject = subject
         self._materialize = drive_materialize
+        self._saved_gmail_files = saved_gmail_files
 
     async def _call(
         self,
@@ -1450,7 +1463,37 @@ class WorkspaceReads:
         missing_body = False
         body: object
         if format_name != "RAW":
+            if value.section in NATIVE_MESSAGE_FORMATS and "raw" in wire:
+                raise WorkspaceError("invalid_response")
             envelope = Envelope.from_wire(wire)
+            if (
+                isinstance(value, Message)
+                and value.section in {"text", "full_content", "unspecified"}
+                and envelope.attachments
+                and self.subject
+                and self._saved_gmail_files is not None
+            ):
+                part_ids = tuple(
+                    item.part_id
+                    for item in envelope.attachments
+                    if item.part_id is not None
+                )
+                if part_ids:
+                    saved = await self._saved_gmail_files(
+                        account, mid, self.subject, part_ids
+                    )
+                    if saved:
+                        descriptors = [
+                            item.model_copy(
+                                update={"owner_saved_drive_copy": saved[item.part_id]}
+                            )
+                            if item.part_id in saved
+                            else item
+                            for item in envelope.attachments
+                        ]
+                        envelope = envelope.model_copy(
+                            update={"attachments": descriptors}
+                        )
             body = wire.get("plaintextBody") if value.section == "text" else wire
             if body is None:
                 return Page(
@@ -1465,9 +1508,6 @@ class WorkspaceReads:
                     ),
                 )
             if value.section in NATIVE_MESSAGE_FORMATS:
-                # RAW is a separately selected opaque representation.
-                if "raw" in wire:
-                    raise WorkspaceError("invalid_response")
                 missing_body = value.section == "full_content" and not any(
                     wire.get(field) is not None
                     for field in ("plaintextBody", "htmlBody")
@@ -1704,7 +1744,10 @@ _READS: tuple[tuple[str, type[Closed], str], ...] = (
         "section=raw returns the exact MIME bytes as base64. section=message returns "
         "original headers and file manifest. section=body_part selects an observed "
         "MIME part and decoded or readable text_view. The envelope lists up to eight "
-        "attachment names, types and part_ids. section=attachment takes a file part_id "
+        "attachment names, types and part_ids, with exact owner-saved matches. "
+        "owner_saved_drive_copy identifies a retained Drive file. Use drive.download "
+        "and compare its size and sha256 with the retained values to verify its bytes. "
+        "section=attachment takes a file part_id "
         "from the envelope or MIME manifest. If Google supplies its bytes, it returns "
         "an attempt-local file and a private owner download link. When Google "
         "cannot produce RAW, the owner can attach their own file to the chat for "

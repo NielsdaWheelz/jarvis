@@ -342,23 +342,40 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
             "RAW format is not supported for messages with attachments "
             "or non-body parts."
         )
-        for fmt, text, structured, kind in (
-            ("RAW", literal, False, "raw_parts_unavailable"),
-            ("RAW", literal, True, "raw_parts_unavailable"),
-            ("PLAIN_TEXT", literal, False, "unknown"),
-            ("RAW", "private subject: " + literal, False, "unknown"),
+        private = "private subject: " + literal
+        raw = {"type": "text", "text": literal}
+        other = {"type": "text", "text": private}
+        for fmt, content, detail, kind in (
+            ("RAW", [raw], None, "raw_parts_unavailable"),
+            ("RAW", [], {"message": literal, "code": 400}, "raw_parts_unavailable"),
+            ("RAW", [other, raw], None, "raw_parts_unavailable"),
+            (
+                "RAW",
+                [other, raw],
+                {"code": 400, "status": "INVALID_ARGUMENT"},
+                "raw_parts_unavailable",
+            ),
+            ("RAW", [raw], {"status": "UNAVAILABLE"}, "temporary"),
+            ("RAW", [raw], {"code": 403}, "forbidden"),
+            (
+                "RAW",
+                [raw],
+                {"details": [{"reason": "AdminPolicyBlock"}]},
+                "policy_block",
+            ),
+            ("RAW", [raw], {"data": {"reason": "PERMISSION_DENIED"}}, "unknown"),
+            ("RAW", [raw], {"message": private}, "unknown"),
+            ("RAW", [other], None, "unknown"),
+            ("RAW", [{"type": "resource", "text": literal}], None, "unknown"),
+            ("PLAIN_TEXT", [other, raw], None, "unknown"),
         ):
-            result: dict[str, object] = {"resultType": "complete", "isError": True}
-            if structured:
-                result["_meta"] = {
-                    "google.com/error": {
-                        "message": text,
-                        "code": 400,
-                        "status": "INVALID_ARGUMENT",
-                    }
-                }
-            else:
-                result["content"] = [{"type": "text", "text": text}]
+            result: dict[str, object] = {
+                "resultType": "complete",
+                "isError": True,
+                "content": content,
+            }
+            if detail is not None:
+                result["_meta"] = {"google.com/error": detail}
             self.reply = lambda _, result=result: result
 
             async def admitted() -> None:
@@ -376,7 +393,10 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     max_response_bytes=8192,
                 )
             self.assertEqual(error.exception.kind, kind)
-            self.assertNotIn(text, str(error.exception.diagnostics()))
+            self.assertNotIn(literal, str(error.exception.diagnostics()))
+            self.assertNotIn("private subject", str(error.exception.diagnostics()))
+            if detail == {"data": {"reason": "PERMISSION_DENIED"}}:
+                self.assertEqual(error.exception.provider_reason, "PERMISSION_DENIED")
 
     async def test_self_mode_keeps_unattended_surface(self) -> None:
         self.client.approvals = None

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import httpx
 from llm_tools import canonical_json_bytes
+from sqlalchemy import create_engine
 
 from jarvis.attachments import AttachmentStore, register_ingress
 from jarvis.citation_sources import project
@@ -284,6 +285,115 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
             current.coverage.page_omissions, retained.coverage.page_omissions
         )
         self.assertNotEqual(current.next.cursor, old.next.cursor)
+
+    async def test_visible_part_links_only_its_filed_owner_copy(self):
+        reads = WorkspaceReads(
+            self.provider,
+            account=self.grant.account,
+            grant_id=self.grant.grant_id,
+            subject=self.grant.subject,
+            access=self.reads.access,
+            saved_gmail_files=self.store.saved_gmail_files,
+        )
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        parts = [{"filename": NAME, "partId": str(n)} for n in range(1, 12)]
+        parts[7] = {"filename": NAME, "id": "8"}  # opaque attachment id, no part id
+        self.provider.call = AsyncMock(
+            return_value={
+                "id": "fixture",
+                "plaintextBody": "body",
+                "attachments": parts,
+            }
+        )
+        digest = hashlib.sha256(CONTENT).hexdigest()
+        with engine.connect() as sql:
+            sql.exec_driver_sql(
+                "CREATE TABLE message (id TEXT, source_conversation_id TEXT)"
+            )
+            sql.exec_driver_sql(
+                "CREATE TABLE attachment (id TEXT, origin_message_id TEXT, "
+                "source JSON, state TEXT, drive_subject TEXT, drive_file_id TEXT, "
+                "size_bytes INTEGER, sha256 TEXT)"
+            )
+            sql.exec_driver_sql(
+                "INSERT INTO message VALUES ('mine', 'owner'), ('theirs', 'other')"
+            )
+            ids = {}
+            for n in range(1, 11):
+                ids[n] = uuid4()
+                source = {
+                    "kind": "gmail",
+                    "account": self.grant.account,
+                    "message_id": "fixture",
+                    "part_id": str(n),
+                }
+                if n == 4:
+                    source["account"] = "other@example.test"
+                if n == 5:
+                    source["message_id"] = "other"
+                if n == 7:
+                    source = {"kind": "web", "slot": 0, "submission_id": str(uuid4())}
+                sql.exec_driver_sql(
+                    "INSERT INTO attachment VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        ids[n].hex,
+                        "theirs" if n == 3 else "mine",
+                        json.dumps(source),
+                        "filed" if n != 2 else "unavailable",
+                        self.grant.subject if n != 6 else "other",
+                        f"drive-{n}",
+                        len(CONTENT),
+                        digest,
+                    ),
+                )
+            self.connection.execute.side_effect = sql.execute
+            result = await reads.read(
+                "gmail.get_message", Message(message_id="fixture")
+            )
+            observed = {
+                row.part_id: row.owner_saved_drive_copy
+                for row in result.envelope.attachments
+            }
+            self.assertEqual({pid for pid, copy in observed.items() if copy}, {"1"})
+            self.assertEqual(observed["1"].link, f"{HOME_ORIGIN}/f/{ids[1]}")
+            self.assertEqual(
+                (
+                    observed["1"].drive_file_id,
+                    observed["1"].retained_size,
+                    observed["1"].retained_sha256,
+                ),
+                ("drive-1", len(CONTENT), digest),
+            )
+            self.assertEqual(len(observed), 8)
+            legacy = result.model_dump(mode="json")
+            for descriptor in legacy["envelope"]["attachments"]:
+                del descriptor["owner_saved_drive_copy"]
+            restored = Page.model_validate_json(json.dumps(legacy))
+            self.assertTrue(
+                all(
+                    item.owner_saved_drive_copy is None
+                    for item in restored.envelope.attachments
+                )
+            )
+            self.assertIsNone(result.attachment)
+            self.assertEqual(result.mail.file_selectors, [])
+            self.assertEqual(result.envelope.more_attachment_metadata, "full_content")
+            self.provider.call.assert_awaited_once()
+            self.assertEqual(
+                self.provider.call.call_args.args[:2], ("gmail", "get_message")
+            )
+            self.connection.execute.reset_mock()
+            self.provider.call.side_effect = WorkspaceError("policy_block")
+            with self.assertRaisesRegex(WorkspaceError, "policy_block"):
+                await reads.read("gmail.get_message", Message(message_id="fixture"))
+            self.provider.call.side_effect = WorkspaceError("raw_parts_unavailable")
+            with self.assertRaisesRegex(WorkspaceError, "raw_parts_unavailable"):
+                await reads.read(
+                    "gmail.get_message",
+                    Message(message_id="fixture", section="attachment", part_id="1"),
+                )
+            self.connection.execute.assert_not_called()
 
     async def test_owner_upload_and_normal_open(self):
         submission = uuid4()

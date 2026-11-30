@@ -12,8 +12,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
-    ConfigDict,
     Field,
     SecretStr,
     ValidationError,
@@ -23,21 +21,15 @@ from universal_memory.policy import EMBEDDING_DIMENSIONS
 
 from jarvis.codex_config import CodexHostConfig
 from jarvis.config import ConfigurationError
+from jarvis.database_config import (
+    AbsolutePath,
+    DatabaseSettings,
+    OwnerScope,
+    PausedSettings,
+)
 
 EMBEDDING_MODEL: Final[Literal["text-embedding-3-small"]] = "text-embedding-3-small"
 EMBEDDING_DIMENSION: Final[Literal[1536]] = EMBEDDING_DIMENSIONS
-
-
-def _absolute(path: Path) -> Path:
-    if not path.is_absolute():
-        raise ValueError("configured path must be absolute")
-    return path
-
-
-def _owner_scope(value: str) -> str:
-    if not re.fullmatch(r"[1-9][0-9]*", value):
-        raise ValueError("owner scope must be the stored decimal channel scope")
-    return value
 
 
 def _owner_archive_key(value: str) -> str:
@@ -46,38 +38,12 @@ def _owner_archive_key(value: str) -> str:
     return value
 
 
-AbsolutePath = Annotated[Path, AfterValidator(_absolute)]
 # Immutable installation identities. Changing either would orphan stored owner
 # state or republish archived memory; the notice destination is separate.
-OwnerScope = Annotated[str, AfterValidator(_owner_scope)]
 OwnerArchiveKey = Annotated[str, AfterValidator(_owner_archive_key)]
 MEMORY_SOCKET_PATH = Path("/run/jarvis-memory/internal.sock")
 HOME_SOCKET_PATH = Path("/run/jarvis-home/http.sock")
 OWNER_GMAIL_DIRECTORY = Path("/var/lib/jarvis-owner-gmail")
-
-
-class DatabaseSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-    database_url: SecretStr = Field(repr=False)
-
-    @classmethod
-    def from_env(cls, environ: Mapping[str, str] | None = None) -> Self:
-        source = os.environ if environ is None else environ
-        return cls.model_validate(
-            {
-                field: source[name]
-                for field in cls.model_fields
-                if (name := "JARVIS_" + field.upper()) in source
-            }
-        )
-
-    @field_validator("database_url")
-    @classmethod
-    def _valid_database_url(cls, value: SecretStr) -> SecretStr:
-        raw = value.get_secret_value()
-        if not raw or raw != raw.strip():
-            raise ValueError("database URL must be non-empty without edge whitespace")
-        return value
 
 
 class SharedMemorySettings(DatabaseSettings):
@@ -93,11 +59,6 @@ class MemoryStatusSettings(DatabaseSettings):
     memory_config_path: AbsolutePath
     owner_scope: OwnerScope
     owner_archive_key: OwnerArchiveKey
-
-
-class PausedSettings(DatabaseSettings):
-    runtime_state_directory: AbsolutePath
-    owner_scope: OwnerScope
 
 
 class NativeStateSettings(PausedSettings):

@@ -26,7 +26,6 @@ from jarvis.messages import (
     causal_component_ids,
     current_native_retry,
     latest_control,
-    parked_inputs,
 )
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
@@ -34,6 +33,7 @@ from jarvis.native_protocol import (
     JarvisNativeMessage,
 )
 from jarvis.ownership import Database, lock_conversation
+from jarvis.parked import parked_inputs
 from jarvis.write_tools import (
     GMAIL_CREATE_DRAFT_SPEC,
     RETIRED_DRAFT_WRITE_IDS,

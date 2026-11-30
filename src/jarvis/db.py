@@ -24,14 +24,19 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.types import TypeEngine
 from universal_memory.policy import (
     EMBEDDING_DIMENSIONS,
     READ_POOL_SIZE,
-    READ_STATEMENT_SECONDS,
 )
 from universal_memory.schema import MEMORY_TABLES
+
+from jarvis.database_config import (
+    create_engine as create_engine,
+)
+from jarvis.database_config import (
+    normalize_database_url as normalize_database_url,
+)
 
 ASSISTANT_MEMORY_READS = 1
 SERVICE_MEMORY_READS = READ_POOL_SIZE - ASSISTANT_MEMORY_READS
@@ -1065,33 +1070,3 @@ Index(
 
 for memory_table in MEMORY_TABLES:
     memory_table.to_metadata(metadata)
-
-
-def normalize_database_url(database_url: str) -> str:
-    if database_url.startswith("postgresql://"):
-        return database_url.replace("postgresql://", "postgresql+psycopg://", 1)
-    if database_url.startswith("postgres://"):
-        return database_url.replace("postgres://", "postgresql+psycopg://", 1)
-    if database_url.startswith("postgresql+psycopg://"):
-        return database_url
-    msg = "database URL must use PostgreSQL with psycopg"
-    raise ValueError(msg)
-
-
-def create_engine(database_url: str, *, memory_reads: int = 0) -> AsyncEngine:
-    return create_async_engine(
-        normalize_database_url(database_url),
-        pool_pre_ping=True,
-        **(
-            {
-                "pool_size": memory_reads,
-                "max_overflow": 0,
-                "connect_args": {
-                    "options": "-c default_transaction_read_only=on "
-                    f"-c statement_timeout={READ_STATEMENT_SECONDS * 1000}"
-                },
-            }
-            if memory_reads
-            else {}
-        ),
-    )

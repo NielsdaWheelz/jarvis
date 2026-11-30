@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import Annotated, Literal, cast
 from uuid import UUID
 
@@ -35,10 +36,12 @@ from jarvis.write_tools import (
 
 ACTION_MAX_ATTEMPTS = 2
 _MAX_CONTRACT_TEXT = 256
-RETIRED_WORKER_REVISIONS = {
-    "agent": tuple(f"jarvis-agent-control-v{n}" for n in range(1, 14)),
-    "codex": ("jarvis-codex-control-v1", "jarvis-codex-control-v2"),
-}
+RETIRED_WORKER_REVISIONS = MappingProxyType(
+    {
+        "agent": tuple(f"jarvis-agent-control-v{n}" for n in range(1, 14)),
+        "codex": ("jarvis-codex-control-v1", "jarvis-codex-control-v2"),
+    }
+)
 _RETIRED_ATTACHMENT_WRITES = {"attachment.retain", "attachment.delete"}
 _RETIRED_WORKSPACE_REVISIONS = {
     tool: {f"jarvis-{tool.replace('.', '-')}-v{i}" for i in range(1, last + 1)}

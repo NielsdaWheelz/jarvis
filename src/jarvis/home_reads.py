@@ -509,13 +509,12 @@ _PROPOSALS = (
     + """
 SELECT p.message_id,a.id AS action_id,a.status,a.tool_name,
   codec.binding,
-  CASE WHEN codec.binding IS NOT NULL AND a.tool_name!='gmail.send_draft'
-    THEN a.arguments->'arguments' END AS args,
-  CASE WHEN codec.binding = 'workspace'
-    THEN a.execution_contract #> '{workspace,effect}' END AS workspace_effect,
-  CASE WHEN codec.binding = 'historical' AND a.tool_name='gmail.send_draft'
-    THEN (a.execution_contract #> '{mail,snapshot}') - 'body_text'
-    END AS mail_preview,
+  CASE codec.binding
+    WHEN 'workspace' THEN a.execution_contract #> '{workspace,effect}'
+    WHEN 'historical' THEN CASE a.tool_name WHEN 'gmail.send_draft'
+      THEN (a.execution_contract #> '{mail,snapshot}') - 'body_text'
+      ELSE a.arguments->'arguments' END
+  END AS evidence,
   COALESCE(a.result->>'reason_code',a.result #>> '{error,type}') AS reason,
   a.result #>> '{value,sent_message_id}' AS sent_id,
   COALESCE(a.result #>> '{value,event,event_id}',a.result #>> '{value,event_id}')
@@ -617,13 +616,13 @@ def _proposal(row: RowMapping) -> Record:
     if tool == "gmail.send_draft":
         return {**result, **_mail_proposal(row)}
     if row["binding"] == "workspace":
-        title, lines = _workspace_proposal(tool, cast(Record, row["workspace_effect"]))
+        title, lines = _workspace_proposal(tool, cast(Record, row["evidence"]))
         if row["reason"]:
             lines.append(f"reason · {row['reason']}")
         if tool == "gmail.discard_draft":
             result["draft_revision_id"] = row["action_id"]
         return {**result, "title": title, "detail": "\n".join(lines)}
-    args = cast(Record, row["args"])
+    args = cast(Record, row["evidence"])
     detail: list[str] = []
     if tool in {
         "calendar.create_event",
@@ -751,7 +750,7 @@ def _mail_proposal(row: RowMapping) -> Record:
         "cancelled": "denied" if row["decision"] == "deny" else "cancelled",
     }[status]
     presentation = {"status_label": label, "draft_revision_id": row["action_id"]}
-    preview = row["mail_preview"]
+    preview = row["evidence"]
     try:
         snapshot = GmailSnapshot.model_validate(
             {**preview, "body_text": ""} if isinstance(preview, dict) else None

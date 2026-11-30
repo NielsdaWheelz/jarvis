@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from llm_tools import canonical_json_bytes
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -167,6 +167,17 @@ def _key(target: EditorTarget):
     )
 
 
+def _abandon_entered():
+    return (
+        update(operation)
+        .where(operation.c.state == "entered")
+        .values(
+            state=operation.c.kind + "_unknown",
+            updated_at=func.now(),
+        )
+    )
+
+
 async def _row(
     conn: AsyncConnection, target: EditorTarget, *, lock: bool = False
 ) -> Payload:
@@ -224,25 +235,14 @@ class MailEditor:
         self.epoch = epoch
         self._approval_key = secrets.token_bytes(32)
         self._accepting = False
-        self._tasks: set[asyncio.Task[Reply]] = set()
-        self._writers: set[UUID] = set()
+        self._tasks: dict[asyncio.Task[Reply], UUID | None] = {}
 
     async def startup(self) -> None:
         """Called only after acquiring existing exclusive deployment ownership."""
         if self._accepting or self._tasks:
             raise RuntimeError("mail editor already active")
         async with self.database.begin() as conn:
-            await conn.execute(
-                update(operation)
-                .where(operation.c.state == "entered")
-                .values(
-                    state=case(
-                        (operation.c.kind == "save", "save_unknown"),
-                        else_="send_unknown",
-                    ),
-                    updated_at=func.now(),
-                )
-            )
+            await conn.execute(_abandon_entered())
         self._accepting = True
 
     async def drain(self) -> None:
@@ -271,8 +271,21 @@ class MailEditor:
         self.google.require_current(target.draft(), grant, live.workspace_grant)
 
     async def _readrow(self, target: EditorTarget) -> Payload:
-        async with self.database.connect() as conn:
-            return await _row(conn, target)
+        async with self.database.begin() as conn:
+            row = await _row(conn, target)
+            if (
+                row["state"] == "entered"
+                and row["operation_id"] not in self._tasks.values()
+            ):
+                # Only this deployment can own a writer for a committed claim.
+                row["state"] = (
+                    await conn.execute(
+                        _abandon_entered()
+                        .where(operation.c.operation_id == row["operation_id"])
+                        .returning(operation.c.state)
+                    )
+                ).scalar_one()
+            return row
 
     async def current(self, target: EditorTarget) -> Payload:
         grant = self._grant(target)
@@ -406,12 +419,12 @@ class MailEditor:
         task = asyncio.create_task(
             self._submit(target, grant, identifier, base, cmd, uploads)
         )
-        self._tasks.add(task)
+        self._tasks[task] = None
         task.add_done_callback(self._finished)
         return await asyncio.shield(task)
 
     def _finished(self, task: asyncio.Task[Reply]) -> None:
-        self._tasks.discard(task)
+        del self._tasks[task]
         # Retrieve even when the HTTP caller disconnected.
         if not task.cancelled():
             error = task.exception()
@@ -513,17 +526,17 @@ class MailEditor:
                         updated_at=func.now(),
                     )
                 )
+                # Publish ownership before the entered claim becomes visible at commit.
+                task = asyncio.current_task()
+                assert task is not None
+                self._tasks[task] = identifier
         except IntegrityError as exc:
             if getattr(exc.orig, "sqlstate", None) == "23505":
                 raise EditorFailure(409, "operation_changed") from None
             raise
-        self._writers.add(identifier)
-        try:
-            return await self._execute(
-                target, grant, identifier, generation, kind, prepared
-            )
-        finally:
-            self._writers.discard(identifier)
+        return await self._execute(
+            target, grant, identifier, generation, kind, prepared
+        )
 
     async def _record(
         self,
@@ -640,7 +653,7 @@ class MailEditor:
         if (
             row["operation_id"] != decision.operation_id
             or row["state"] != "save_unknown"
-            or decision.operation_id in self._writers
+            or decision.operation_id in self._tasks.values()
         ):
             raise EditorFailure(409, "save_resolution_unavailable")
         live = await self.google.read(target.draft(), grant)

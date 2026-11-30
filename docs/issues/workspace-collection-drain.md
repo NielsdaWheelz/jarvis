@@ -4,4 +4,10 @@ a local continuation rereads and fingerprints the full provider page before expo
 
 on macbook, seven candidate runs took 395–881 ms per complete listing. across 350 individual callbacks the median was 6.5 ms and the maximum was 266 ms. the fixture supplied decoded provider responses in memory. google latency and transfer time add to these measurements.
 
-close when a large valid listing can be drained with less repeated provider work while preserving the specified freshness, omission and continuation behavior.
+the installed calendar binding and a loopback mcp peer reproduced the tradeoff. for 250 calendars with 7,800-byte descriptions, a five-row provider page cut resource response bytes from 97,887,050 to 1,959,632. both widths used 50 discovery and 50 listing calls. for 1,000 calendars with short descriptions, the existing width of 250 returned every calendar in four listing calls. five-row pages exhausted the 16 kib cursor after 182 calls and 910 calendars. the last 90 were unreachable.
+
+the wider page detected an edit to a previously observed row when opening the next local window. five-row pages had already advanced to another provider token. the pinned calendar tools offer no conditional operation covering a complete page. the event listing's calendar update time does not identify the selected page. a malformed row beyond the visible window produces `invalid_response` on both initial and resumed reads.
+
+retaining one fully validated page reduced model constructions from 12,500 to 250. four interleaved runs per version still transferred 98,874,050 bytes each including discovery. median completion was 1.129 seconds with current code and 1.162 seconds with reuse. the trial retained 1.95 mb of descriptions plus the models between callbacks. keep the current stateless projection.
+
+close when a large valid listing can be drained with less repeated provider work while preserving the whole-page freshness, provider omission counts, issued cursors and sparse-list coverage.

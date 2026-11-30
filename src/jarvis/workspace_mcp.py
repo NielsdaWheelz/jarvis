@@ -427,9 +427,7 @@ class _Round:
     expires_at: datetime
     deadline: float
     answer: asyncio.Future[str | None]
-    visible: bool = False
-    claimed: bool = False
-    invalid: bool = False
+    phase: Literal["presenting", "offered", "claimed", "invalid"] = "presenting"
 
     def display(self) -> Obj:
         return {
@@ -475,9 +473,7 @@ class WorkspaceApprovals:
         if (
             current is None
             or (invocation_id is not None and current.invocation != invocation_id)
-            or not current.visible
-            or current.claimed
-            or current.invalid
+            or current.phase != "offered"
             or asyncio.get_running_loop().time() >= current.deadline
         ):
             return []
@@ -491,13 +487,11 @@ class WorkspaceApprovals:
             return 410
         if (
             not actor
-            or not current.visible
-            or current.claimed
-            or current.invalid
+            or current.phase != "offered"
             or (choice is not None and choice not in dict(current.form.choices))
         ):
             return 409
-        current.claimed = True  # no await between checking and taking the round
+        current.phase = "claimed"  # no await between checking and taking the round
         fact = current.fact("cancelled" if choice is None else "choice")
         fact.update(actor=actor, choice=choice)
         try:
@@ -507,7 +501,7 @@ class WorkspaceApprovals:
             raise
         if asyncio.get_running_loop().time() >= current.deadline:
             return 410
-        if current.invalid or current.answer.done() or self._round is not current:
+        if current.answer.done() or self._round is not current:
             return 409
         current.answer.set_result(choice)
         return 204
@@ -521,9 +515,8 @@ class WorkspaceApprovals:
             and current.request.grant_id == grant_id
             and (products is None or current.request.product in products)
         ):
-            current.invalid = True
-            if not current.answer.done():
-                current.answer.cancel()
+            current.phase = "invalid"
+            current.answer.cancel()
 
     def interrupt(self) -> None:
         if self._round is not None:
@@ -566,9 +559,9 @@ class WorkspaceApprovals:
         try:
             async with asyncio.timeout_at(current.deadline):
                 await self._audit(current.fact("presented"))
-                if current.invalid:
+                if current.phase == "invalid":
                     raise WorkspaceError("cancelled")
-                current.visible = True
+                current.phase = "offered"
                 return await current.answer
         except TimeoutError:
             self._expired = current.id
@@ -576,7 +569,7 @@ class WorkspaceApprovals:
             raise WorkspaceError("consent_expired") from None
         except asyncio.CancelledError:
             await self._audit(current.fact("interrupted"))
-            if current.invalid:
+            if current.phase == "invalid":
                 raise WorkspaceError("cancelled") from None
             raise
         finally:

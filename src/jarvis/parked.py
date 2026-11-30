@@ -13,6 +13,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.sql.elements import TextClause
 
 from jarvis.database_config import PausedSettings
 
@@ -35,18 +36,21 @@ def releasable(role: str, state: str | None, wait_reason: str | None) -> bool:
     )
 
 
-async def parked_inputs(
-    connection: AsyncConnection, scope: str
-) -> tuple[ParkedInput, ...]:
-    rows = (
-        await connection.execute(
-            text("""
-SELECT m.id, m.role, m.source, m.trace, m.processing_parked_at,
-       m.request_state, m.wait_reason, a.id AS attempt_id, a.attempt_seq
+# The watermark must decode as a nonnegative JSON integer below this attempt.
+_PARKED = """
 FROM message m
-LEFT JOIN native_attempt a
-  ON a.conversation_id = m.source_conversation_id
+LEFT JOIN LATERAL (
+ SELECT a.id FROM native_attempt a
+ WHERE a.id = CASE WHEN pg_input_is_valid(m.trace->>'native_attempt_id', 'uuid')
+                   THEN (m.trace->>'native_attempt_id')::uuid END
+ AND a.conversation_id = m.source_conversation_id
  AND a.id::text = m.trace->>'native_attempt_id'
+ AND (
+     NOT (m.trace ? 'released_through_native_attempt')
+     OR (jsonb_typeof(m.trace->'released_through_native_attempt') = 'number'
+         AND m.trace->>'released_through_native_attempt' ~ '^[0-9]+$'
+         AND m.trace->'released_through_native_attempt' < to_jsonb(a.attempt_seq))
+ )
  AND EXISTS (SELECT FROM native_input_delivery d
              WHERE d.attempt_id = a.id AND d.message_id = m.id)
  AND EXISTS (
@@ -55,19 +59,41 @@ LEFT JOIN native_attempt a
        AND n.source = 'native_failure' AND n.processed_at = m.processing_parked_at
        AND n.trace->>'native_attempt_id' = m.trace->>'native_attempt_id'
  )
+ LIMIT 1
+) a ON true
 WHERE m.source_conversation_id = :scope AND m.role IN ('owner', 'host')
   AND m.processing_parked_at IS NOT NULL
-ORDER BY m.processing_parked_at, m.id
-"""),
+"""
+
+
+def held_repair_attempts(scope: str) -> TextClause:
+    return text(
+        "SELECT a.id " + _PARKED + " AND a.id IS NOT NULL"
+        " AND m.trace->>'failure_code' = 'native protocol requires repair'"
+    ).bindparams(scope=scope)
+
+
+async def parked_inputs(
+    connection: AsyncConnection, scope: str
+) -> tuple[ParkedInput, ...]:
+    rows = (
+        await connection.execute(
+            text(
+                """
+SELECT m.id, m.role, m.source, m.trace->'failure_code' AS reason,
+       m.trace->'native_attempt_id' AS claim, m.processing_parked_at,
+       m.request_state, m.wait_reason, a.id AS attempt_id
+"""
+                + _PARKED
+                + " ORDER BY m.processing_parked_at, m.id"
+            ),
             {"scope": scope},
         )
     ).mappings()
     inputs: list[ParkedInput] = []
     for row in rows:
-        watermark = row["trace"].get("released_through_native_attempt", 0)
-        sequence = row["attempt_seq"]
-        reason = row["trace"].get("failure_code")
-        claim = row["trace"].get("native_attempt_id")
+        reason = row["reason"]
+        claim = row["claim"]
         claimed_attempt_id = None
         if isinstance(claim, str):
             with suppress(ValueError):
@@ -79,11 +105,7 @@ ORDER BY m.processing_parked_at, m.id
                 source=row["source"],
                 reason=reason if isinstance(reason, str) else None,
                 parked_at=row["processing_parked_at"],
-                attempt_id=row["attempt_id"]
-                if sequence is not None
-                and type(watermark) is int
-                and 0 <= watermark < sequence
-                else None,
+                attempt_id=row["attempt_id"],
                 claimed_attempt_id=claimed_attempt_id,
                 releasable=releasable(
                     row["role"], row["request_state"], row["wait_reason"]

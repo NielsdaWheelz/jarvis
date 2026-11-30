@@ -61,3 +61,5 @@ the two service-account trials passed. on 2026-11-30 the docker desktop
 handles cleared and the macbook checkouts `rehearsal-qyir7rsq` and
 `rehearsal-dy2qqqm8` were removed. the per-trial evidence hashes and
 cleanup results are in `~/.local/state/jarvis/simplification/provision-service-accounts/recovery-20261130-{before,after}.json`.
+
+on november 30, three further checks passed and their fixtures exited, but their checkout cleanup encountered an unrelated docker container disappearing between listing and inspection. repeating the mount, open-user and checkout checks under the scratch lock removed all three. the shared rehearsal wrapper owns that race. reproduce it by ending an unrelated disposable container during cleanup. the wrapper should finish when the checkout is unused and still retain it when a container holds a mount. [android trial](https://github.com/NielsdaWheelz/jarvis/pull/326) · [browser trial](https://github.com/NielsdaWheelz/jarvis/pull/327) · [calendar trial](https://github.com/NielsdaWheelz/jarvis/pull/330)

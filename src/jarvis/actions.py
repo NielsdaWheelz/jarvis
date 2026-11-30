@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
 from typing import Annotated, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -2257,11 +2258,34 @@ async def recorded_action(
     return None if row is None else _stored_action(row)
 
 
+async def recorded_actions(
+    connection: AsyncConnection, action_ids: tuple[UUID | None, ...]
+) -> Iterator[StoredAction | None]:
+    """Fetch linked evidence together and validate each action when reached."""
+    required = {identifier for identifier in action_ids if identifier is not None}
+    rows: dict[UUID, RowMapping] = {}
+    if required:
+        result = await connection.execute(
+            select(action).where(action.c.id.in_(required))
+        )
+        rows = {row["id"]: row for row in result.mappings()}
+
+    @cache
+    def decode(identifier: UUID | None) -> StoredAction | None:
+        row = None if identifier is None else rows.get(identifier)
+        return None if row is None else _stored_action(row)
+
+    return map(decode, action_ids)
+
+
 async def recorded_action_result(
     connection: AsyncConnection, action_id: UUID
 ) -> ToolResult | None:
     """Project the original tool result within the caller's transaction."""
-    stored = await recorded_action(connection, action_id)
+    return stored_action_result(await recorded_action(connection, action_id))
+
+
+def stored_action_result(stored: StoredAction | None) -> ToolResult | None:
     if stored is None:
         return None
     if isinstance(stored.execution_contract, _ArchivedExecutionContract):

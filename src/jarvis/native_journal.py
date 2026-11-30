@@ -276,6 +276,7 @@ async def recover_sealed_turn(
                         "provider_attempt"
                     ),
                     native_attempt.c.request["output"].label("output"),
+                    native_attempt.c.request["input_ids"].label("input_ids"),
                     native_attempt.c.request["route"].as_string().label("route"),
                     native_attempt.c.request["schema_version"]
                     .as_string()
@@ -317,6 +318,9 @@ async def recover_sealed_turn(
         or binding != _turn_binding(ref)
     ):
         raise NativeDefect("native terminal changed the prepared account or binding")
+    # Retain the opening evidence check. Delivered rows authorize settlement.
+    for input_id in row["input_ids"]:
+        InputId(input_id)
     return _SealedNativeTurn(
         attempt_id,
         JsonSchemaAgentOutput(output["name"], output["schema"]),

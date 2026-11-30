@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -1075,6 +1075,11 @@ async def _recover_native_note_saves(owner: JarvisOwner, memory: MemoryService) 
             )
 
 
+def _uuid_array(ids: Iterable[UUID]):
+    # A causal history is one parameter regardless of how many messages it names.
+    return literal(list(ids), message.c.control_targets.type)
+
+
 async def native_receipt_context(
     owner: JarvisOwner,
     *,
@@ -1089,10 +1094,8 @@ async def native_receipt_context(
         else nullcontext(connection) as connection
     ):
         component_ids = await causal_component_ids(connection, selected_ids)
-        in_component = (
-            message.c.id
-            == literal(list(component_ids), message.c.control_targets.type).any_()
-        )
+        component = _uuid_array(component_ids)
+        in_component = message.c.id == component.any_()
         stopped = await connection.execute(
             select(message.c.id, message.c.trace["native_attempt_id"]).where(
                 message.c.source_conversation_id == owner.scope_id,
@@ -1113,7 +1116,7 @@ async def native_receipt_context(
                     native_attempt.c.request["input_ids"].label("input_ids"),
                 )
                 .where(
-                    native_attempt.c.id.in_(attempts),
+                    native_attempt.c.id == _uuid_array(attempts).any_(),
                     native_attempt.c.conversation_id == owner.scope_id,
                 )
                 .order_by(native_attempt.c.attempt_seq)
@@ -1130,7 +1133,7 @@ async def native_receipt_context(
             ]
         membership = [
             in_component,
-            message.c.control_targets.overlap(list(component_ids)),
+            message.c.control_targets.overlap(component),
             message.c.id
             == latest_control(owner.scope_id)
             .with_only_columns(message.c.id)
@@ -1144,15 +1147,21 @@ async def native_receipt_context(
                 if seal["product_outcome"].get("response_id") is not None:
                     related.add(UUID(seal["product_outcome"]["response_id"]))
             deliveries = select(native_input_delivery.c.message_id).where(
-                native_input_delivery.c.attempt_id.in_([seal["id"] for seal in seals]),
+                native_input_delivery.c.attempt_id
+                == _uuid_array(seal["id"] for seal in seals).any_(),
                 proven_native_delivery,
             )
-            membership.extend((message.c.id.in_(related), message.c.id.in_(deliveries)))
+            membership.extend(
+                (
+                    message.c.id == _uuid_array(related).any_(),
+                    message.c.id.in_(deliveries),
+                )
+            )
         context = await connection.execute(
             select(message)
             .where(
                 message.c.source_conversation_id == owner.scope_id,
-                message.c.id.not_in(selected_ids),
+                message.c.id != _uuid_array(selected_ids).all_(),
                 or_(*membership),
             )
             .order_by(in_component.desc(), message.c.created_at, message.c.id)

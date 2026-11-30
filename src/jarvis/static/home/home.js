@@ -53,7 +53,6 @@ let armed = null,
   receiptMissing = false,
   receiptRead = null,
   selections = [],
-  reselect = null,
   lastRead = null;
 let displayed = "", routeVersion = 0;
 let latest = null,
@@ -250,9 +249,10 @@ function showFiles() {
       : (entry.size / 1024 ** 2).toFixed(1) + " mib"));
     if (!entry.file) {
       const choose = button("reselect", () => {
-        reselect = entry;
-        $("files").multiple = false;
-        $("files").click();
+        const picker = $("files");
+        picker.missingOriginal = entry;
+        picker.multiple = false;
+        picker.click();
       });
       choose.dataset.reselect = "";
       choose.setAttribute("aria-label", "reselect " + entry.name);
@@ -362,16 +362,16 @@ $("message").oninput = () => {
   save();
   updateComposer();
 };
-function resetPicker() {
-  reselect = null;
-  $("files").value = "";
-  $("files").multiple = true;
+function resetPicker(picker) {
+  delete picker.missingOriginal;
+  picker.value = "";
+  picker.multiple = true;
 }
-$("files").onchange = () => {
-  stage(Array.from($("files").files), reselect);
-  resetPicker();
+$("attach").onchange = ({ target }) => {
+  stage(Array.from(target.files), target.missingOriginal);
+  resetPicker(target);
 };
-$("files").oncancel = resetPicker;
+$("attach").oncancel = ({ target }) => resetPicker(target);
 function stageTransfer(e, data) {
   if (!data) return;
   const files = Array.from(data.files);
@@ -528,7 +528,11 @@ function resetDraft() {
   showConnection();
   receiptMissing = false;
   save();
-  resetPicker();
+  // A native chooser may still return to the retired draft's input.
+  const picker = $("files");
+  const fresh = picker.cloneNode();
+  resetPicker(fresh);
+  picker.replaceWith(fresh);
   $("file-problem").textContent = "";
   $("receipt").textContent = "";
   $("discard-choice").hidden = $("draft-choice").hidden = true;

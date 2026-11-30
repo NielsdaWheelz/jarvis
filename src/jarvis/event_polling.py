@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
@@ -26,7 +25,7 @@ from jarvis.gmail_arrivals import (
     observation,
     pending_label,
 )
-from jarvis.workspace_mcp import WorkspaceError, WorkspaceRequest, workspace_target_key
+from jarvis.workspace_mcp import WorkspaceError
 
 _UNREADABLE_ITEM = {
     "unattended_unavailable",
@@ -61,8 +60,7 @@ class EventPoller:
         self._now = now
         self._changed = asyncio.Event()
         self._stop: asyncio.Event | None = None
-        self._episode: UUID | None = None
-        self._partial: list[WorkspaceError] = []
+        self._partial = False
 
     def notify_changed(self) -> None:
         self._changed.set()
@@ -107,13 +105,12 @@ class EventPoller:
         *,
         before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, object]:
-        assert self._source is not None and self._episode is not None
+        assert self._source is not None
         await self._admit(cursor)
         result = await self._source.call(
             tool,
             args,
             before_send=before_send or (lambda: self._admit(cursor)),
-            episode=self._episode,
         )
         if before_send is None:
             await self._admit(cursor)
@@ -137,7 +134,6 @@ class EventPoller:
             complete=complete,
             failure=failure,
             partial=self._partial,
-            episode=self._episode,
         ):
             raise _NotAdmitted
         return replace(cursor, progress=progress)
@@ -145,25 +141,10 @@ class EventPoller:
     async def _acknowledge(
         self, cursor: Cursor, label: str, *, recovering: bool
     ) -> Cursor | None:
-        assert self._source is not None
         pending = cursor.progress.ack
         assert pending is not None
         message_id = pending.message_id
         args: dict[str, object] = {"messageId": message_id, "labelIds": [label]}
-
-        def unknown_ack(*, label_present: bool = False) -> Failure:
-            assert self._source is not None
-            issue = WorkspaceError(
-                "label_still_present" if label_present else "uncertain"
-            )
-            issue.request = WorkspaceRequest(
-                "gmail",
-                "unlabel_message",
-                self._source.grant_id,
-                workspace_target_key(self._source.grant_id, args),
-                self._episode,
-            )
-            return Failure("AckUncertain", blocked=True, issue=issue)
 
         if recovering:
             try:
@@ -177,11 +158,10 @@ class EventPoller:
                 )
             except WorkspaceError as exc:
                 if pending.phase == "entered" and exc.kind in _UNREADABLE_ITEM:
-                    self._partial.append(exc)
                     await self._commit(
                         cursor,
                         cursor.progress,
-                        failure=unknown_ack(),
+                        failure=Failure("AckUncertain", blocked=True),
                     )
                     return None
                 if pending.phase == "ready" and exc.kind in _UNREADABLE_ITEM:
@@ -200,9 +180,7 @@ class EventPoller:
                 await self._commit(
                     cursor,
                     cursor.progress,
-                    failure=unknown_ack(
-                        label_present=labels is not None and label in labels
-                    ),
+                    failure=Failure("AckUncertain", blocked=True),
                 )
                 return None
             if labels is None or not eligible_labels(labels):
@@ -235,7 +213,7 @@ class EventPoller:
                     MailAcknowledgment(message_id=message_id, phase="ready")
                 )
             failure = (
-                unknown_ack()
+                Failure("AckUncertain", blocked=True)
                 if exc.kind == "uncertain" and not exc.known_no_effect
                 else _failure(exc)
             )
@@ -276,7 +254,7 @@ class EventPoller:
                     )
                 except WorkspaceError as exc:
                     if exc.kind in _UNREADABLE_ITEM:
-                        self._partial.append(exc)
+                        self._partial = True
                         continue
                     raise
                 if identity(details) != thread:
@@ -301,7 +279,7 @@ class EventPoller:
                         )
                     except WorkspaceError as exc:
                         if exc.kind in _UNREADABLE_ITEM:
-                            self._partial.append(exc)
+                            self._partial = True
                             continue
                         raise
                     if identity(fresh) != message_id:
@@ -353,8 +331,7 @@ class EventPoller:
 
     async def poll(self, cursor: Cursor) -> None:
         """Drain the first processable page, then re-read the remaining membership."""
-        self._episode = cursor.error.episode_id if cursor.error is not None else uuid4()
-        self._partial.clear()
+        self._partial = False
         try:
             source = self._source
             if (
@@ -416,7 +393,7 @@ class EventPoller:
             return
         except WorkspaceError as exc:
             await self._store.commit_progress(
-                cursor, cursor.progress, failure=_failure(exc), episode=self._episode
+                cursor, cursor.progress, failure=_failure(exc)
             )
         except (ValueError, OverflowError, ValidationError):
             await self._store.commit_progress(
@@ -428,17 +405,17 @@ class EventPoller:
 
 def _failure(error: WorkspaceError) -> Failure:
     if error.kind == "rate_limited":
-        return Failure("RateLimited", retry_at=error.retry_at, issue=error)
+        return Failure("RateLimited", retry_at=error.retry_at)
     if error.kind in {"grant_unavailable", "scope_missing"}:
-        return Failure("AuthUnavailable", blocked=True, issue=error)
+        return Failure("AuthUnavailable", blocked=True)
     if error.kind == "unattended_unavailable":
-        return Failure("Forbidden", blocked=True, issue=error)
+        return Failure("Forbidden", blocked=True)
     if error.kind == "unknown":
-        return Failure("InvalidResponse", blocked=True, issue=error)
+        return Failure("InvalidResponse", blocked=True)
     if error.kind == "withheld":
-        return Failure("Partial", blocked=True, issue=error)
+        return Failure("Partial", blocked=True)
     if error.kind in {"denied", "policy_block", "screened"}:
-        return Failure("Forbidden", blocked=True, issue=error)
+        return Failure("Forbidden", blocked=True)
     if error.kind in {"invalid_response", "unsupported"}:
-        return Failure("InvalidResponse", blocked=True, issue=error)
-    return Failure("TransportUnavailable", issue=error)
+        return Failure("InvalidResponse", blocked=True)
+    return Failure("TransportUnavailable", stop_after_retries=error.kind == "temporary")

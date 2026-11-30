@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -10,12 +10,15 @@ from uuid import UUID, uuid4, uuid5
 
 from llm_tools import canonical_json_bytes
 from sqlalchemy import (
+    Column,
     ColumnElement,
     RowMapping,
+    Select,
     Text,
     case,
     func,
     insert,
+    literal,
     select,
     update,
 )
@@ -131,6 +134,10 @@ class StoredMessage:
     route_owner: ChatRoute = "main"
 
 
+# Control targets stay in postgres when returning an application message.
+_STORED_COLUMNS = tuple(message.c[field.name] for field in fields(StoredMessage))
+
+
 def native_retry_evidence(trace: dict[str, object]) -> dict[str, object]:
     retry = trace.get("native_retry")
     return cast(dict[str, object], retry) if isinstance(retry, dict) else {}
@@ -214,7 +221,7 @@ async def append_waking_input(
         parent = (
             (
                 await connection.execute(
-                    select(message).where(message.c.id == parent_request_id)
+                    select(*_STORED_COLUMNS).where(message.c.id == parent_request_id)
                 )
             )
             .mappings()
@@ -263,7 +270,7 @@ async def append_waking_input(
                     trace=trace,
                 )
                 .on_conflict_do_nothing(constraint="uq_message_source_identity")
-                .returning(*message.c)
+                .returning(*_STORED_COLUMNS)
             )
         )
         .mappings()
@@ -274,7 +281,7 @@ async def append_waking_input(
     row = (
         (
             await connection.execute(
-                select(message).where(
+                select(*_STORED_COLUMNS).where(
                     message.c.source == source,
                     message.c.source_message_id == source_message_id,
                 )
@@ -352,35 +359,42 @@ async def causal_component_ids(
     return tuple(rows.scalars())
 
 
+async def _lock_ids(
+    connection: AsyncConnection, column: Column[UUID], condition: ColumnElement[bool]
+) -> None:
+    locked = (
+        select(column).where(condition).order_by(column).with_for_update().subquery()
+    )
+    await connection.scalar(select(func.count()).select_from(locked))
+
+
 async def cancel_unentered_actions(
-    connection: AsyncConnection, request_ids: tuple[UUID, ...], timestamp: datetime
+    connection: AsyncConnection,
+    request_ids: tuple[UUID, ...] | Select[tuple[UUID]],
+    timestamp: datetime,
 ) -> None:
     """Cancel only commitments whose executor has never entered."""
-    identifiers = tuple(
-        (
-            await connection.execute(
-                select(action.c.id)
-                .where(
-                    action.c.origin_message_id.in_(request_ids),
-                    action.c.attempts == 0,
-                    action.c.status.in_(("queued", "executing")),
-                )
-                .order_by(action.c.id)
-                .with_for_update()
-            )
-        ).scalars()
-    )
-    if identifiers:
-        await connection.execute(
-            update(action)
-            .where(action.c.id.in_(identifiers))
-            .values(
-                status="cancelled",
-                completed_at=timestamp,
-                decided_at=func.coalesce(action.c.decided_at, timestamp),
-                result={"type": "action_cancelled_v1", "reason_code": "owner_stopped"},
-            )
+    eligible = (
+        select(action.c.id)
+        .where(
+            action.c.origin_message_id.in_(request_ids),
+            action.c.attempts == 0,
+            action.c.status.in_(("queued", "executing")),
         )
+        .order_by(action.c.id)
+        .with_for_update()
+        .correlate(None)
+    )
+    await connection.execute(
+        update(action)
+        .where(action.c.id.in_(eligible))
+        .values(
+            status="cancelled",
+            completed_at=timestamp,
+            decided_at=func.coalesce(action.c.decided_at, timestamp),
+            result={"type": "action_cancelled_v1", "reason_code": "owner_stopped"},
+        )
+    )
 
 
 def _whole_drive_file(ref: object) -> DriveFileRef | None:
@@ -474,7 +488,7 @@ class MessageStore:
             existing = (
                 (
                     await connection.execute(
-                        select(message).where(
+                        select(*_STORED_COLUMNS).where(
                             message.c.source == "web",
                             message.c.source_message_id == str(submission_id),
                         )
@@ -566,101 +580,96 @@ class MessageStore:
                     spool=spool,
                 )
             if control is not None:
-                await self._apply_control(connection, result.message, control)
-                updated = (
-                    (
-                        await connection.execute(
-                            select(message).where(message.c.id == result.message.id)
-                        )
-                    )
-                    .mappings()
-                    .one()
+                return InboundInsert(
+                    await self._apply_control(connection, result.message, control), True
                 )
-                return InboundInsert(_stored_message(updated), True)
             return result
 
     async def _apply_control(
         self, connection: AsyncConnection, command: StoredMessage, kind: OwnerControl
-    ) -> None:
+    ) -> StoredMessage:
         scope = command.source_conversation_id
-        previous = (
-            (
-                await connection.execute(
-                    latest_control(scope).add_columns(message.c.control_targets)
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
         retained = (
-            tuple(previous["control_targets"])
-            if previous is not None and previous["control_kind"] == "pause"
-            else ()
-        )
-        if kind == "resume":
-            targets = retained
-        else:
-            current = tuple(
-                (
-                    await connection.execute(
-                        select(message.c.id)
-                        .where(
-                            message.c.source_conversation_id == scope,
-                            message.c.role.in_(("owner", "host")),
-                            message.c.route_owner == "main",
-                            message.c.id != command.id,
-                            message.c.control_kind.is_(None),
-                            message.c.request_state.in_(("pending", "waiting")),
-                        )
-                        .order_by(message.c.id)
-                        .with_for_update()
-                    )
-                ).scalars()
+            latest_control(scope)
+            .with_only_columns(
+                case((message.c.control_kind == "pause", message.c.control_targets))
             )
-            targets = tuple(sorted(set(retained) | set(current)))
-        if targets:
-            await connection.execute(
+            .correlate(None)
+            .scalar_subquery()
+        )
+        target_array = func.coalesce(
+            retained, literal([], message.c.control_targets.type)
+        )
+        if kind == "pause":
+            current = (
                 select(message.c.id)
-                .where(message.c.id.in_(targets))
+                .where(
+                    message.c.source_conversation_id == scope,
+                    waking_input_identity,
+                    message.c.route_owner == "main",
+                    message.c.id != command.id,
+                    message.c.request_state.in_(("pending", "waiting")),
+                )
                 .order_by(message.c.id)
                 .with_for_update()
+                .subquery()
             )
-        attempts = tuple(
-            (
-                await connection.execute(
-                    select(native_attempt.c.id)
-                    .where(
-                        native_attempt.c.conversation_id == scope,
-                        active_native_attempt,
-                    )
-                    .order_by(native_attempt.c.id)
-                    .with_for_update()
-                )
-            ).scalars()
-        )
-        if attempts:
+            members = (
+                select(func.unnest(retained).label("id"))
+                .union(select(current.c.id))
+                .subquery()
+            )
+            target_array = func.array(
+                select(members.c.id).order_by(members.c.id).scalar_subquery()
+            )
+        sequence, has_targets = (
             await connection.execute(
-                select(native_invocation.c.id)
-                .where(native_invocation.c.attempt_id.in_(attempts))
-                .order_by(native_invocation.c.id)
-                .with_for_update()
+                update(message)
+                .where(message.c.id == command.id)
+                .values(
+                    control_kind=kind,
+                    control_sequence=control_sequence.next_value(),
+                    control_targets=target_array,
+                )
+                .returning(
+                    message.c.control_sequence,
+                    func.cardinality(message.c.control_targets) > 0,
+                )
+            )
+        ).one()
+        targets = (
+            select(func.unnest(message.c.control_targets))
+            .where(message.c.id == command.id)
+            .correlate(None)
+        )
+        if has_targets:
+            await _lock_ids(connection, message.c.id, message.c.id.in_(targets))
+        attempt = await connection.scalar(
+            select(native_attempt.c.id)
+            .where(native_attempt.c.conversation_id == scope, active_native_attempt)
+            .with_for_update()
+        )
+        if attempt is not None:
+            await _lock_ids(
+                connection,
+                native_invocation.c.id,
+                native_invocation.c.attempt_id == attempt,
             )
             await connection.execute(
                 update(native_attempt)
-                .where(native_attempt.c.id.in_(attempts))
+                .where(native_attempt.c.id == attempt)
                 .values(fenced_at=func.now())
             )
         # The acknowledgement must sort after its command, even on the same clock tick.
         timestamp = max(
             datetime.now(UTC), command.created_at + timedelta(microseconds=1)
         )
-        if kind == "resume":
-            if targets:
+        if has_targets:
+            if kind == "resume":
                 await connection.execute(
                     update(message)
                     .where(
-                        message.c.id.in_(targets),
-                        message.c.request_state == "stopped",
+                        message.c.id.in_(targets), message.c.request_state == "stopped"
                     )
                     .values(
                         request_state="pending",
@@ -669,9 +678,7 @@ class MessageStore:
                         trace=message.c.trace.op("-")("waiting_action_ids"),
                     )
                 )
-            text = "resumed. entered actions retain their recorded outcome."
-        else:
-            if targets:
+            else:
                 await connection.execute(
                     update(message)
                     .where(message.c.id.in_(targets))
@@ -686,25 +693,26 @@ class MessageStore:
                     )
                 )
                 await cancel_unentered_actions(connection, targets, timestamp)
-            text = "paused."
-        sequence = await connection.scalar(control_sequence.next_value())
-        await connection.execute(
-            update(message)
-            .where(message.c.id == command.id)
-            .values(
-                control_kind=kind,
-                control_sequence=sequence,
-                control_targets=list(targets),
-                request_state="completed",
-                processed_at=timestamp,
+        row = (
+            (
+                await connection.execute(
+                    update(message)
+                    .where(message.c.id == command.id)
+                    .values(request_state="completed", processed_at=timestamp)
+                    .returning(*_STORED_COLUMNS)
+                )
             )
+            .mappings()
+            .one()
         )
         conclusion_id = uuid5(command.id, "control-conclusion")
         await connection.execute(
             postgresql_insert(message).values(
                 id=conclusion_id,
                 role="assistant",
-                text=text,
+                text="paused."
+                if kind == "pause"
+                else "resumed. entered actions retain their recorded outcome.",
                 source="native_control",
                 memory_admitted=memory_is_admitted(connection),
                 source_conversation_id=scope,
@@ -718,6 +726,7 @@ class MessageStore:
         )
 
         await enqueue_notice(connection, conclusion_id)
+        return _stored_message(row)
 
     async def next_pending_input(
         self,
@@ -726,7 +735,7 @@ class MessageStore:
         exclude_retry_routes: tuple[str | None, ...] = (),
     ) -> StoredMessage | None:
         query = (
-            select(message)
+            select(*_STORED_COLUMNS)
             .where(
                 message.c.source_conversation_id == source_conversation_id,
                 message.c.role.in_(("owner", "host")),
@@ -865,7 +874,7 @@ class MessageStore:
             row = (
                 (
                     await connection.execute(
-                        select(message).where(message.c.id == message_id)
+                        select(*_STORED_COLUMNS).where(message.c.id == message_id)
                     )
                 )
                 .mappings()
@@ -939,27 +948,7 @@ class MessageStore:
 
 
 def _stored_message(row: RowMapping) -> StoredMessage:
-    return StoredMessage(
-        id=cast(UUID, row["id"]),
-        role=cast(MessageRole, row["role"]),
-        text=cast(str, row["text"]),
-        source=cast(str, row["source"]),
-        source_conversation_id=cast(str, row["source_conversation_id"]),
-        source_message_id=cast(str | None, row["source_message_id"]),
-        created_at=cast(datetime, row["created_at"]),
-        parent_request_id=cast(UUID | None, row["parent_request_id"]),
-        processed_at=cast(datetime | None, row["processed_at"]),
-        processing_attempts=cast(int, row["processing_attempts"]),
-        processing_parked_at=cast(datetime | None, row["processing_parked_at"]),
-        memory_admitted=cast(bool, row["memory_admitted"]),
-        trace=cast(dict[str, object], row["trace"]),
-        request_state=row["request_state"],
-        wait_reason=row["wait_reason"],
-        control_kind=row["control_kind"],
-        home=row["home"],
-        native_retry_after=row["native_retry_after"],
-        route_owner=cast(ChatRoute, row["route_owner"]),
-    )
+    return StoredMessage(**{column.name: row[column] for column in _STORED_COLUMNS})
 
 
 def _aware(value: datetime, name: str) -> None:

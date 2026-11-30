@@ -54,7 +54,7 @@ from provider_runtime.agent_runtime import (
     NativeTerminalEvidence,
     OutputSchemaMismatch,
 )
-from sqlalchemy import case, exists, func, or_, select, true, update
+from sqlalchemy import case, exists, func, literal, or_, select, true, update
 from sqlalchemy import text as sql_text
 from universal_memory import MemoryError, render_ready_view
 
@@ -1089,7 +1089,10 @@ async def native_receipt_context(
         else nullcontext(connection) as connection
     ):
         component_ids = await causal_component_ids(connection, selected_ids)
-        in_component = message.c.id.in_(component_ids)
+        in_component = (
+            message.c.id
+            == literal(list(component_ids), message.c.control_targets.type).any_()
+        )
         stopped = await connection.execute(
             select(message.c.id, message.c.trace["native_attempt_id"]).where(
                 message.c.source_conversation_id == owner.scope_id,

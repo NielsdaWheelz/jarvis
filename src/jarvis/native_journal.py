@@ -1312,7 +1312,13 @@ async def lock_native_attempt(
     *evidence_columns: ColumnElement[Any],
     live: bool = True,
 ) -> RowMapping:
-    """Lock the conversation, then its attempt. Check authority for live callbacks."""
+    """Lock the conversation, then its attempt, and require the same scope.
+
+    Return id, conversation_id, owner_epoch, fenced_at, terminal_at, settled
+    and the supplied evidence columns under their SQL labels. Live callbacks
+    require an unpaused, unfenced, unsealed, unsettled attempt at the current
+    epoch. With live=False, the caller decides which row states admit its write.
+    """
     await lock_conversation(connection, owner.scope_id)
     row = (
         (

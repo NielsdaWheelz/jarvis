@@ -1627,6 +1627,34 @@ async def require_locked_action(
     return _stored_action(rows.mappings().one())
 
 
+async def local_mutation(
+    connection: AsyncConnection,
+    scope: str,
+    action_id: UUID,
+    tool_id: ToolId,
+    arguments: dict[str, object],
+) -> StoredAction | ToolResult:
+    """Bind the callback to its original entered action or committed receipt."""
+    await lock_conversation(connection, scope)
+    query = _action_query(action_id, scope).with_for_update(of=action)
+    rows = await connection.execute(query)
+    row = rows.mappings().one_or_none()
+    if row is None:
+        raise ActionPersistenceDefect(
+            "local action does not exist in the owner's scope"
+        )
+    stored = _stored_action(row)
+    if stored.tool_name != tool_id or canonical_json_bytes(
+        stored.payload
+    ) != canonical_json_bytes(arguments):
+        raise ActionPersistenceDefect("local mutation differs from its original action")
+    if (receipt := action_replay_result(stored)) is not None:
+        return receipt
+    if stored.status != "executing" or stored.attempts < 1:
+        raise ActionPersistenceDefect("local mutation has no executor entry")
+    return stored
+
+
 async def complete_local_action(
     connection: AsyncConnection,
     stored: StoredAction,
@@ -1634,8 +1662,6 @@ async def complete_local_action(
     completed_at: datetime,
 ) -> None:
     """Commit local state and its exact terminal tool receipt in one transaction."""
-    if stored.status != "executing" or stored.attempts < 1:
-        raise ActionPersistenceDefect("local mutation has no executor entry")
     canonical = _tool_result(dict(result))
     await _update_action(
         connection,
@@ -1916,6 +1942,15 @@ def _stored_result_fields(stored: StoredAction) -> dict[str, object]:
     return cast(dict[str, object], result)
 
 
+def _action_query(action_id: UUID, scope: str | None):
+    query = select(action).where(action.c.id == action_id)
+    if scope is not None:
+        query = query.join(message, message.c.id == action.c.origin_message_id).where(
+            message.c.source_conversation_id == scope
+        )
+    return query
+
+
 async def recorded_action(
     connection: AsyncConnection,
     action_id: UUID,
@@ -1923,12 +1958,8 @@ async def recorded_action(
     source_conversation_id: str | None = None,
 ) -> StoredAction | None:
     """Read and validate action evidence within the caller's transaction."""
-    query = select(action).where(action.c.id == action_id)
-    if source_conversation_id is not None:
-        query = query.join(message, message.c.id == action.c.origin_message_id).where(
-            message.c.source_conversation_id == source_conversation_id
-        )
-    row = (await connection.execute(query)).mappings().one_or_none()
+    rows = await connection.execute(_action_query(action_id, source_conversation_id))
+    row = rows.mappings().one_or_none()
     return None if row is None else _stored_action(row)
 
 
@@ -2631,6 +2662,7 @@ __all__ = [
     "agent_uncertainty_result",
     "archived_worker_action",
     "complete_local_action",
+    "local_mutation",
     "published_workspace_uncertainty",
     "recorded_action",
     "recorded_action_result",

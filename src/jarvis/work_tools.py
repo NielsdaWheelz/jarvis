@@ -315,19 +315,22 @@ class WorkToolStore(Protocol):
     ) -> ToolResult: ...
 
 
-def validate_work_result(tool_id: ToolId, result: ToolResult) -> None:
+def validate_work_result(tool_id: ToolId, result: ToolResult) -> BaseModel:
     """Validate the exact result before its atomic work/action commit."""
     spec = next(spec for spec in WORK_SPECS if spec.id == tool_id)
     if result["type"] == "Success" and set(result) == {"type", "value"}:
-        strict_decode(spec.success_type, spec.success_schema, result["value"])
+        decoded = strict_decode(spec.success_type, spec.success_schema, result["value"])
     elif result["type"] == "Failure" and set(result) == {"type", "error"}:
         if spec.declared_error_schema is None:
             raise RuntimeError("work errors require a declared schema")
-        strict_decode(spec.error_type, spec.declared_error_schema, result["error"])
+        decoded = strict_decode(
+            spec.error_type, spec.declared_error_schema, result["error"]
+        )
     else:
         raise RuntimeError("invalid work result envelope")
     if len(canonical_json_bytes(result)) > spec.limits.max_output_bytes:
         raise RuntimeError("work result exceeds its declared bound")
+    return decoded
 
 
 def work_family(store: WorkToolStore) -> ToolFamily:
@@ -355,19 +358,10 @@ def work_family(store: WorkToolStore) -> ToolFamily:
         else:
             tool_id = WORK_DELETE_SPEC.id
         result = await store.mutate(UUID(str(context.effect_id)), tool_id, value)
-        validate_work_result(tool_id, result)
+        decoded = validate_work_result(tool_id, result)
         if result["type"] == "Failure":
-            spec = next(spec for spec in WORK_SPECS if spec.id == tool_id)
-            assert spec.declared_error_schema is not None
-            raise DeclaredToolFailure(
-                strict_decode(
-                    spec.error_type, spec.declared_error_schema, result["error"]
-                ),
-                actual_attempts=0,
-            )
-        return HandlerSuccess(
-            WorkMutationSuccess.model_validate(result["value"]), actual_attempts=0
-        )
+            raise DeclaredToolFailure(decoded, actual_attempts=0)
+        return HandlerSuccess(decoded, actual_attempts=0)
 
     bindings = tuple(
         ToolBinding(

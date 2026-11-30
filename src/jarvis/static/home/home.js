@@ -777,9 +777,8 @@ function renderMessage(m, existing) {
     Object.assign(node.dataset, { role: m.role, source: m.source, day: localDay });
   }
   if (node.messageText !== m.text) {
-    node.parsed = parseMessage(m.text);
+    const reader = renderMarkdown(m, parseMessage(m.text));
     node.messageText = m.text;
-    const reader = renderMarkdown(m, node.parsed);
     if (node.reader) node.reader.replaceWith(reader);
     else node.append(reader);
     node.reader = reader;

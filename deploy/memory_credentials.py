@@ -40,31 +40,18 @@ def publish(path, data, mode=0o600, owner=0, group=0):
             Path(out.name).unlink(missing_ok=True)
 
 
+def service_account(name):
+    subprocess.run(
+        ["systemd-sysusers", "-"],
+        input=f"g {name}\nu {name} - - /nonexistent /usr/sbin/nologin\n",
+        text=True,
+        check=True,
+    )
+    return grp.getgrnam(name), pwd.getpwnam(name)
+
+
 def memory_identity():
-    try:
-        group = grp.getgrnam(MEMORY_USER)
-    except KeyError:
-        subprocess.run(["groupadd", "--system", MEMORY_USER], check=True)
-        group = grp.getgrnam(MEMORY_USER)
-    try:
-        user = pwd.getpwnam(MEMORY_USER)
-    except KeyError:
-        subprocess.run(
-            [
-                "useradd",
-                "--system",
-                "--gid",
-                MEMORY_USER,
-                "--home-dir",
-                "/nonexistent",
-                "--no-create-home",
-                "--shell",
-                "/usr/sbin/nologin",
-                MEMORY_USER,
-            ],
-            check=True,
-        )
-        user = pwd.getpwnam(MEMORY_USER)
+    group, user = service_account(MEMORY_USER)
     members = set(group.gr_mem) | {
         entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == group.gr_gid
     }

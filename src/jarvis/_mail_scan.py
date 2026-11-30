@@ -1,4 +1,4 @@
-"""Verify one staged mail file and inspect its original bytes in an isolated worker."""
+"""Verify and inspect the ordered slots of one staged draft in an isolated worker."""
 
 from __future__ import annotations
 

@@ -29,6 +29,7 @@ from provider_runtime.agent_runtime import (
 )
 
 from jarvis.codex_config import (
+    AGY_RUNTIME,
     NEON_ADAPTER_USER,
     NEON_CONTROL_SOCKET,
     CodexAccount,
@@ -38,7 +39,6 @@ from jarvis.codex_config import (
 
 type StockHost = CodexAccount | NeonHost
 
-AGY_RUNTIME = Path("/run/jarvis-agy-host")
 AGY_PROFILE = "jarvis-antigravity-localharness"
 
 
@@ -625,26 +625,10 @@ def stock_requirements(account: StockHost) -> str:
 def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
     release = Path(__file__).resolve().parent.parent
     primary = config.personal
-    expected_sockets = (
-        Path("/run/jarvis-contained/app-server.sock"),
-        Path("/run/jarvis-contained-neon/app-server.sock"),
-    )
-    if (
-        config.jarvis_user != "jarvis"
-        or config.client_group != "codex-clients"
-        or primary.host_user != config.development_user
-        or (primary.socket, config.google_neon.socket) != expected_sockets
-        or config.cognition_cwd_parent != "/run/jarvis-codex-cognition"
-        or config.notes_repository != "/var/lib/jarvis-notes"
-        or config.agy_neon.socket != AGY_RUNTIME / "control.sock"
-        or Path(config.agy_neon.host_home) != AGY_RUNTIME / "home"
-    ):
-        raise RuntimeError("contained hosts require the fixed deployment layout")
+    config.require_deployment_layout()
     uids = {pwd.getpwnam(config.jarvis_user).pw_uid, 0}
     hosts = (("personal", primary), ("google_neon", config.google_neon))
     for key, account in hosts:
-        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", account.host_user):
-            raise RuntimeError(f"{key}: invalid host user")
         uid = pwd.getpwnam(account.host_user).pw_uid
         if uid in uids:
             raise RuntimeError("services require distinct non-root UIDs")

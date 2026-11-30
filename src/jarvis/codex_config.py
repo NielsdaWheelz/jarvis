@@ -17,6 +17,7 @@ type PaidRoute = Literal["agy_neon", "google_neon"]
 type NativeRoute = Literal["personal"] | PaidRoute
 PAID_ROUTES: tuple[PaidRoute, PaidRoute] = ("agy_neon", "google_neon")
 NATIVE_ROUTES = ("personal", *PAID_ROUTES)
+AGY_RUNTIME = Path("/run/jarvis-agy-host")
 NEON_CONTROL_SOCKET = Path("/run/jarvis-neon-adapter/control.sock")
 NEON_ADAPTER_USER = "jarvis-neon-adapter"
 
@@ -170,6 +171,22 @@ class CodexHostConfig(_Closed):
         if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", neon.project_id):
             raise ValueError("invalid Google Cloud project id")
         return self
+
+    def require_deployment_layout(self) -> None:
+        """The installed units and provisioning commands use this fixed layout."""
+        if (
+            self.jarvis_user != "jarvis"
+            or self.client_group != "codex-clients"
+            or self.personal.host_user != self.development_user
+            or self.personal.socket != Path("/run/jarvis-contained/app-server.sock")
+            or self.google_neon.socket
+            != Path("/run/jarvis-contained-neon/app-server.sock")
+            or self.cognition_cwd_parent != "/run/jarvis-codex-cognition"
+            or self.notes_repository != "/var/lib/jarvis-notes"
+            or self.agy_neon.socket != AGY_RUNTIME / "control.sock"
+            or Path(self.agy_neon.host_home) != AGY_RUNTIME / "home"
+        ):
+            raise RuntimeError("contained hosts require the fixed deployment layout")
 
     def verify_notes_repository(self) -> None:
         repository = Path(self.notes_repository)

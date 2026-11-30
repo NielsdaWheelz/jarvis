@@ -21,6 +21,7 @@ from jarvis.db import (
     native_attempt,
     native_input_delivery,
     native_invocation,
+    native_tool_admission_open,
     proven_native_delivery,
 )
 from jarvis.messages import latest_control
@@ -152,9 +153,7 @@ class WorkspaceHost:
                     native_attempt.c.id == attempt_id,
                     native_attempt.c.conversation_id == self.owner.scope_id,
                     native_attempt.c.owner_epoch == str(self.owner.token),
-                    native_attempt.c.fenced_at.is_(None),
-                    native_attempt.c.terminal_at.is_(None),
-                    native_attempt.c.product_outcome.is_(None),
+                    native_tool_admission_open,
                     native_invocation.c.id == UUID(lineage.invocation_id),
                     native_invocation.c.ordinal == lineage.ordinal,
                     native_invocation.c.tool_id == tool,

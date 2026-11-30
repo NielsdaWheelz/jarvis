@@ -27,8 +27,8 @@ CanonicalUuid = Annotated[
 ]
 
 
-class ActionRequest[InputT: BaseModel](BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+class ActionRequest[InputT: BaseModel](BaseModel, frozen=True):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     request_ref: CanonicalUuid
     existing_action_ref: CanonicalUuid | None
@@ -43,48 +43,42 @@ def request_spec[I: BaseModel, S, E](
     input_type: type[I],
     success_type: type[S],
     error_type: type[E],
-    effect: ToolEffect,
     limits: ToolLimits,
-) -> ToolSpec[Any, S, E]:
-    """Declare the accepted input directly. Only durable actions carry a request."""
-    public_input: type[Any] = input_type
-    if effect is ToolEffect.Write:
-        public_input = ActionRequest[input_type]
-        documentation = PromptDocument(
+) -> ToolSpec[ActionRequest[I], S, E]:
+    """Declare a durable action with its exact operation input."""
+    return ToolSpec(
+        id=id,
+        summary=summary,
+        documentation=PromptDocument(
             documentation.text
             + "\nrequest_ref names a delivered live owner or host request. "
             "existing_action_ref is null for a new invocation, even when its "
             "arguments equal earlier work. use an explicit recorded action "
             "reference to recover its original result or pending status within "
             "the same causal component. arguments is the exact operation input."
-        )
-        limits = replace(limits, max_input_bytes=limits.max_input_bytes + 256)
-    return ToolSpec(
-        id,
-        summary,
-        documentation,
-        public_input,
-        success_type,
-        error_type,
-        effect,
-        limits,
+        ),
+        input_type=ActionRequest[input_type],
+        success_type=success_type,
+        error_type=error_type,
+        effect=ToolEffect.Write,
+        limits=replace(limits, max_input_bytes=limits.max_input_bytes + 256),
     )
 
 
-def request_binding[I, S, E](
+def request_binding[I: BaseModel, S, E](
     *,
-    spec: ToolSpec[I, S, E],
-    handler: Callable[[Any, ExecutionContext], Awaitable[HandlerSuccess[S]]],
+    handler: Callable[[I, ExecutionContext], Awaitable[HandlerSuccess[S]]],
+    spec: ToolSpec[I | ActionRequest[I], S, E],
     replay_policy: ReplayPolicy,
     implementation_revision: str,
     policy_epoch: PolicyEpoch,
     policy_inputs: Mapping[str, object],
-) -> ToolBinding[I, S, E]:
+) -> ToolBinding[Any, S, E]:
     """Dispatch a bound operation under its declared request authority."""
     if spec.effect is ToolEffect.Write:
 
         async def execute(
-            value: ActionRequest[Any], context: ExecutionContext
+            value: ActionRequest[I], context: ExecutionContext
         ) -> HandlerSuccess[S]:
             return await handler(value.arguments, context)
 

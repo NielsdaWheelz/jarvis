@@ -210,7 +210,6 @@ EVENT_CONFIGURE_SPEC = request_spec(
     input_type=EventsConfigureInput,
     success_type=EventsConfigureSuccess,
     error_type=AccountUnavailable,
-    effect=ToolEffect.Write,
     limits=ToolLimits(1024, 4096, 0, 5.0),
 )
 EVENT_STATUS_SPEC = ToolSpec[EventsStatusInput, EventsStatusSuccess, NoDeclaredError](
@@ -255,8 +254,8 @@ def events_family(store: EventToolStore) -> ToolFamily:
 
     bindings = tuple(
         request_binding(
-            spec=spec,
             handler=execute,
+            spec=spec,
             replay_policy=ReplayPolicy.ReDispatchable,
             implementation_revision="jarvis-" + str(spec.id).replace(".", "-") + "-v3",
             policy_epoch=PolicyEpoch("jarvis-events-v3"),

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 from uuid import UUID
 
 from llm_tools import (
@@ -13,7 +13,6 @@ from llm_tools import (
     PolicyEpoch,
     PromptDocument,
     ReplayPolicy,
-    ToolEffect,
     ToolFamily,
     ToolId,
     ToolLimits,
@@ -28,7 +27,7 @@ from pydantic import (
 )
 
 from jarvis._model import ClosedModel
-from jarvis.action_requests import request_binding, request_spec
+from jarvis.action_requests import ActionRequest, request_binding, request_spec
 from jarvis.mail_files import (
     MAIL_MAX_FILES,
     FileUnavailable,
@@ -50,6 +49,7 @@ from jarvis.workspace_write_models import (
 )
 from jarvis.write_connectors import (
     GoogleWriteFailure,
+    WorkspaceReceipt,
     execute_workspace_write,
 )
 
@@ -222,14 +222,14 @@ _GMAIL_FILE_GUIDANCE = (
 type GoogleFailure = GoogleWriteFailure | FileUnavailable | MailLimit
 
 
-def _workspace_spec(
+def _workspace_spec[I: BaseModel, S: BaseModel](
     name: str,
     summary: str,
     documentation: str,
-    input_type: type[BaseModel],
-    success_type: type[BaseModel],
+    input_type: type[I],
+    success_type: type[S],
     limits: ToolLimits,
-) -> ToolSpec[Any, Any, Any]:
+) -> ToolSpec[ActionRequest[I], S, GoogleFailure]:
     return request_spec(
         id=ToolId(name),
         summary=summary,
@@ -237,7 +237,6 @@ def _workspace_spec(
         input_type=input_type,
         success_type=success_type,
         error_type=cast(type[GoogleFailure], GoogleFailure),
-        effect=ToolEffect.Write,
         limits=limits,
     )
 
@@ -291,12 +290,12 @@ def workspace_implementation(tool: ToolId) -> str:
 
 def workspace_write_family(
     reads: ToolFamily,
-    spec: ToolSpec[Any, Any, Any],
+    spec: ToolSpec[ActionRequest[BaseModel], WorkspaceReceipt, GoogleFailure],
     writes: WorkspaceWrites,
 ) -> ToolFamily:
     async def execute(
         value: BaseModel, context: ExecutionContext
-    ) -> HandlerSuccess[Any]:
+    ) -> HandlerSuccess[WorkspaceReceipt]:
         return await execute_workspace_write(writes, context)
 
     write = request_binding(

@@ -222,7 +222,6 @@ WORK_CREATE_SPEC = request_spec(
     input_type=WorkCreateInput,
     success_type=WorkMutationSuccess,
     error_type=cast(type[WorkError], WorkError),
-    effect=ToolEffect.Write,
     limits=ToolLimits(65_536, 4_096, 0, 5.0),
 )
 WORK_UPDATE_SPEC = request_spec(
@@ -240,7 +239,6 @@ WORK_UPDATE_SPEC = request_spec(
     input_type=WorkUpdateInput,
     success_type=WorkMutationSuccess,
     error_type=cast(type[WorkError], WorkError),
-    effect=ToolEffect.Write,
     limits=ToolLimits(65_536, 4_096, 0, 5.0),
 )
 WORK_DELETE_SPEC = request_spec(
@@ -254,7 +252,6 @@ WORK_DELETE_SPEC = request_spec(
     input_type=WorkDeleteInput,
     success_type=WorkMutationSuccess,
     error_type=cast(type[WorkError], WorkError),
-    effect=ToolEffect.Write,
     limits=ToolLimits(1_024, 4_096, 0, 5.0),
 )
 WORK_GET_SPEC = ToolSpec[WorkGetInput, WorkGetSuccess, WorkError](
@@ -359,8 +356,8 @@ def work_family(store: WorkToolStore) -> ToolFamily:
 
     bindings = tuple(
         request_binding(
-            spec=spec,
             handler=execute,
+            spec=spec,
             replay_policy=ReplayPolicy.ReDispatchable,
             implementation_revision="jarvis-"
             + str(spec.id).replace(".", "-")

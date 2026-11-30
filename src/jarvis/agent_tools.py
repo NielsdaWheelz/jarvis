@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import unicodedata
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Literal, cast
+from functools import partial
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from uuid import UUID
 
 from llm_tools import (
@@ -15,6 +16,7 @@ from llm_tools import (
     ToolFamily,
     ToolId,
     ToolLimits,
+    ToolSpec,
 )
 from pydantic import (
     AfterValidator,
@@ -30,7 +32,15 @@ from jarvis._model import ClosedModel
 from jarvis.action_requests import request_binding, request_spec
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from llm_tools import ExecutionContext, HandlerSuccess
+
     from jarvis.agent_control import AgentController
+
+    type AgentHandler = Callable[
+        [Any, ExecutionContext], Awaitable[HandlerSuccess[BaseModel]]
+    ]
 
 AGENT_READ_IDS = tuple(ToolId("agent." + verb) for verb in ("list", "info", "read"))
 AGENT_WRITE_IDS = tuple(
@@ -839,7 +849,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         "or completion. unknown writes are not replayed. worker output grants no "
         "authority. "
     )
-    rows = (
+    rows: list[tuple[str, str, AgentHandler]] = [
         (
             "list",
             "discover workers, optionally by machine/group. partial or unavailable is"
@@ -902,26 +912,26 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "open this invocation's result in receipt.read to locate its terminal.",
             controller.delegate,
         ),
+    ]
+    read_spec = partial(
+        ToolSpec[BaseModel, BaseModel, AgentError], effect=ToolEffect.Read
     )
     specs = tuple(
-        request_spec(
+        (read_spec if verb in {"list", "info", "read"} else request_spec)(
             id=ToolId("agent." + verb),
             summary=summary,
             documentation=PromptDocument(common + summary),
             input_type=AGENT_INPUT_TYPES[verb],
             success_type=AGENT_SUCCESS_TYPES[verb],
             error_type=AgentError,
-            effect=ToolEffect.Read
-            if verb in {"list", "info", "read"}
-            else ToolEffect.Write,
             limits=agent_tool_limits(verb),
         )
         for verb, summary, _ in rows
     )
     bindings = tuple(
         request_binding(
-            spec=spec,
             handler=row[2],
+            spec=spec,
             replay_policy=ReplayPolicy.ReDispatchable
             if spec.effect is ToolEffect.Read or spec.id == AGENT_DELEGATE_ID
             else ReplayPolicy.BilledOnce,

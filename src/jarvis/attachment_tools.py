@@ -101,7 +101,6 @@ SUBMISSION_ABANDON_SPEC = request_spec(
     input_type=SubmissionInput,
     success_type=AbandonedSubmission,
     error_type=cast(type[SubmissionError], SubmissionError),
-    effect=ToolEffect.Write,
     limits=ToolLimits(1024, 4096, 0, 30.0),
 )
 

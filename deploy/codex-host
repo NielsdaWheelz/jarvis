@@ -746,8 +746,7 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
                     "\nLoadCredential=neon-stock-bearer:"
                     "/etc/jarvis/credentials/neon-stock-bearer"
                 )
-            unit = template
-            for marker, value in {
+            values = {
                 "@ACCOUNT@": key,
                 "@HOST_USER@": account.host_user,
                 "@ACCOUNT_HOME@": quote(home),
@@ -766,8 +765,8 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
                 "@SOCKET_HOOKS@": "" if bootstrap else hooks,
                 "@RESTART@": "no" if bootstrap else "on-failure",
                 "@START_TIMEOUT@": "180" if bootstrap else "20",
-            }.items():
-                unit = unit.replace(marker, value)
+            }
+            unit = re.sub(r"@[A-Z_]+@", lambda marker: values[marker[0]], template)
             name = "jarvis-notes-bootstrap.service" if bootstrap else stock_unit(key)
             (output / name).write_text(unit)
 

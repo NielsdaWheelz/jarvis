@@ -48,3 +48,11 @@ the original receipt and the clean rerun are under
 `~/Documents/code/.rehearsal-evidence/jarvis-drive-download-custody/{linux-custody,linux-custody-streamed}/`.
 remove this checkout once the rehearsal wrapper finds no open users or container
 mounts, then record its disposition.
+
+three owner-reference checkouts remain registered after their disposable databases
+were removed. the macos virtualization process still holds directories from
+the earlier sql bind mounts. the final rehearsal streamed the sql and removed
+its checkout. see `owner-reference/cleanup-status.json` and the three earlier
+receipts under `owner-reference/{baseline,baseline-matrix,candidate}/`. the
+first candidate commit is retained in `owner-reference/first-candidate.bundle`.
+remove the three checkouts when the wrapper finds no open users or mounts.

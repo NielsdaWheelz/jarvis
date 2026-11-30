@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -500,9 +501,9 @@ class MessageStore:
                     validated = whole_file or HOME_REF_ADAPTER.validate_python(ref)
                 except ValueError as exc:
                     raise InvalidReference("invalid reference") from exc
-                enrollment = (
-                    None if self._workspace is None else self._workspace.enrollment()
-                )
+                enrollment = None
+                if isinstance(validated, DriveFileRef) and self._workspace is not None:
+                    enrollment = await asyncio.to_thread(self._workspace.enrollment)
                 context = await reference_context(
                     connection,
                     scope,

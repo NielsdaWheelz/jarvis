@@ -3,7 +3,7 @@
 import hashlib
 import json
 import os
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import text
@@ -72,12 +72,20 @@ def lo_write_permission(role_expression):
     return f"({allowed})"
 
 
+async def set_inventory_output_format(conn):
+    await conn.execute(
+        text("""
+            SELECT pg_catalog.set_config('TimeZone', 'UTC', true),
+                   pg_catalog.set_config('DateStyle', 'ISO, YMD', true),
+                   pg_catalog.set_config('IntervalStyle', 'postgres', true),
+                   pg_catalog.set_config('extra_float_digits', '3', true),
+                   pg_catalog.set_config('bytea_output', 'hex', true)
+        """)
+    )
+
+
 async def table_inventory(conn, *, projections=None):
-    await conn.execute(text("SET LOCAL TIME ZONE 'UTC'"))
-    await conn.execute(text("SET LOCAL DateStyle TO 'ISO, YMD'"))
-    await conn.execute(text("SET LOCAL IntervalStyle TO postgres"))
-    await conn.execute(text("SET LOCAL extra_float_digits TO 3"))
-    await conn.execute(text("SET LOCAL bytea_output TO hex"))
+    await set_inventory_output_format(conn)
     projections = projections or {}
     return {
         table: await row_inventory(
@@ -410,13 +418,21 @@ async def snapshot(conn):
     )
     if await conn.scalar(text(f"SELECT {lo_write_permission('current_user')}")):
         raise RuntimeError("backup login can create large objects")
+    # Render the cut before inventory normalization, without the session DateStyle.
     snapshot_id, cut = (
-        await conn.execute(text("SELECT pg_export_snapshot(), transaction_timestamp()"))
+        await conn.execute(
+            text("""
+                SELECT pg_export_snapshot(),
+                       pg_catalog.to_json(
+                           transaction_timestamp() AT TIME ZONE INTERVAL '00:00'
+                       )
+            """)
+        )
     ).one()
     facts = await database_inventory(conn)
     scope = await coverage(conn)
     return snapshot_id, {
-        "cut_utc": cut.astimezone(UTC).isoformat(),
+        "cut_utc": datetime.fromisoformat(cut).replace(tzinfo=UTC).isoformat(),
         **facts,
         "schema": await schema_inventory(conn),
         "tables": await table_inventory(

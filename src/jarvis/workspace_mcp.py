@@ -10,7 +10,6 @@ import mmap
 import re
 import tempfile
 from collections.abc import (
-    AsyncIterable,
     AsyncIterator,
     Awaitable,
     Callable,
@@ -35,6 +34,7 @@ from uuid import UUID, uuid4
 import httpx
 
 from jarvis._secrets import contains_secret
+from jarvis._stream import read_body
 from jarvis._thread_io import joined_thread
 from jarvis.google_content import OriginalTooLarge, decode_gmail_body
 from jarvis.read_tools import (
@@ -693,21 +693,6 @@ def _response_mime(response: httpx.Response) -> str:
     return response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
 
 
-async def _bounded_body(
-    chunks: AsyncIterable[bytes], limit: int, length: int | None, oversize: Exception
-) -> bytearray:
-    if length is not None and length > limit:
-        raise oversize
-    body = bytearray()
-    async for chunk in chunks:
-        if len(body) + len(chunk) > limit:
-            raise oversize
-        body.extend(chunk)
-    if length is not None and len(body) != length:
-        raise ValueError("truncated reply")
-    return body
-
-
 # Public reproduction for Gmail get_message/RAW, Google issue 590816637.
 _RAW_PARTS_REFUSAL = (
     "RAW format is not supported for messages with attachments or non-body parts."
@@ -1111,11 +1096,11 @@ class WorkspaceMcpClient:
                                 directory,
                             )
                 elif success or mime == "application/json":
-                    body = await _bounded_body(
+                    body = await read_body(
                         response.aiter_bytes(chunk_size=65_536),
                         cap if success else _METADATA_BYTES,
-                        advertised,
                         WorkspaceError("uncertain" if write else "partial"),
+                        exact=advertised,
                     )
                     if not success:
                         packet = _decode(body)
@@ -1398,11 +1383,11 @@ class WorkspaceMcpClient:
                         if _response_mime(response) == "application/json":
                             try:
                                 envelope = _decode(
-                                    await _bounded_body(
+                                    await read_body(
                                         response.aiter_bytes(chunk_size=65_536),
                                         _METADATA_BYTES,
-                                        _identity_length(response),
                                         ValueError(),
+                                        exact=_identity_length(response),
                                     )
                                 )
                                 detail = {**_obj(envelope["error"]), "code": status}
@@ -1439,11 +1424,11 @@ class WorkspaceMcpClient:
                         raise error
                     if _response_mime(response) != "application/json":
                         raise WorkspaceError("invalid_response")
-                    wire = await _bounded_body(
+                    wire = await read_body(
                         response.aiter_bytes(chunk_size=65_536),
                         cap,
-                        _identity_length(response),
                         WorkspaceError("too_large"),
+                        exact=_identity_length(response),
                     )
                     return await joined_thread(_decode, wire)
             error = WorkspaceError("grant_unavailable")

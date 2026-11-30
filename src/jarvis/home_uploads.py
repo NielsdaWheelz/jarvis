@@ -15,6 +15,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.responses import Response
 
+from jarvis._stream import read_body
 from jarvis._thread_io import joined_thread
 from jarvis.attachments import AttachmentStore, CustodyConflict, WebUpload
 from jarvis.home_file_content import file_response, media_type
@@ -81,18 +82,13 @@ async def read_submission(
         size = 0
         async for chunk in request.stream():
             size += len(chunk)
-            if media == "application/json" and size > MESSAGE_PART_LIMIT:
-                raise HTTPException(413, "message part is too large")
             if size > BODY_LIMIT:
-                if parser is not None:
-                    raise MultiPartException(_UPLOAD_LIMIT)
-                raise HTTPException(413, _UPLOAD_LIMIT)
+                raise MultiPartException(_UPLOAD_LIMIT)
             yield chunk
-        if parser is not None and not parser.complete:
+        if not parser.complete:
             raise MultiPartException("incomplete multipart upload")
 
     media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-    parser: CompleteMultipartParser | None = None
     files: list[UploadFile] = []
     form = None
     try:
@@ -126,9 +122,11 @@ async def read_submission(
                 if len(files) > FILE_LIMIT:
                     raise HTTPException(422, "at most ten files per message")
             elif media == "application/json":
-                body = bytearray()
-                async for chunk in limited():
-                    body.extend(chunk)
+                body = await read_body(
+                    request.stream(),
+                    MESSAGE_PART_LIMIT,
+                    HTTPException(413, "message part is too large"),
+                )
                 value = json.loads(body.decode("utf-8"))
             else:
                 raise HTTPException(422, "expected json or multipart")

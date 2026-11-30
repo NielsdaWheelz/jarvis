@@ -20,6 +20,7 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 from starlette.responses import Response
 
+from jarvis._stream import read_body
 from jarvis._thread_io import joined_thread
 from jarvis.home_file_content import file_response, media_type
 from jarvis.home_refs import DRIVE_ID_PATTERN, DriveId
@@ -230,7 +231,6 @@ class DriveReader:
         *,
         item: _File | None = None,
     ) -> T:
-        data = bytearray()
         try:
             async with self._client.stream(
                 "GET",
@@ -240,10 +240,11 @@ class DriveReader:
                 follow_redirects=False,
             ) as response:
                 await _check_response(response, cursor="pageToken" in params)
-                async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
-                    if len(data) + len(chunk) > _JSON_LIMIT:
-                        raise HTTPException(502, "drive_unavailable")
-                    data.extend(chunk)
+                data = await read_body(
+                    response.aiter_bytes(chunk_size=64 * 1024),
+                    _JSON_LIMIT,
+                    HTTPException(502, "drive_unavailable"),
+                )
             return model.model_validate_json(data)
         except (httpx.HTTPError, ValidationError):
             raise HTTPException(502, "drive_unavailable") from None

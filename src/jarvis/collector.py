@@ -41,6 +41,7 @@ from universal_memory.types import (
     Occurrence,
 )
 
+from jarvis._stream import read_body
 from jarvis.config import ConfigurationError
 from jarvis.memory_capture import (
     Activate,
@@ -133,11 +134,9 @@ class Collector:
             async with self.client.stream(
                 "GET" if value is None else "POST", path, content=body
             ) as response:
-                received = bytearray()
-                async for chunk in response.aiter_bytes():
-                    if len(received) + len(chunk) > BODY_BYTES:
-                        raise MemoryError("unavailable")
-                    received.extend(chunk)
+                received = await read_body(
+                    response.aiter_bytes(), BODY_BYTES, MemoryError("unavailable")
+                )
                 if response.status_code != 200:
                     try:
                         failure = MemoryToolFailure.model_validate(

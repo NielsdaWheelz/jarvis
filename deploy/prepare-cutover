@@ -22,6 +22,7 @@ from memory_snapshot import (
     pg_environment,
     row_inventory,
     schema_inventory,
+    set_inventory_output_format,
 )
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -87,11 +88,7 @@ def json_digest(value):
 
 
 async def inventory(conn, scope):
-    await conn.execute(text("SET LOCAL TIME ZONE 'UTC'"))
-    await conn.execute(text("SET LOCAL DateStyle TO 'ISO, YMD'"))
-    await conn.execute(text("SET LOCAL IntervalStyle TO postgres"))
-    await conn.execute(text("SET LOCAL extra_float_digits TO 3"))
-    await conn.execute(text("SET LOCAL bytea_output TO hex"))
+    await set_inventory_output_format(conn)
     control = (
         (
             await conn.execute(

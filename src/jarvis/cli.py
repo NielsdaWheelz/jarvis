@@ -695,8 +695,6 @@ async def _serve(
                     presence = Presence(database, settings.owner_scope)
                     action_recovery = ActionRecovery(
                         actions=actions,
-                        work=work,
-                        events=events,
                         attachments=composition.attachments,
                         mail_files=composition.mail_files,
                         plan=definitions.plans["main"],

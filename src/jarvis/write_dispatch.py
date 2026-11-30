@@ -64,14 +64,10 @@ from jarvis.agent_tools import (
     AgentTargetInput,
 )
 from jarvis.attachments import AttachmentStore
-from jarvis.event_tools import EVENT_MUTATION_IDS
-from jarvis.events import EventStore
 from jarvis.mail_files import MailFileFailure, MailFiles
 from jarvis.presence import Presence
 from jarvis.read_dispatch import ReadDispatchPort
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
-from jarvis.work import WorkStore
-from jarvis.work_tools import WORK_MUTATION_IDS
 from jarvis.workspace_catalog import NativeCall
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_mcp import (
@@ -580,8 +576,6 @@ class ActionRecovery:
         self,
         *,
         actions: ActionStore,
-        work: WorkStore,
-        events: EventStore,
         attachments: AttachmentStore,
         mail_files: MailFiles,
         plan: FrozenToolPlan,
@@ -590,8 +584,6 @@ class ActionRecovery:
         presence: Presence,
     ) -> None:
         self._actions = actions
-        self._work = work
-        self._events = events
         self._attachments = attachments
         self._mail_files = mail_files
         self._plan = plan
@@ -701,12 +693,6 @@ class ActionRecovery:
                 else:
                     await self._actions.reconcile_agent_receipt(current.id)
                 continue
-            if current.tool_name in WORK_MUTATION_IDS:
-                if await self._work.recover_mutation(current.id) is not None:
-                    return
-            if current.tool_name in EVENT_MUTATION_IDS:
-                if await self._events.recover_mutation(current.id) is not None:
-                    return
             if current.tool_name in LOCAL_RETRY_ACTION_IDS:
                 if action_replay_result(current) is not None:
                     return

@@ -557,24 +557,6 @@ class EventStore:
         self.notify_changed()
         return True
 
-    async def recover_mutation(self, action_id: UUID) -> ToolResult | None:
-        async with self._database.begin() as connection:
-            await lock_conversation(connection, self._conversation_id)
-            stored = await require_locked_action(connection, action_id)
-            scope = await connection.scalar(
-                select(message.c.source_conversation_id).where(
-                    message.c.id == stored.origin_message_id
-                )
-            )
-            if (
-                stored.tool_name not in EVENT_MUTATION_IDS
-                or scope != self._conversation_id
-            ):
-                raise ActionPersistenceDefect(
-                    "source recovery requires its original local mutation"
-                )
-            return action_replay_result(stored)
-
     async def mutate(
         self, action_id: UUID, tool_id: ToolId, arguments: BaseModel
     ) -> ToolResult:

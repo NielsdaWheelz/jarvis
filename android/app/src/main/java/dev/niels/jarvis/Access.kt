@@ -1,8 +1,6 @@
 package dev.niels.jarvis
 
-import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -50,10 +48,6 @@ internal class Access private constructor(private val context: Context) {
     val revision = changes.asStateFlow()
     private var loaded = false
     private var session: Session? = null
-
-    fun signIn(activity: Activity) {
-        activity.startActivity(Intent(activity, AccessLoginActivity::class.java))
-    }
 
     suspend fun currentBearer(): String? = lock.withLock {
         if (!loaded) {

@@ -1451,67 +1451,6 @@ class ActionPositionRecorder:
             raise ValueError("action ID must be the exact invocation position")
 
 
-async def _locked_action(
-    connection: AsyncConnection, action_id: UUID
-) -> StoredAction | None:
-    origin = (
-        await connection.execute(
-            select(
-                message.c.source_conversation_id,
-                action.c.origin_message_id,
-                action.c.execution_contract,
-            )
-            .join(action, message.c.id == action.c.origin_message_id)
-            .where(action.c.id == action_id)
-        )
-    ).one_or_none()
-    if origin is None:
-        return None
-    await lock_conversation(connection, origin.source_conversation_id)
-    contract = _common_execution_envelope(origin.execution_contract)
-    await connection.execute(
-        select(message.c.id)
-        .where(
-            or_(
-                message.c.id.in_(tuple(map(UUID, contract.input_message_ids))),
-                message.c.trace["waiting_action_ids"].contains([str(action_id)]),
-            )
-        )
-        .order_by(message.c.id)
-        .with_for_update()
-    )
-    invocations = (
-        await connection.execute(
-            select(native_invocation.c.id, native_invocation.c.attempt_id)
-            .where(native_invocation.c.action_id == action_id)
-            .order_by(native_invocation.c.id)
-        )
-    ).all()
-    if invocations:
-        await connection.execute(
-            select(native_attempt.c.id)
-            .where(native_attempt.c.id.in_({item.attempt_id for item in invocations}))
-            .order_by(native_attempt.c.id)
-            .with_for_update()
-        )
-        await connection.execute(
-            select(native_invocation.c.id)
-            .where(native_invocation.c.id.in_(tuple(item.id for item in invocations)))
-            .order_by(native_invocation.c.id)
-            .with_for_update()
-        )
-    row = (
-        (
-            await connection.execute(
-                select(action).where(action.c.id == action_id).with_for_update()
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    return None if row is None else _stored_action(row)
-
-
 async def workspace_invocation_live(
     connection: AsyncConnection,
     lineage: NativeDispatchLineage,
@@ -1904,10 +1843,24 @@ async def _link_native_action(
 async def require_locked_action(
     connection: AsyncConnection, action_id: UUID
 ) -> StoredAction:
-    stored = await _locked_action(connection, action_id)
-    if stored is None:
+    """Order existing-action transitions with admission, owner control and repair."""
+    origin = (
+        await connection.execute(
+            select(message.c.source_conversation_id, action.c.execution_contract)
+            .join(action, message.c.id == action.c.origin_message_id)
+            .where(action.c.id == action_id)
+        )
+    ).one_or_none()
+    if origin is None:
         raise ActionPersistenceDefect("action does not exist")
-    return stored
+    # The origin and its scope are immutable. Every request and native writer
+    # takes this scope lock before changing the facts that authorize a transition.
+    await lock_conversation(connection, origin.source_conversation_id)
+    _common_execution_envelope(origin.execution_contract)
+    rows = await connection.execute(
+        select(action).where(action.c.id == action_id).with_for_update()
+    )
+    return _stored_action(rows.mappings().one())
 
 
 async def complete_local_action(

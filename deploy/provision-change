@@ -153,6 +153,16 @@ def preserve_local_workspace(stage, *, bootstrap):
         os.chown(stage / "google-oauth-state.json", service.pw_uid, service.pw_gid)
 
 
+def installed_memory_declaration():
+    raw = (ETC / "memory.json").read_bytes()
+    try:
+        return MemoryConfig.model_validate_json(raw)
+    except ValueError:
+        # A parseable obsolete declaration can be replaced under changed authority.
+        json.loads(raw)
+        return None
+
+
 def changed_authority(stage, agent, assistant, embedding):
     old = env_values((ETC / "jarvis.env").read_bytes())
     new = env_values(assistant)
@@ -178,9 +188,10 @@ def changed_authority(stage, agent, assistant, embedding):
         domains.add("attachments")
     if any(k.startswith("JARVIS_CODEX_") for k in changed):
         domains.add("native")
-    if embedding != (ETC / "embedding.env").read_bytes() or json.loads(
-        (stage / "memory.json").read_bytes()
-    ) != json.loads((ETC / "memory.json").read_bytes()):
+    if (
+        embedding != (ETC / "embedding.env").read_bytes()
+        or MemoryConfig.load(stage / "memory.json") != installed_memory_declaration()
+    ):
         domains.add("memory")
     if not (
         AGENT_CLI.exists()

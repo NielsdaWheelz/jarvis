@@ -605,17 +605,25 @@ function reconcile() {
   if (receiptRead) return receiptRead;
   const id = draft.id;
   const checking = findReceipt(id, AbortSignal.timeout(6000)).then(receipt => {
-    if (loginRequired || (draft.id === id && receiptRead !== checking)) return;
-    if (receipt) {
+    if (loginRequired) return false;
+    const current = receiptRead === checking;
+    if (current && failures.delete("receipt")) showConnection();
+    if (receipt && (current || draft.id !== id)) {
       accepted(receipt, id);
       refresh();
-    } else if (draft.id === id && !receiptMissing) {
+    } else if (current && !receiptMissing) {
       receiptMissing = true;
       caption("no receipt yet. retry is safe: it cannot arrive twice.");
       updateComposer();
     }
+    return current;
+  }, error => {
+    if (receiptRead !== checking || loginRequired) return false;
+    if (!error.upgrade) failure(error, "receipt");
+    throw error;
   }).finally(() => { if (receiptRead === checking) receiptRead = null; });
-  return receiptRead = checking;
+  receiptRead = checking;
+  return checking;
 }
 function releaseSubmission() {
   draft.uncertain = false;
@@ -1060,7 +1068,7 @@ async function settlePage(version) {
   if (!currentProjection(version)) return false;
   if (!draft.uncertain) return true;
   const id = draft.id;
-  await reconcile();
+  if (!await reconcile()) return false;
   return currentProjection(version) && (!draft.uncertain || draft.id === id);
 }
 async function messages(ver, paired) {
@@ -1703,7 +1711,7 @@ function refresh() {
     todos.refreshOpen();
   poll("detail", detailRead);
   refreshChat(routeVersion);
-  if (!activeSend && !selections.length && draft.uncertain) poll("receipt", reconcile);
+  if (!activeSend && !selections.length && draft.uncertain) reconcile().catch(() => {});
 }
 
 let fieldWidth = 0;

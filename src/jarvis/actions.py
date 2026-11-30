@@ -517,59 +517,20 @@ class ActionStore:
             _agent_evidence(stored, staged)
             return await _update_action(connection, action_id, result=staged)
 
-    async def requeue_after_proved_absence(
-        self,
-        action_id: UUID,
-        *,
-        actual_external_attempts: int,
-        max_external_attempts: int,
-    ) -> StoredAction:
-        """Readmit one reconciled dispatch; the caller owns absence/safety proof."""
-
-        if (
-            type(actual_external_attempts) is not int
-            or actual_external_attempts < 0
-            or type(max_external_attempts) is not int
-            or max_external_attempts < 0
-        ):
-            raise ValueError("external attempt accounting is invalid")
+    async def requeue_local_action(self, action_id: UUID) -> None:
+        """Retry a local mutation whose transaction left no receipt."""
         async with self.engine.begin() as connection:
             stored = await require_locked_action(connection, action_id)
-            if stored.execution_contract.replay_policy is ReplayPolicy.BilledOnce:
-                raise ActionPersistenceDefect("BilledOnce work is never readmitted")
-            if max_external_attempts == 0 and (
+            if (
                 stored.tool_name not in LOCAL_RETRY_ACTION_IDS
+                or stored.execution_contract.replay_policy
+                is not ReplayPolicy.ReDispatchable
+                or stored.status != "executing"
+                or not 0 < stored.attempts < stored.execution_contract.max_attempts
                 or action_replay_result(stored) is not None
             ):
-                raise ActionPersistenceDefect(
-                    "zero-attempt recovery requires an absent local receipt"
-                )
-            if stored.status != "executing":
-                raise ActionPersistenceDefect(
-                    "only an executing action can be reconciled for repeat"
-                )
-            if stored.attempts >= stored.execution_contract.max_attempts:
-                raise ActionPersistenceDefect(
-                    "action attempt ceiling forbids another executor entry"
-                )
-            cumulative_attempts = (
-                _recovery_external_attempts(stored) + actual_external_attempts
-            )
-            if cumulative_attempts > max_external_attempts:
-                raise ActionPersistenceDefect(
-                    "external attempts exceed the frozen tool reservation"
-                )
-            return await _update_action(
-                connection,
-                action_id,
-                status="queued",
-                completed_at=None,
-                result={
-                    "type": "action_recovery_v1",
-                    "actual_external_attempts": cumulative_attempts,
-                    "reconciliation_basis": None,
-                },
-            )
+                raise ActionPersistenceDefect("action has no remaining local retry")
+            await _update_action(connection, action_id, status="queued", result=None)
 
     async def fail_exhausted_local_action(self, action_id: UUID) -> None:
         """Close an interrupted local write that spent its final executor entry."""
@@ -902,16 +863,8 @@ class ActionPositionRecorder:
             replay_policy=replay_policy,
         )
         replay = action_replay_result(stored)
-        if replay is not None:
-            return PositionState(
-                replay,
-                False,
-                _recovery_external_attempts(stored),
-            )
         return PositionState(
-            None,
-            stored.status in {"executing", "uncertain"},
-            _recovery_external_attempts(stored),
+            replay, replay is None and stored.status in {"executing", "uncertain"}
         )
 
     async def reserve(
@@ -954,13 +907,9 @@ class ActionPositionRecorder:
                 raise ValueError("action replay policy changed")
             replay = action_replay_result(stored)
             if replay is not None:
-                return PositionState(
-                    replay,
-                    False,
-                    _recovery_external_attempts(stored),
-                )
+                return PositionState(replay, False)
             if stored.status in {"executing", "uncertain"}:
-                return PositionState(None, True, _recovery_external_attempts(stored))
+                return PositionState(None, True)
             if stored.status != "queued":
                 raise ValueError("action is not eligible for executor entry")
             origin = (
@@ -1021,7 +970,7 @@ class ActionPositionRecorder:
                 attempts=stored.attempts + 1,
             )
         self._on_entry(stored, origin["role"], origin["source"])
-        return PositionState(None, False, _recovery_external_attempts(stored))
+        return PositionState(None, False)
 
     async def dispatch_abandoned(
         self,
@@ -1036,13 +985,11 @@ class ActionPositionRecorder:
             raise ValueError("only ReDispatchable actions can be readmitted")
         if not lease_recovered:
             raise ValueError("action requires fenced reconciliation evidence")
-        if type(actual_attempts) is not int or actual_attempts < 0:
-            raise ValueError("abandoned action attempts must be non-negative")
-        await self._store.requeue_after_proved_absence(
-            self._action_id,
-            actual_external_attempts=actual_attempts,
-            max_external_attempts=self._max_external_attempts,
-        )
+        if type(actual_attempts) is not int or actual_attempts != 0:
+            raise ValueError(
+                "local action recovery cannot account for external attempts"
+            )
+        await self._store.requeue_local_action(self._action_id)
 
     async def uncertain(self, *, position: InvocationPosition) -> None:
         self._require_position(position)
@@ -1089,9 +1036,6 @@ class ActionPositionRecorder:
         async with self._store.engine.begin() as connection:
             stored = await require_locked_action(connection, self._action_id)
             self._require_contract(stored)
-            prior_external_attempts = _recovery_external_attempts(stored)
-            if settlement.actual_attempts < prior_external_attempts:
-                raise ValueError("write settlement lost recovered attempt accounting")
             if (
                 self.workspace_entry is not None
                 and canonical_result["type"] == "Success"
@@ -1895,8 +1839,31 @@ def _validate_stored_action(stored: StoredAction) -> None:
                     error = cast(dict[str, object], result["error"])
                     if error.get("type") == "AgentFailure":
                         validate_agent_failure(verb, error)
-        elif stored.result.get("type") == "action_recovery_v1":
-            _recovery_state(stored.result)
+        elif stored.result.get("type") == "action_recovery_v1" or (
+            stored.tool_name in LOCAL_RETRY_ACTION_IDS
+            and stored.status in {"executing", "queued"}
+        ):
+            # Earlier releases wrote this marker. Only local zero-cost work can reopen.
+            attempts = stored.result.get("actual_external_attempts")
+            if (
+                type(attempts) is not int
+                or attempts < 0
+                or (
+                    not terminal
+                    and (
+                        attempts != 0 or stored.tool_name not in LOCAL_RETRY_ACTION_IDS
+                    )
+                )
+                or stored.result
+                != {
+                    "type": "action_recovery_v1",
+                    "actual_external_attempts": attempts,
+                    "reconciliation_basis": None,
+                }
+            ):
+                raise ActionPersistenceDefect(
+                    "unrecognized local action recovery evidence"
+                )
         elif stored.result.get("type") in {
             "agent_control_v5",
         }:
@@ -2070,31 +2037,6 @@ def action_replay_result(stored: StoredAction) -> ToolResult | None:
     if stored.status in {"succeeded", "failed"} and stored.result is not None:
         return _stored_tool_result(stored)
     return None
-
-
-def _recovery_external_attempts(stored: StoredAction) -> int:
-    if stored.result is None or stored.result.get("type") != "action_recovery_v1":
-        return 0
-    recovery = _recovery_state(stored.result)
-    return cast(int, recovery["actual_external_attempts"])
-
-
-def _recovery_state(result: dict[str, object]) -> dict[str, object]:
-    canonical = _json_object(result, "action recovery state")
-    if set(canonical) != {
-        "type",
-        "actual_external_attempts",
-        "reconciliation_basis",
-    } or (canonical.get("type") != "action_recovery_v1"):
-        raise ActionPersistenceDefect("action recovery state is invalid")
-    if canonical["reconciliation_basis"] is not None:
-        raise ActionPersistenceDefect(
-            "current re-dispatchable action has unexpected recovery evidence"
-        )
-    attempts = canonical["actual_external_attempts"]
-    if type(attempts) is not int or attempts < 0:
-        raise ActionPersistenceDefect("action recovery attempts are invalid")
-    return canonical
 
 
 def _uncertainty_result(

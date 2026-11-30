@@ -693,9 +693,7 @@ class ActionRecovery:
                         continue
                     if not allow_queued_execution:
                         return
-                    await self._actions.requeue_after_proved_absence(
-                        current.id, actual_external_attempts=0, max_external_attempts=0
-                    )
+                    await self._actions.requeue_local_action(current.id)
                 if not allow_queued_execution:
                     return
                 if not await self._execute(current.id, binding):

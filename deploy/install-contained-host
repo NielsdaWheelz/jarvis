@@ -61,21 +61,20 @@ from pathlib import Path
 
 from jarvis.codex_config import CodexHostConfig
 mapping = CodexHostConfig.load(Path(sys.argv[1]))
-print(mapping.personal.host_user)
+mapping.require_deployment_layout()
 print(mapping.binary)
+print(mapping.agy_neon.binary)
 print(mapping.personal.host_user)
 print(mapping.personal.account_home)
 print(mapping.google_neon.host_user)
 print(mapping.google_neon.host_home)
 print(mapping.agy_neon.host_user)
 print(mapping.agy_neon.host_home)
-print(mapping.agy_neon.binary)
 PYCODE
 )
-[[ "${#layout[@]}" == 9 ]]
-host_user="${layout[0]}"
+[[ "${#layout[@]}" == 8 ]]
+host_user="${layout[2]}"
 agy_user="${layout[6]}"
-[[ "${layout[7]}" == /run/jarvis-agy-host/home ]]
 for group in jarvis-agy-control jarvis-agy-exec; do
   getent group "$group" >/dev/null || sudo -n groupadd --system "$group"
 done
@@ -161,8 +160,8 @@ if [[ "$change" == bootstrap ]]; then
   # This installer owns only the dedicated production distribution, never an account's CLI.
   stock_version=0.171.0
   stock_dir="/opt/jarvis-codex/$stock_version"
-  if [[ "$(uname -m)" != x86_64 || "${layout[1]}" != "$stock_dir/bin/codex" ||
-        "$(realpath -m -- "${layout[1]}")" != "${layout[1]}" ]]; then
+  if [[ "$(uname -m)" != x86_64 || "${layout[0]}" != "$stock_dir/bin/codex" ||
+        "$(realpath -m -- "${layout[0]}")" != "${layout[0]}" ]]; then
     echo "map the dedicated x86-64 host binary $stock_dir/bin/codex before installing" >&2
     exit 1
   fi
@@ -366,8 +365,8 @@ sudo -n install -m 0640 -o root -g jarvis-agy-control "$remote/antigravity-gitco
   "$agy_gitconfig"
 sudo -n install -m 0644 -o root -g root "$remote/jarvis-antigravity-localharness" \
   /etc/apparmor.d/jarvis-antigravity-localharness
-sudo -n chgrp jarvis-agy-exec "${layout[8]}"
-sudo -n chmod 0750 "${layout[8]}"
+sudo -n chgrp jarvis-agy-exec "${layout[1]}"
+sudo -n chmod 0750 "${layout[1]}"
 sudo -n apparmor_parser -r /etc/apparmor.d/jarvis-antigravity-localharness
 for profile in jarvis-antigravity-localharness jarvis-antigravity-tool; do
   sudo -n grep -qFx "$profile (enforce)" /sys/kernel/security/apparmor/profiles

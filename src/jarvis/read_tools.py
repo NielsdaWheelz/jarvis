@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Protocol, cast
+from functools import partial
+from typing import Annotated, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 from llm_tools import (
@@ -25,17 +26,18 @@ from llm_tools import (
     canonical_json_bytes,
 )
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
-    field_validator,
     model_validator,
 )
 
+from jarvis.google_content import ATTACHMENT_MAX_BYTES, bounded_utf8
+
 PLACES_API_BASE_URL = "https://places.googleapis.com/v1"
 ROUTES_API_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
-ATTACHMENT_MAX_BYTES = 100 * 1_024 * 1_024
 ATTACHMENT_OPERATION_SECONDS = 300.0
 ATTACHMENT_MESSAGE_JSON_BYTES = 160 * 1_024 * 1_024
 GOOGLE_PAGE_SECONDS = 30.0
@@ -44,26 +46,16 @@ GOOGLE_OUTPUT_BYTES = 65_536
 PREVIEW_MAX_BYTES = 240
 GOOGLE_CURSOR_BYTES = 16_384
 GOOGLE_MESSAGE_PROJECTION = "gmail-message-v1"
-PLACES_SEARCH_FIELD_MASK = ",".join(
-    (
-        "places.id",
-        "places.displayName",
-        "places.formattedAddress",
-        "places.location",
-        "places.types",
-        "places.googleMapsLinks.placeUri",
-    )
+_PLACE_FIELDS = (
+    "id",
+    "displayName",
+    "formattedAddress",
+    "location",
+    "types",
+    "googleMapsLinks.placeUri",
 )
-PLACE_DETAILS_FIELD_MASK = ",".join(
-    (
-        "id",
-        "displayName",
-        "formattedAddress",
-        "location",
-        "types",
-        "googleMapsLinks.placeUri",
-    )
-)
+PLACE_DETAILS_FIELD_MASK = ",".join(_PLACE_FIELDS)
+PLACES_SEARCH_FIELD_MASK = ",".join(f"places.{field}" for field in _PLACE_FIELDS)
 ROUTES_FIELD_MASK = ",".join(
     (
         "routes.distanceMeters",
@@ -97,17 +89,12 @@ def text_preview(value: str, max_bytes: int = PREVIEW_MAX_BYTES) -> Preview:
     )
 
 
-def _bounded_utf8(value: str, maximum: int, name: str) -> str:
-    if len(value.encode("utf-8")) > maximum:
-        raise ValueError(f"{name} exceeds its UTF-8 byte bound")
-    return value
-
-
-def _absolute_uri(value: str, *, https_only: bool) -> str:
+def _maps_uri(value: str | None) -> str | None:
+    if value is None:
+        return None
     if any(character.isspace() or ord(character) < 0x20 for character in value):
         raise ValueError("URI must not contain whitespace or control characters")
     parsed = urlsplit(value)
-    allowed = {"https"} if https_only else {"http", "https"}
     try:
         _port = parsed.port
         hostname = parsed.hostname
@@ -116,7 +103,7 @@ def _absolute_uri(value: str, *, https_only: bool) -> str:
     except (UnicodeError, ValueError) as exc:
         raise ValueError("URI authority is invalid") from exc
     if (
-        parsed.scheme not in allowed
+        parsed.scheme != "https"
         or not parsed.netloc
         or hostname is None
         or not hostname.strip(".")
@@ -125,7 +112,7 @@ def _absolute_uri(value: str, *, https_only: bool) -> str:
         or parsed.password is not None
     ):
         raise ValueError("URI must be absolute and use an allowed scheme")
-    return _bounded_utf8(value, 4_096, "URI")
+    return bounded_utf8(value, PLACE_URI_BYTES, "URI")
 
 
 def _utc(value: datetime) -> datetime:
@@ -136,7 +123,8 @@ def _utc(value: datetime) -> datetime:
 
 def attachment_media_type(value: str | None) -> str | None:
     if value is not None:
-        _bounded_utf8(value, 255, "attachment media type")
+        if len(value.encode()) > 255:
+            raise ValueError("attachment media type exceeds its UTF-8 byte bound")
         if any(ord(character) < 0x20 or ord(character) == 0x7F for character in value):
             raise ValueError("attachment media type contains an HTTP control character")
     return value
@@ -162,6 +150,16 @@ type GoogleId = Annotated[str, Field(min_length=1, max_length=1_024)]
 type Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+PLACE_ID_BYTES = 1_024
+PLACE_NAME_BYTES = 512
+PLACE_ADDRESS_BYTES = 1_024
+PLACE_TYPE_BYTES = 128
+PLACE_TYPE_COUNT = 32
+PLACE_URI_BYTES = 4_096
+ROUTE_TEXT_BYTES = 1_000
+ROUTE_WARNING_COUNT = 10
+
+
 class Coordinates(_StrictModel):
     latitude: Annotated[float, Field(ge=-90.0, le=90.0)]
     longitude: Annotated[float, Field(ge=-180.0, le=180.0)]
@@ -171,97 +169,82 @@ class LocationBias(Coordinates):
     radius_m: Annotated[int, Field(ge=1, le=50_000)]
 
 
+# JSON schema measures characters. Google and the host output budget measure bytes.
+def _utf8(limit: int, name: str) -> AfterValidator:
+    return AfterValidator(partial(bounded_utf8, maximum=limit, name=name))
+
+
+_PlaceId = Annotated[
+    str,
+    Field(min_length=1, max_length=PLACE_ID_BYTES),
+    _utf8(PLACE_ID_BYTES, "place ID"),
+]
+_ObservedAt = Annotated[AwareDatetime, AfterValidator(_utc)]
+
+
 class Place(_StrictModel):
-    place_id: Annotated[str, Field(min_length=1, max_length=1_024)]
-    display_name: Annotated[str, Field(min_length=1, max_length=512)]
-    formatted_address: Annotated[str | None, Field(max_length=1_024)]
+    place_id: _PlaceId
+    display_name: Annotated[
+        str,
+        Field(min_length=1, max_length=PLACE_NAME_BYTES),
+        _utf8(PLACE_NAME_BYTES, "place display name"),
+    ]
+    formatted_address: Annotated[
+        str | None,
+        Field(max_length=PLACE_ADDRESS_BYTES),
+        _utf8(PLACE_ADDRESS_BYTES, "formatted address"),
+    ]
     location: Coordinates | None
     types: Annotated[
-        tuple[Annotated[str, Field(min_length=1, max_length=128)], ...],
-        Field(max_length=32),
+        tuple[
+            Annotated[
+                str,
+                Field(min_length=1, max_length=PLACE_TYPE_BYTES),
+                _utf8(PLACE_TYPE_BYTES, "place type"),
+            ],
+            ...,
+        ],
+        Field(max_length=PLACE_TYPE_COUNT),
     ]
-    maps_uri: Annotated[str | None, Field(min_length=1, max_length=4_096)]
-
-    @field_validator("place_id")
-    @classmethod
-    def bounded_id(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "place ID")
-
-    @field_validator("display_name")
-    @classmethod
-    def bounded_display_name(cls, value: str) -> str:
-        return _bounded_utf8(value, 512, "place display name")
-
-    @field_validator("formatted_address")
-    @classmethod
-    def bounded_address(cls, value: str | None) -> str | None:
-        return (
-            None if value is None else _bounded_utf8(value, 1_024, "formatted address")
-        )
-
-    @field_validator("types")
-    @classmethod
-    def bounded_types(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(_bounded_utf8(item, 128, "place type") for item in value)
-
-    @field_validator("maps_uri")
-    @classmethod
-    def valid_maps_uri(cls, value: str | None) -> str | None:
-        return None if value is None else _absolute_uri(value, https_only=True)
+    maps_uri: Annotated[
+        str | None,
+        Field(min_length=1, max_length=PLACE_URI_BYTES),
+        AfterValidator(_maps_uri),
+    ]
 
 
 class MapsSearchPlacesInput(_StrictModel):
-    query: Annotated[str, Field(min_length=1, max_length=400)]
+    query: Annotated[
+        str, Field(min_length=1, max_length=400), _utf8(400, "place query")
+    ]
     location_bias: LocationBias | None
     max_results: Annotated[int, Field(ge=1, le=10)]
-
-    @field_validator("query")
-    @classmethod
-    def bounded_query(cls, value: str) -> str:
-        return _bounded_utf8(value, 400, "place query")
 
 
 class MapsSearchPlacesSuccess(_StrictModel):
     places: Annotated[tuple[Place, ...], Field(max_length=10)]
-    observed_at: AwareDatetime
-
-    _utc_observed_at = field_validator("observed_at")(_utc)
+    observed_at: _ObservedAt
 
 
 class MapsGetPlaceInput(_StrictModel):
-    place_id: Annotated[str, Field(min_length=1, max_length=1_024)]
-
-    @field_validator("place_id")
-    @classmethod
-    def bounded_id(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "place ID")
+    place_id: _PlaceId
 
 
 class MapsGetPlaceSuccess(_StrictModel):
     place: Place
-    observed_at: AwareDatetime
-
-    _utc_observed_at = field_validator("observed_at")(_utc)
+    observed_at: _ObservedAt
 
 
 class AddressLocation(_StrictModel):
     type: Literal["address"] = "address"
-    address: Annotated[str, Field(min_length=1, max_length=1_024)]
-
-    @field_validator("address")
-    @classmethod
-    def bounded_address(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "route address")
+    address: Annotated[
+        str, Field(min_length=1, max_length=1_024), _utf8(1_024, "route address")
+    ]
 
 
 class PlaceLocation(_StrictModel):
     type: Literal["place"] = "place"
-    place_id: Annotated[str, Field(min_length=1, max_length=1_024)]
-
-    @field_validator("place_id")
-    @classmethod
-    def bounded_id(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "place ID")
+    place_id: _PlaceId
 
 
 class CoordinateLocation(_StrictModel):
@@ -285,30 +268,27 @@ class MapsDirectionsInput(_StrictModel):
 class Route(_StrictModel):
     distance_meters: Annotated[int, Field(ge=0, le=2_147_483_647)]
     duration_seconds: Annotated[int, Field(ge=0, le=2_147_483_647)]
-    description: Annotated[str | None, Field(max_length=1_000)]
-    warnings: Annotated[
-        tuple[Annotated[str, Field(max_length=1_000)], ...],
-        Field(max_length=10),
+    description: Annotated[
+        str | None,
+        Field(max_length=ROUTE_TEXT_BYTES),
+        _utf8(ROUTE_TEXT_BYTES, "route description"),
     ]
-
-    @field_validator("description")
-    @classmethod
-    def bounded_description(cls, value: str | None) -> str | None:
-        return (
-            None if value is None else _bounded_utf8(value, 1_000, "route description")
-        )
-
-    @field_validator("warnings")
-    @classmethod
-    def bounded_warnings(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(_bounded_utf8(item, 1_000, "route warning") for item in value)
+    warnings: Annotated[
+        tuple[
+            Annotated[
+                str,
+                Field(max_length=ROUTE_TEXT_BYTES),
+                _utf8(ROUTE_TEXT_BYTES, "route warning"),
+            ],
+            ...,
+        ],
+        Field(max_length=ROUTE_WARNING_COUNT),
+    ]
 
 
 class MapsDirectionsSuccess(_StrictModel):
     routes: Annotated[tuple[Route, ...], Field(min_length=1, max_length=1)]
-    observed_at: AwareDatetime
-
-    _utc_observed_at = field_validator("observed_at")(_utc)
+    observed_at: _ObservedAt
 
 
 class InvalidQuery(_StrictModel):
@@ -472,49 +452,37 @@ class _ReadOperation[InputT, SuccessT](Protocol):
     ) -> Awaitable[ReadResponse[SuccessT]]: ...
 
 
-async def _run[InputT, SuccessT](
-    operation: _ReadOperation[InputT, SuccessT],
-    value: InputT,
-    maximum_output_bytes: int,
-    context: ExecutionContext,
-) -> HandlerSuccess[SuccessT]:
-    try:
-        response = await operation(value, context=context)
-    except ConnectorFailure as exc:
-        raise DeclaredToolFailure(
-            _declared_error(exc.code),
-            actual_attempts=exc.attempts,
-        ) from exc
-    envelope = {
-        "type": "Success",
-        "value": cast("Any", response.value).model_dump(mode="json"),
-    }
-    if len(canonical_json_bytes(envelope)) > maximum_output_bytes:
-        raise DeclaredToolFailure(
-            ProviderResponseTooLarge(),
-            actual_attempts=response.attempts,
-        )
-    return HandlerSuccess(response.value, actual_attempts=response.attempts)
-
-
-def _binding[InputT, SuccessT, ErrorT](
+def _binding[InputT, SuccessT: BaseModel, ErrorT](
     spec: ToolSpec[InputT, SuccessT, ErrorT],
     operation: _ReadOperation[InputT, SuccessT],
-    replay_policy: ReplayPolicy,
     policy_inputs: dict[str, object],
 ) -> ToolBinding[InputT, SuccessT, ErrorT]:
     async def execute(
         value: InputT,
         context: ExecutionContext,
     ) -> HandlerSuccess[SuccessT]:
-        return await _run(
-            operation, value, context.grant.limits.max_output_bytes, context
-        )
+        try:
+            response = await operation(value, context=context)
+        except ConnectorFailure as exc:
+            raise DeclaredToolFailure(
+                _declared_error(exc.code),
+                actual_attempts=exc.attempts,
+            ) from exc
+        envelope = {
+            "type": "Success",
+            "value": response.value.model_dump(mode="json"),
+        }
+        if len(canonical_json_bytes(envelope)) > context.grant.limits.max_output_bytes:
+            raise DeclaredToolFailure(
+                ProviderResponseTooLarge(),
+                actual_attempts=response.attempts,
+            )
+        return HandlerSuccess(response.value, actual_attempts=response.attempts)
 
     return ToolBinding(
         spec=spec,
         execute=Available(execute),
-        replay_policy=replay_policy,
+        replay_policy=ReplayPolicy.BilledOnce,
         implementation_revision=(f"jarvis-{str(spec.id).replace('.', '-')}-v2"),
         policy_epoch=PolicyEpoch("jarvis-read-v1"),
         policy_inputs={"authority": "automatic-read", **policy_inputs},
@@ -522,77 +490,59 @@ def _binding[InputT, SuccessT, ErrorT](
 
 
 def maps_family(provider: MapsProvider) -> ToolFamily:
-    return ToolFamily(
-        namespace="maps",
-        declarations=(
-            MAPS_SEARCH_PLACES_SPEC,
-            MAPS_GET_PLACE_SPEC,
-            MAPS_DIRECTIONS_SPEC,
+    places = {
+        "maps_uri_sources": (
+            "googleMapsLinks.placeUri",
+            "googleMapsUri",
         ),
-        bindings=(
-            _binding(
-                MAPS_SEARCH_PLACES_SPEC,
-                provider.search_places,
-                ReplayPolicy.BilledOnce,
-                {
-                    "endpoint": f"{PLACES_API_BASE_URL}/places:searchText",
-                    "field_mask": PLACES_SEARCH_FIELD_MASK,
-                    "max_results": 10,
-                    "maps_uri_sources": (
-                        "googleMapsLinks.placeUri",
-                        "googleMapsUri",
-                    ),
-                    "place_bounds": {
-                        "display_name_bytes": 512,
-                        "formatted_address_bytes": 1_024,
-                        "maps_uri_bytes": 4_096,
-                        "place_id_bytes": 1_024,
-                        "type_bytes": 128,
-                        "types": 32,
-                    },
-                },
-            ),
-            _binding(
-                MAPS_GET_PLACE_SPEC,
-                provider.get_place,
-                ReplayPolicy.BilledOnce,
-                {
-                    "endpoint": f"{PLACES_API_BASE_URL}/places/{{place_id}}",
-                    "field_mask": PLACE_DETAILS_FIELD_MASK,
-                    "maps_uri_sources": (
-                        "googleMapsLinks.placeUri",
-                        "googleMapsUri",
-                    ),
-                    "place_bounds": {
-                        "display_name_bytes": 512,
-                        "formatted_address_bytes": 1_024,
-                        "maps_uri_bytes": 4_096,
-                        "place_id_bytes": 1_024,
-                        "type_bytes": 128,
-                        "types": 32,
-                    },
-                },
-            ),
-            _binding(
-                MAPS_DIRECTIONS_SPEC,
-                provider.directions,
-                ReplayPolicy.BilledOnce,
-                {
-                    "compute_alternative_routes": False,
-                    "endpoint": ROUTES_API_URL,
-                    "field_mask": ROUTES_FIELD_MASK,
-                    "duration_rounding": "ceiling-seconds",
-                    "max_description_bytes": 1_000,
-                    "max_routes": 1,
-                    "max_warning_bytes": 1_000,
-                    "max_warnings": 10,
-                    "polyline": False,
-                    "route_warnings": "required-user-visible-exact",
-                    "transit_departure_days": {"future": 100, "past": 7},
-                },
-            ),
+        "place_bounds": {
+            "display_name_bytes": PLACE_NAME_BYTES,
+            "formatted_address_bytes": PLACE_ADDRESS_BYTES,
+            "maps_uri_bytes": PLACE_URI_BYTES,
+            "place_id_bytes": PLACE_ID_BYTES,
+            "type_bytes": PLACE_TYPE_BYTES,
+            "types": PLACE_TYPE_COUNT,
+        },
+    }
+    bindings = (
+        _binding(
+            MAPS_SEARCH_PLACES_SPEC,
+            provider.search_places,
+            {
+                "endpoint": f"{PLACES_API_BASE_URL}/places:searchText",
+                "field_mask": PLACES_SEARCH_FIELD_MASK,
+                "max_results": 10,
+                **places,
+            },
+        ),
+        _binding(
+            MAPS_GET_PLACE_SPEC,
+            provider.get_place,
+            {
+                "endpoint": f"{PLACES_API_BASE_URL}/places/{{place_id}}",
+                "field_mask": PLACE_DETAILS_FIELD_MASK,
+                **places,
+            },
+        ),
+        _binding(
+            MAPS_DIRECTIONS_SPEC,
+            provider.directions,
+            {
+                "compute_alternative_routes": False,
+                "endpoint": ROUTES_API_URL,
+                "field_mask": ROUTES_FIELD_MASK,
+                "duration_rounding": "ceiling-seconds",
+                "max_description_bytes": ROUTE_TEXT_BYTES,
+                "max_routes": 1,
+                "max_warning_bytes": ROUTE_TEXT_BYTES,
+                "max_warnings": ROUTE_WARNING_COUNT,
+                "polyline": False,
+                "route_warnings": "required-user-visible-exact",
+                "transit_departure_days": {"future": 100, "past": 7},
+            },
         ),
     )
+    return ToolFamily("maps", tuple(binding.spec for binding in bindings), bindings)
 
 
 AUTOMATIC_READ_TOOL_IDS = frozenset(

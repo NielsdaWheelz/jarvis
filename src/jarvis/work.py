@@ -74,11 +74,11 @@ _NO_WAKE = {
 }
 
 
-def _record(row: RowMapping | dict[str, object]) -> WorkRecord:
-    return WorkRecord.model_validate(
+def _record[T: WorkSummary](model: type[T], row: RowMapping | dict[str, object]) -> T:
+    return model.model_validate(
         {
             key: str(value) if isinstance(value := row[key], UUID) else value
-            for key in WorkRecord.model_fields
+            for key in model.model_fields
         }
     )
 
@@ -107,7 +107,7 @@ class WorkStore:
             )
             if row is None:
                 raise DeclaredToolFailure(NotFound(), actual_attempts=0)
-            result = WorkGetSuccess(record=_record(row), as_of=as_of)
+            result = WorkGetSuccess(record=_record(WorkRecord, row), as_of=as_of)
             validate_work_result(
                 ToolId("work.get"),
                 {"type": "Success", "value": result.model_dump(mode="json")},
@@ -123,31 +123,15 @@ class WorkStore:
             total = await connection.scalar(
                 select(func.count()).select_from(work).where(work.c.state.in_(states))
             )
-            rows = (
-                (
-                    await connection.execute(
-                        select(work)
-                        .where(work.c.state.in_(states))
-                        .order_by(_STATE_ORDER, _DATE_ORDER, *_TIE_BREAK)
-                        .limit(limit)
-                        .offset(offset)
-                    )
-                )
-                .mappings()
-                .all()
+            rows = await connection.execute(
+                select(*(work.c[key] for key in WorkSummary.model_fields))
+                .where(work.c.state.in_(states))
+                .order_by(_STATE_ORDER, _DATE_ORDER, *_TIE_BREAK)
+                .limit(limit)
+                .offset(offset)
             )
             result = WorkListSuccess(
-                items=[
-                    WorkSummary.model_validate(
-                        {
-                            key: str(value)
-                            if isinstance(value := row[key], UUID)
-                            else value
-                            for key in WorkSummary.model_fields
-                        }
-                    )
-                    for row in rows
-                ],
+                items=[_record(WorkSummary, row) for row in rows.mappings()],
                 total=total or 0,
                 as_of=as_of,
             )
@@ -376,7 +360,7 @@ class WorkStore:
                 result = {"type": "Success", "value": receipt.model_dump(mode="json")}
             validate_work_result(tool_id, result)
             if error is None and values:
-                _record(values)
+                _record(WorkRecord, values)
             if error is None:
                 if operation == "created":
                     await connection.execute(insert(work).values(**values))
@@ -464,7 +448,7 @@ class WorkStore:
             )
             if row is None:
                 return None
-            record = _record(row)
+            record = _record(WorkRecord, row)
             if record.wake_until is not None and owner_date > record.wake_until:
                 await connection.execute(
                     update(work).where(work.c.id == row["id"]).values(**_NO_WAKE)

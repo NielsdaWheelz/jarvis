@@ -42,7 +42,7 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
-def _bounded_utf8(value: str, maximum: int, name: str) -> str:
+def bounded_utf8(value: str, maximum: int, name: str) -> str:
     if len(value.encode("utf-8")) > maximum:
         raise ValueError(f"{name} exceeds its UTF-8 byte bound")
     return value
@@ -55,7 +55,7 @@ def _timezone(value: str) -> str:
         ZoneInfo(value)
     except ZoneInfoNotFoundError as exc:
         raise ValueError("time zone must be an installed IANA name") from exc
-    return _bounded_utf8(value, 255, "time zone")
+    return bounded_utf8(value, 255, "time zone")
 
 
 class Mailbox(_StrictModel):
@@ -69,7 +69,7 @@ class Mailbox(_StrictModel):
             return None
         if "\r" in value or "\n" in value:
             raise ValueError("mailbox name contains a line break")
-        return _bounded_utf8(value, 320, "mailbox name")
+        return bounded_utf8(value, 320, "mailbox name")
 
     @field_validator("address")
     @classmethod
@@ -88,7 +88,7 @@ class Mailbox(_StrictModel):
             normalized_domain = domain.encode("idna").decode("ascii").lower()
         except UnicodeError as exc:
             raise ValueError("mailbox domain is invalid") from exc
-        return _bounded_utf8(f"{local}@{normalized_domain}", 320, "mailbox address")
+        return bounded_utf8(f"{local}@{normalized_domain}", 320, "mailbox address")
 
 
 class GmailReplyTo(_StrictModel):
@@ -99,17 +99,17 @@ class GmailReplyTo(_StrictModel):
     @field_validator("thread_id", "parent_message_id")
     @classmethod
     def bounded_id(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "Gmail ID")
+        return bounded_utf8(value, 1_024, "Gmail ID")
 
     @field_validator("parent_rfc822_message_id")
     @classmethod
     def bounded_header(cls, value: str) -> str:
         if "\r" in value or "\n" in value:
             raise ValueError("RFC 822 message ID contains a line break")
-        return _bounded_utf8(value, 998, "RFC 822 message ID")
+        return bounded_utf8(value, 998, "RFC 822 message ID")
 
 
-class _GmailEnvelope(_StrictModel):
+class GmailEnvelope(_StrictModel):
     to: Annotated[tuple[Mailbox, ...], Field(min_length=1, max_length=50)]
     cc: Annotated[tuple[Mailbox, ...], Field(max_length=50)]
     bcc: Annotated[tuple[Mailbox, ...], Field(max_length=50)]
@@ -123,15 +123,15 @@ class _GmailEnvelope(_StrictModel):
             character in value for character in "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
         ):
             raise ValueError("Gmail subject contains a line break")
-        return _bounded_utf8(value, 998, "Gmail subject")
+        return bounded_utf8(value, 998, "Gmail subject")
 
     @field_validator("body_text")
     @classmethod
     def bounded_body(cls, value: str) -> str:
-        return _bounded_utf8(value, 100_000, "Gmail body")
+        return bounded_utf8(value, 100_000, "Gmail body")
 
 
-class GmailContent(_GmailEnvelope):
+class GmailContent(GmailEnvelope):
     reply_to: GmailReplyTo | None
 
 
@@ -175,22 +175,22 @@ class CalendarWritableEvent(_StrictModel):
     @field_validator("summary")
     @classmethod
     def bounded_summary(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "event summary")
+        return bounded_utf8(value, 1_024, "event summary")
 
     @field_validator("description")
     @classmethod
     def bounded_description(cls, value: str | None) -> str | None:
-        return None if value is None else _bounded_utf8(value, 16_384, "description")
+        return None if value is None else bounded_utf8(value, 16_384, "description")
 
     @field_validator("location")
     @classmethod
     def bounded_location(cls, value: str | None) -> str | None:
-        return None if value is None else _bounded_utf8(value, 4_096, "location")
+        return None if value is None else bounded_utf8(value, 4_096, "location")
 
     @field_validator("recurrence")
     @classmethod
     def bounded_recurrence(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(_bounded_utf8(item, 1_024, "recurrence") for item in value)
+        return tuple(bounded_utf8(item, 1_024, "recurrence") for item in value)
 
 
 type ResourceId = Annotated[
@@ -245,7 +245,7 @@ class CalendarChanges(_Changes):
     def bounded_text(cls, value: str | None, info: ValidationInfo) -> str | None:
         bounds = {"summary": 1024, "description": 16384, "location": 4096}
         name = str(info.field_name)
-        return None if value is None else _bounded_utf8(value, bounds[name], name)
+        return None if value is None else bounded_utf8(value, bounds[name], name)
 
 
 class CreateEvent(_StrictModel):
@@ -303,7 +303,7 @@ class DraftObservation(DraftRef):
     observed_at: AwareDatetime
 
 
-class DraftSnapshot(_GmailEnvelope):
+class DraftSnapshot(GmailEnvelope):
     sender: Mailbox
     files: Annotated[tuple[MailFile, ...], Field(max_length=MAIL_MAX_FILES)]
 
@@ -399,7 +399,7 @@ type DriveToken = Annotated[str, Field(min_length=1, max_length=1024)]
 def _drive_name(value: str) -> str:
     if not value.isprintable() or value.strip() != value:
         raise ValueError("drive title must be printable")
-    return _bounded_utf8(value, 255, "drive title")
+    return bounded_utf8(value, 255, "drive title")
 
 
 type DriveName = Annotated[

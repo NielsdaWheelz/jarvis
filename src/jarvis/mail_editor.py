@@ -30,7 +30,7 @@ from jarvis.owner_gmail import (
     prepare,
 )
 from jarvis.ownership import Database, DeploymentOwnershipDefect
-from jarvis.write_tools import Mailbox
+from jarvis.workspace_write_models import Mailbox
 
 
 @dataclass(frozen=True, slots=True)

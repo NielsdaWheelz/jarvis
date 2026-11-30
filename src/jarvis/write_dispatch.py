@@ -182,14 +182,17 @@ class WriteToolDispatcher:
                         return host_rejected("write_admission_stopped")
                 if not isinstance(validated_input, ActionRequest):
                     raise ToolDispatchDefect("application write needs ActionRequest")
-                result = await self._dispatch_action(
-                    binding=binding,
-                    request=cast(ActionRequest[BaseModel], validated_input),
-                    plan=plan,
-                    budgets=budgets,
-                    cancellation=cancellation,
-                    lineage=lineage,
-                )
+                try:
+                    result = await self._dispatch_action(
+                        binding=binding,
+                        request=cast(ActionRequest[BaseModel], validated_input),
+                        plan=plan,
+                        budgets=budgets,
+                        cancellation=cancellation,
+                        lineage=lineage,
+                    )
+                except AdmissionClosed:
+                    return host_rejected("write_admission_stopped")
                 if detached and result.host_ref is not None:
                     await self._publish_outcome(UUID(result.host_ref))
                 return result
@@ -216,10 +219,7 @@ class WriteToolDispatcher:
         lineage: NativeDispatchLineage,
     ) -> DispatchResult:
         request_id = UUID(request.request_ref)
-        try:
-            await self._checkpoint.require_live_request(lineage, request_id)
-        except AdmissionClosed:
-            return host_rejected("write_admission_stopped")
+        await self._checkpoint.require_live_request(lineage, request_id)
         await self._read.recover_budget(lineage=lineage, budgets=budgets)
         tool_id = binding.spec.id
         payload = request.arguments
@@ -448,8 +448,6 @@ class WriteToolDispatcher:
         except BaseException as exc:
             if staging and await self._actions.get(action_id) is None:
                 await _discard_mail_stage(self._mail_files, action_id)
-            if isinstance(exc, AdmissionClosed):
-                return host_rejected("write_admission_stopped")
             if isinstance(exc, WorkspaceError):
                 return before_entry_failure(exc)
             raise

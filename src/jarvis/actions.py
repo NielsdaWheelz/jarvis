@@ -1571,6 +1571,17 @@ async def _lock_new_action(
         raise ActionPersistenceDefect(
             "native callback lost action acceptance authority"
         )
+    delivered = await connection.scalar(
+        select(native_input_delivery.c.message_id).where(
+            native_input_delivery.c.attempt_id == attempt_id,
+            native_input_delivery.c.message_id == origin_id,
+            proven_native_delivery,
+        )
+    )
+    if delivered is None:
+        raise ActionPersistenceDefect(
+            "action origin was not delivered to its native attempt"
+        )
     if (
         attempt["fenced_at"] is not None
         or attempt["terminal_at"] is not None
@@ -1584,17 +1595,6 @@ async def _lock_new_action(
     ):
         raise ActionPersistenceDefect(
             "action origin is no longer a live waking request"
-        )
-    delivered = await connection.scalar(
-        select(native_input_delivery.c.message_id).where(
-            native_input_delivery.c.attempt_id == attempt_id,
-            native_input_delivery.c.message_id == origin_id,
-            proven_native_delivery,
-        )
-    )
-    if delivered is None:
-        raise ActionPersistenceDefect(
-            "action origin was not delivered to its native attempt"
         )
 
 

@@ -56,3 +56,11 @@ its checkout. see `owner-reference/cleanup-status.json` and the three earlier
 receipts under `owner-reference/{baseline,baseline-matrix,candidate}/`. the
 first candidate commit is retained in `owner-reference/first-candidate.bundle`.
 remove the three checkouts when the wrapper finds no open users or mounts.
+
+two service-account trials left read-only docker desktop handles after all
+forty fixture containers exited. the macbook checkouts are
+`rehearsal-qyir7rsq/checkout` at `145c796` and `rehearsal-dy2qqqm8/checkout`
+at `d36962c`. the final comparison streamed its inputs and both source and
+candidate checkouts were removed. see `~/.local/state/jarvis/simplification/provision-service-accounts/{before,after}/receipt.json`
+and `prototype.bundle`. remove the two earlier checkouts when the wrapper
+finds no open users or mounts.

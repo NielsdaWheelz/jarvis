@@ -221,6 +221,9 @@ def _workspace_effect_targets(effect: FrozenWorkspaceWrite) -> set[str]:
         return {f"calendar:{write.event_id}"}
     if isinstance(write, FrozenCatalogWrite):
         arguments = write.arguments()
+        if write.product == "gmail" and write.name == "update_label":
+            if isinstance(label_id := arguments.get("labelId"), str) and label_id:
+                return {f"gmail-label:{label_id}"}
         names = {
             "gmail": ("draftId", "messageId", "threadId"),
             "calendar": ("eventId", "calendarId"),

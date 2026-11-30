@@ -1,6 +1,5 @@
 package dev.niels.jarvis
 
-import android.app.Activity
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -155,7 +154,7 @@ internal fun Hours(
                         }
                     }
                     SortButton(Sort.Exit, "open $name in the browser", {
-                        report(if (Routes.openInBrowser(context as Activity, route)) null else "could not open the browser")
+                        report(if (nav.openInBrowser(route)) null else "could not open the browser")
                     })
                 }
             }

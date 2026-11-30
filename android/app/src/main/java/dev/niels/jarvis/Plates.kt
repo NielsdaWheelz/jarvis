@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.RemoteException
 import android.os.ext.SdkExtensions
 import android.util.Size
-import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -585,7 +584,6 @@ internal fun EditionRow(edition: Edition, pin: String?, zone: ZoneId, nav: Nav) 
 
 @Composable
 private fun WorkPlate(route: Route.Artifact, nav: Nav, api: HomeApi, reload: Pair<Int, Int>) {
-    val activity = LocalActivity.current
     val (_, problem) = LocalProblem.current
     val read = remember(route.slug) { ReadState<Work>() }
     read.load(route.slug, reload) { api.work(route.slug) }
@@ -606,7 +604,7 @@ private fun WorkPlate(route: Route.Artifact, nav: Nav, api: HomeApi, reload: Pai
         if (edition != null && pin != null) {
             SortButton(Sort.About, "write to jarvis about this edition", { nav.about(edition.ref) })
             SortButton(Sort.Exit, "open this edition in the browser", {
-                if (activity == null || !Routes.openInBrowser(activity, pin)) problem("could not open the browser")
+                if (!nav.openInBrowser(pin)) problem("could not open the browser")
             })
         }
     }) {

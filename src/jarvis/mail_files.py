@@ -16,8 +16,8 @@ import sys
 import tempfile
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Collection, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, BinaryIO, Literal, Protocol
 from uuid import UUID, uuid4
@@ -322,7 +322,7 @@ class MailFiles:
         files: list[MailFile] = []
         slot, total = 1, 0
         try:
-            async with asyncio.timeout(INTAKE_SECONDS):
+            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
                 with _directory(self._stage) as root:
                     os.mkdir(str(action_id), mode=0o700, dir_fd=root)
                     try:
@@ -394,8 +394,19 @@ class MailFiles:
                                         )
                                 files.append(descriptor)
                             os.fsync(staged)
-                        os.fsync(root)
-                        await self._inspect(action_id, files, deadline)
+                            os.fsync(root)
+                            slot = 1
+                            async with self._scanner(staged) as inspect:
+                                for slot, file in enumerate(files, 1):
+                                    reason = await inspect(file)
+                                    if reason is not None:
+                                        raise MailFileFailure(
+                                            FileUnavailable(slot=slot, reason=reason)
+                                        )
+                                    if time.monotonic() >= deadline:
+                                        raise TimeoutError("mail file scan timed out")
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("mail file scan timed out")
                     except BaseException:
                         await self.discard(action_id)
                         raise
@@ -448,65 +459,49 @@ class MailFiles:
             output.flush()
             os.fsync(fd)
 
-    async def _inspect(
-        self, action_id: UUID, files: list[MailFile], deadline: float
-    ) -> None:
-        # The blocking matcher runs in one disposable process. Only a verified
-        # slot advances the loop, so a timeout still identifies its original file.
-        slot = 1
+    @asynccontextmanager
+    async def _scanner(
+        self, staged: int
+    ) -> AsyncIterator[Callable[[MailFile], Awaitable[str | None]]]:
+        """Check ordered slots in one child; a blocked matcher cannot stall the host."""
+        worker = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-m",
+            "jarvis._mail_scan",
+            str(staged),
+            env={},
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            pass_fds=(staged,),
+        )
         try:
-            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
-                with (
-                    _directory(self._stage) as root,
-                    _directory(str(action_id), root) as staged,
-                ):
-                    worker = await asyncio.create_subprocess_exec(
-                        sys.executable,
-                        "-I",
-                        "-m",
-                        "jarvis._mail_scan",
-                        str(staged),
-                        env={},
-                        stdin=asyncio.subprocess.PIPE,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.DEVNULL,
-                        pass_fds=(staged,),
-                    )
-                    try:
-                        assert worker.stdin is not None and worker.stdout is not None
-                        worker.stdin.write(json.dumps(self._secrets).encode() + b"\n")
-                        for slot, file in enumerate(files, 1):
-                            worker.stdin.write(
-                                f"{file.size_bytes} {file.sha256}\n".encode()
-                            )
-                            await worker.stdin.drain()
-                            if await worker.stdout.read(1) != b"+":
-                                verdict = await worker.wait()
-                                if verdict == SECRET_FOUND:
-                                    raise MailFileFailure(
-                                        FileUnavailable(slot=slot, reason="secret")
-                                    )
-                                if verdict == BYTES_CHANGED:
-                                    raise MailFileFailure(
-                                        FileUnavailable(
-                                            slot=slot, reason="digest_mismatch"
-                                        )
-                                    )
-                                raise OSError("mail file scan failed")
-                            if time.monotonic() >= deadline:
-                                raise OSError("mail file scan timed out")
-                        worker.stdin.close()
-                        if await worker.wait() != 0:
-                            raise OSError("mail file scan failed")
-                    finally:
-                        if worker.returncode is None:
-                            with suppress(ProcessLookupError):
-                                worker.kill()
-                            await finish_entered(asyncio.create_task(worker.wait()))
-        except OSError as exc:
-            raise MailFileFailure(
-                FileUnavailable(slot=slot, reason="local_io")
-            ) from exc
+            source, progress = worker.stdin, worker.stdout
+            assert source is not None and progress is not None
+            source.write(json.dumps(self._secrets).encode() + b"\n")
+
+            async def inspect(file: MailFile) -> str | None:
+                source.write(f"{file.size_bytes} {file.sha256}\n".encode())
+                await source.drain()
+                if await progress.read(1) == b"+":
+                    return None
+                verdict = await worker.wait()
+                if verdict == SECRET_FOUND:
+                    return "secret"
+                if verdict == BYTES_CHANGED:
+                    return "digest_mismatch"
+                raise OSError("mail file scan failed")
+
+            yield inspect
+            source.close()
+            if await worker.wait() != 0:
+                raise OSError("mail file scan failed")
+        finally:
+            if worker.returncode is None:
+                with suppress(ProcessLookupError):
+                    worker.kill()
+                await finish_entered(asyncio.create_task(worker.wait()))
 
     async def read(self, action_id: UUID, slot: int, expected: MailFile) -> bytes:
         if not 1 <= slot <= MAIL_MAX_FILES or expected.size_bytes > MAIL_MAX_BYTES:

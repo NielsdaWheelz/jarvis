@@ -672,13 +672,17 @@ async def bind_sources(
     records = await _originals(db, scope, grant, ids)
     callbacks = await _deliveries(db, attempt, ids)
     components: dict[str, set[str]] = {}
+    # Delivery is request-scoped and the fingerprint depends on read order.
+    verified_digests: dict[tuple[str, tuple[str, ...]], str] = {}
     for i, s in candidates:
         if s.request_id not in components:
             components[s.request_id] = set(
                 map(str, await causal_component_ids(db, (UUID(s.request_id),)))
             )
         try:
-            if not _observed(
+            key = s.request_id, tuple(s.reads)
+            digest = verified_digests.get(key)
+            if digest is None and not _observed(
                 s.reads,
                 s.request_id,
                 components[s.request_id],
@@ -690,6 +694,9 @@ async def bind_sources(
                 continue
             rows = [records[r] for r in s.reads]
             detail = project(s.kind, s.item, rows, grant, s.passage)
+            if digest is None:
+                digest = _fingerprint(rows)
+                verified_digests[key] = digest
             slots[i] = dict(
                 state="available",
                 kind=s.kind,
@@ -699,7 +706,7 @@ async def bind_sources(
                 reads=s.reads,
                 focus=detail["focus"],
                 passage=detail["coverage"]["passage"],
-                evidence_digest=_fingerprint(rows),
+                evidence_digest=digest,
             )
         except (KeyError, IndexError, TypeError, ValueError):
             continue

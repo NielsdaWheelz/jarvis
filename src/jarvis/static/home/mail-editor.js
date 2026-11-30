@@ -152,6 +152,10 @@ export function openEditor(panel, path, original, digest, request) {
     const response = await request(url, { allowServerError: true, ...options });
     const payload = await response.json().catch(() => ({}));
     const data = payload?.detail && typeof payload.detail === "object" ? payload.detail : payload;
+    if (url === sendApproval && response.status === 422 &&
+        Array.isArray(payload?.detail) && payload.detail.some((error) =>
+          error.loc?.length === 2 && error.loc[0] === "body" && error.loc[1] === "version"))
+      return { state: "version_required" };
     if (receipt && (response.ok ? !receipt(data) : response.status >= 500 &&
         !(data?.state === "failed" && typeof data.reason === "string" && data.reason)))
       throw new Error("operation receipt unavailable");
@@ -382,7 +386,11 @@ export function openEditor(panel, path, original, digest, request) {
     controls();
     notice("checking gmail…");
     try {
-      const data = await mailRequest(api);
+      const checked = kind === "send" && navigator.onLine && !document.hidden
+        ? await mailRequest(sendApproval, post({ version: "as_drafted" })) : null;
+      if (closed) return;
+      const data = !checked || checked.state === "version_required"
+        ? await mailRequest(api) : checked.draft || checked;
       if (closed) return;
       if (data.state !== "ready") {
         await held(data);
@@ -397,7 +405,7 @@ export function openEditor(panel, path, original, digest, request) {
       notice("");
       if (kind === "send" && !document.hidden) {
         phase = "idle";
-        await reviewSend();
+        await reviewSend(checked?.draft ? checked : null);
       }
     } catch (e) {
       if (!closed) notice(e.message);
@@ -406,7 +414,7 @@ export function openEditor(panel, path, original, digest, request) {
       controls();
     }
   }
-  async function reviewSend() {
+  async function reviewSend(checked = null) {
     if (closed || blocked || phase !== "idle" || picking || document.hidden)
       return;
     if (!navigator.onLine) {
@@ -426,7 +434,7 @@ export function openEditor(panel, path, original, digest, request) {
         return;
       }
       notice("loading the exact email for review…");
-      const result = await mailRequest(sendApproval, post({ version: live.version }));
+      const result = checked || await mailRequest(sendApproval, post({ version: live.version }));
       if (closed) return;
       if (document.hidden) {
         notice("review the email again before sending.");

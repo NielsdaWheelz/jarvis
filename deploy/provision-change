@@ -362,7 +362,6 @@ def main():
         if phase == "unknown":
             if not args.repair_of:
                 release_check("require_no_cutover_hold", check=True)
-                subprocess.run([HOLD, "install-guards", units], check=True)
             live = release_check(
                 "check_release_schema",
                 RELEASE,

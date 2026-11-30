@@ -64,6 +64,7 @@ from jarvis.agent_tools import (
     JobOutcome,
     JobTerminal,
     WireFailure,
+    WireJobSubmission,
     WireStartResult,
     validate_agent_failure,
     validate_agent_success,
@@ -90,6 +91,7 @@ from jarvis.messages import (
 from jarvis.ownership import Database, lock_conversation
 from jarvis.work_tools import WORK_MUTATION_IDS, validate_work_result
 from jarvis.workspace_mcp import WorkspaceError
+from jarvis.workspace_permissions import matches_workspace_email
 from jarvis.workspace_write_models import (
     CalendarWriteReceipt,
     CatalogWriteReceipt,
@@ -227,14 +229,24 @@ def _workspace_effect_targets(effect: FrozenWorkspaceWrite) -> set[str]:
         return {f"drive:{write.id}"}
     if isinstance(write, FrozenCalendar) and write.event_id is not None:
         return {f"calendar:{write.event_id}"}
+    historical_targets: set[str] = set()
     if isinstance(write, FrozenCatalogWrite):
         arguments = write.arguments()
+        calendar = arguments.get("calendarId")
+        primary_keyword = (
+            isinstance(calendar, str)
+            and calendar.isascii()
+            and calendar.lower() == "primary"
+        )
         if (
             (write.product, write.name) == ("calendar", "create_event")
-            and arguments.get("calendarId") == "primary"
+            and (primary_keyword or matches_workspace_email(calendar, effect.account))
             and "eventId" not in arguments
         ):
-            # Google allocates the event id. Omitting calendarId also selects primary.
+            # Earlier admission also accepted mixed-case spellings of "primary".
+            # The provider target is unproved, so reserve both possibilities.
+            if primary_keyword and calendar != "primary":
+                historical_targets.add(f"calendar:{calendar}")
             del arguments["calendarId"]
         if write.product == "gmail" and write.name == "update_label":
             if isinstance(label_id := arguments.get("labelId"), str) and label_id:
@@ -266,7 +278,10 @@ def _workspace_effect_targets(effect: FrozenWorkspaceWrite) -> set[str]:
         target = [write.product, write.name, arguments]
     else:
         target = write.model_dump(mode="json", exclude={"editor"})
-    return {hashlib.sha256(canonical_json_bytes(target)).hexdigest()}
+    return {
+        hashlib.sha256(canonical_json_bytes(target)).hexdigest(),
+        *historical_targets,
+    }
 
 
 class ActionStore:
@@ -734,14 +749,14 @@ class ActionStore:
 
     async def enter_delegation_submission(
         self, job_id: UUID, *, source_conversation_id: str
-    ) -> DelegationState | None:
+    ) -> bool:
         async with self.engine.begin() as connection:
             await lock_conversation(connection, source_conversation_id)
             if (
                 await connection.scalar(latest_control(source_conversation_id))
                 == "pause"
             ):
-                return None
+                return False
             stored = await require_locked_action(connection, job_id)
             state = delegation_state(stored)
             if state.outcome is not None or state.submission == "confirmed":
@@ -753,18 +768,18 @@ class ActionStore:
                 await _update_action(
                     connection, stored, result=state.model_dump(mode="json")
                 )
-            return state
+            return True
 
     async def confirm_delegation_submission(
-        self, job_id: UUID, *, terminal: JobTerminal | None
+        self, receipt: WireJobSubmission
     ) -> DelegationState:
         async with self.engine.begin() as connection:
-            stored = await require_locked_action(connection, job_id)
+            stored = await require_locked_action(connection, receipt.job_id)
             state = delegation_state(stored)
             if state.outcome is not None or state.submission != "entered":
                 raise ActionPersistenceDefect("delegation submission was not entered")
             state = state.model_copy(
-                update={"submission": "confirmed", "terminal": terminal}
+                update={"submission": "confirmed", "terminal": receipt.job_terminal}
             )
             await _update_action(
                 connection, stored, result=state.model_dump(mode="json")
@@ -784,7 +799,14 @@ class ActionStore:
             await lock_conversation(connection, source_conversation_id)
             stored = await require_locked_action(connection, job_id)
             state = delegation_state(stored)
-            if state.outcome is not None or state.submission == "unentered":
+            if (
+                state.outcome is not None
+                or state.submission == "unentered"
+                or (
+                    state.submission == "entered"
+                    and (acknowledge or outcome.state != "failed")
+                )
+            ):
                 raise ActionPersistenceDefect("delegation cannot accept an outcome")
             if terminal is not None and state.terminal not in (None, terminal):
                 raise ActionPersistenceDefect(

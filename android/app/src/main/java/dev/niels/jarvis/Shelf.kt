@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -169,11 +170,13 @@ private fun WorkRow(work: Published, history: ReadState<Work>?, toggle: () -> Un
     // a lone edition needs no disclosure: its row opens its plate (0123:174).
     val disclosure = if (many) Modifier.semantics { stateDescription = if (history != null) "expanded" else "collapsed" } else Modifier
     Column {
-        Pressable(label, { if (many) toggle() else nav.follow(route, work.title) }, Modifier.fillMaxWidth().then(disclosure),
-            copyLink = { copyLink(context, route) }) {
-            Column(Modifier.align(Alignment.CenterStart).padding(vertical = 6.dp)) {
-                BasicText(work.title, style = type.title)
-                BasicText(caps, style = type.caps)
+        key(route, many) {
+            Pressable(label, { if (many) toggle() else nav.follow(route, work.title) }, Modifier.fillMaxWidth().then(disclosure),
+                copyLink = { copyLink(context, route) }) {
+                Column(Modifier.align(Alignment.CenterStart).padding(vertical = 6.dp)) {
+                    BasicText(work.title, style = type.title)
+                    BasicText(caps, style = type.caps)
+                }
             }
         }
         if (history != null) {

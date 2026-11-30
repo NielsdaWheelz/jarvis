@@ -97,6 +97,19 @@ _CALENDAR_CREATE_FIELDS = {
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
+def matches_workspace_email(value: object, account: str | None) -> bool:
+    if not isinstance(value, str) or not account:
+        return False
+    return value.translate(_ASCII_LOWER) == account.translate(_ASCII_LOWER)
+
+
+def require_owner_calendar(calendar: object, account: str | None) -> None:
+    from jarvis.workspace_mcp import WorkspaceError
+
+    if calendar != "primary" and not matches_workspace_email(calendar, account):
+        raise WorkspaceError("participation_unverified", known_no_effect=True)
+
+
 def agent_read_only(product: str, operation: str) -> bool | None:
     if operation in _READS.get(product, ()):
         return True
@@ -143,13 +156,7 @@ def require_agent_arguments(
         return
     if arguments.keys() - _CALENDAR_CREATE_FIELDS:
         raise WorkspaceError("participation_unverified", known_no_effect=True)
-    owner = account.translate(_ASCII_LOWER) if account else None
-    calendar = arguments.get("calendarId", "primary")
-    if not isinstance(calendar, str) or calendar.translate(_ASCII_LOWER) not in {
-        "primary",
-        owner,
-    }:
-        raise WorkspaceError("participation_unverified", known_no_effect=True)
+    require_owner_calendar(arguments.get("calendarId", "primary"), account)
     if arguments.get("eventType", "DEFAULT") not in (
         "EVENT_TYPE_UNSPECIFIED",
         "DEFAULT",
@@ -188,7 +195,7 @@ def require_agent_arguments(
                         "participation_unverified", known_no_effect=True
                     )
                 member = person.get("email")
-            if not isinstance(member, str) or member.translate(_ASCII_LOWER) != owner:
+            if not matches_workspace_email(member, account):
                 raise WorkspaceError(
                     "event_has_other_participants", known_no_effect=True
                 )

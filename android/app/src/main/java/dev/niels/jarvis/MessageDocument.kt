@@ -4,7 +4,9 @@ import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.ext.gfm.tables.internal.TableBlockParser
 import org.commonmark.internal.BlockStartImpl
+import org.commonmark.node.FencedCodeBlock
 import org.commonmark.node.Image
+import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
 import org.commonmark.node.Node
 import org.commonmark.parser.IncludeSourceSpans
@@ -53,8 +55,23 @@ internal sealed interface TableSelection {
     data object Missing : TableSelection
 }
 
+private fun normalize(text: String): String = text.replace("\r\n", "\n").replace('\r', '\n')
+
+/** the first nonblank line of [text] as plain text: markdown marks dropped, every link's text kept. */
+internal fun plainTitle(text: String): String {
+    for (block in parser.parse(normalize(text)).children) {
+        val plain = when (block) {
+            is FencedCodeBlock -> block.literal
+            is IndentedCodeBlock -> block.literal
+            else -> plainText(block)
+        }
+        plain.lineSequence().map(String::trim).firstOrNull(String::isNotEmpty)?.let { return it }
+    }
+    return ""
+}
+
 internal class MessageDocument(text: String) {
-    private val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+    private val normalized = normalize(text)
     val markers = mutableSetOf<Int>()
     val root: Node
     val tables = linkedMapOf<TableBlock, Pair<Int, TableSource>>()

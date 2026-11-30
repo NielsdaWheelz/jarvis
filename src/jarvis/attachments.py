@@ -9,7 +9,7 @@ import logging
 import os
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -38,14 +38,13 @@ from jarvis.db import (
 from jarvis.home_pages import HOME_ORIGIN
 from jarvis.ownership import Database, lock_conversation
 from jarvis.read_tools import ATTACHMENT_MAX_BYTES, ReadResponse, display_descriptor
-from jarvis.workspace_history import original_workspace_reads, workspace_read_receipts
+from jarvis.workspace_history import original_workspace_reads
 from jarvis.workspace_mcp import WorkspaceError
 from jarvis.workspace_reads import (
     DownloadedMail,
     MailObservation,
     OwnerSavedDriveCopy,
     observed_download,
-    observed_workspace_file,
 )
 
 SPOOL_MAX_BYTES = 1024 * 1024 * 1024
@@ -634,41 +633,6 @@ class AttachmentStore:
             )
         except ValueError:
             return None
-
-    async def workspace_source_observed(
-        self, source: Mapping[str, object], *, account: str, grant_id: UUID
-    ) -> bool:
-        """Require the exact descriptor from a completed owner-scope Gmail read."""
-        message_id, part_id = str(source["message_id"]), str(source["part_id"])
-        async with self._database.connect() as connection:
-            rows = await connection.execute(
-                workspace_read_receipts(str(grant_id))
-                .join(
-                    native_attempt,
-                    native_invocation.c.attempt_id == native_attempt.c.id,
-                )
-                .where(
-                    native_attempt.c.conversation_id == self._scope,
-                    native_invocation.c.tool_id.in_(
-                        ("gmail.get_message", "gmail.get_draft")
-                    ),
-                    read_position.c.result["value"]["mail"]["account"].as_string()
-                    == account,
-                    read_position.c.result["value"]["mail"]["message_id"].as_string()
-                    == message_id,
-                )
-            )
-            return any(
-                observed_workspace_file(
-                    row.tool_id,
-                    row.arguments,
-                    row.value,
-                    account=account,
-                    message_id=message_id,
-                    part_id=part_id,
-                )
-                for row in rows
-            )
 
 
 def _failure(

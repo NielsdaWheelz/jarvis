@@ -67,22 +67,3 @@ def original_workspace_reads(grant_id: str) -> Select[Any]:
             read_position.c.contract["workspace_grant_id"].as_string() == grant_id,
         )
     )
-
-
-def workspace_read_receipts(
-    grant_id: str, *, require_success: bool = True
-) -> Select[Any]:
-    """A recorded reply at its own native read position on this grant."""
-    receipts = original_workspace_reads(grant_id).where(
-        native_invocation.c.reply_recorded_at.is_not(None),
-        native_invocation.c.read_position == read_position.c.position,
-        native_invocation.c.reply_receipt["type"].as_string() == "tool_result_ref",
-        native_invocation.c.reply_receipt["result_ref"].as_string()
-        == read_position.c.position,
-    )
-    if require_success:
-        return receipts.where(
-            native_invocation.c.reply_receipt["success"].as_boolean().is_(True),
-            read_position.c.result["type"].as_string() == "Success",
-        )
-    return receipts

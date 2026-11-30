@@ -1683,46 +1683,6 @@ class WorkspaceReads:
         return part
 
 
-def observed_workspace_file(
-    tool: str,
-    arguments: Mapping[str, object],
-    value: Mapping[str, object],
-    *,
-    account: str,
-    message_id: str,
-    part_id: str,
-) -> bool:
-    """Require a complete file descriptor from a successful RAW metadata receipt."""
-    if (
-        tool not in {"gmail.get_message", "gmail.get_draft"}
-        or arguments.get("section", "message") != "message"
-        or not isinstance(value.get("chunk"), dict)
-        or cast(dict[str, object], value["chunk"]).get("projection") != MIME_PROJECTION
-    ):
-        return False
-    if value.get("mail") is None:
-        return False
-    try:
-        observed = MailObservation.model_validate(value["mail"])
-    except ValueError:
-        return False
-    expected = (
-        tool == "gmail.get_message"
-        and arguments.get("message_id") == message_id
-        and observed.draft_id is None
-    ) or (
-        tool == "gmail.get_draft"
-        and arguments.get("draft_id") == observed.draft_id
-        and observed.draft_id is not None
-    )
-    return (
-        expected
-        and observed.account == account
-        and observed.message_id == message_id
-        and part_id in observed.file_selectors
-    )
-
-
 _READS: tuple[tuple[str, type[Closed], str], ...] = (
     (
         "gmail.search",

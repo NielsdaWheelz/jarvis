@@ -5,85 +5,16 @@ if [[ $# != 1 || ! "$1" =~ ^[0-9a-f]{40}$ ]]; then
   printf 'usage: deploy/provision-database FRESH_RELEASE_COMMIT\n' >&2
   exit 64
 fi
-target=dev-server-deploy
-
-ssh -T -o BatchMode=yes -o ForwardAgent=no "$target" sudo -n flock /opt/jarvis/.deploy.lock bash -s -- "$1" <<'REMOTE'
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+if [[ "$(git -C "$repo" rev-parse HEAD)" != "$1" ]]; then
+  printf 'run deploy/provision-database from a checkout of the requested release\n' >&2
+  exit 1
+fi
+ssh -T -o BatchMode=yes -o ForwardAgent=no dev-server-deploy sudo -n flock /opt/jarvis/.deploy.lock bash -s -- "$1" <<'REMOTE'
 set -euo pipefail
 release=/opt/jarvis/releases/$1
-[[ -d "$release" && ! -e /opt/jarvis/current ]]
+[[ -d "$release" && ! -e /opt/jarvis/current && ! -L /opt/jarvis/current ]]
 source "$release/deploy/release-functions"
 require_no_cutover_hold
-install -d -m 0700 -o root -g root /etc/jarvis
-files=(
-  /etc/jarvis/database-runtime.env
-  /etc/jarvis/migration.env
-)
-present=0
-for file in "${files[@]}"; do
-  if sudo -n test -e "$file"; then
-    sudo -n test -f "$file"
-    sudo -n test ! -L "$file"
-    present=$((present + 1))
-  fi
-done
-if ((present != 0 && present != ${#files[@]})); then
-  printf 'refusing partial Jarvis database credential state\n' >&2
-  exit 1
-fi
-
-if ((present == 2)) && [[ "$(sudo -n -u postgres psql -XAtd jarvis -c \
-    "SELECT count(*) FROM pg_tables WHERE schemaname='public'")" != 0 ]]; then
-  printf 'existing deployment requires the verified stopped source/target cut\n' >&2
-  exit 1
-fi
-if ((present == 0)); then
-  if sudo -n -u postgres psql -Atd postgres -c \
-    "SELECT 1 FROM pg_database WHERE datname = 'jarvis'" | grep -Fxq 1; then
-    printf 'refusing existing Jarvis database without credential state\n' >&2
-    exit 1
-  fi
-  runtime_password="$(openssl rand -hex 32)"
-  migrator_password="$(openssl rand -hex 32)"
-  sudo -n -u postgres psql -v ON_ERROR_STOP=1 -d postgres <<SQL
-CREATE ROLE jarvis_migrator LOGIN PASSWORD '$migrator_password';
-CREATE ROLE jarvis_runtime LOGIN PASSWORD '$runtime_password';
-SQL
-  sudo -n -u postgres createdb --owner=jarvis_migrator jarvis
-  sudo -n -u postgres psql -v ON_ERROR_STOP=1 -d jarvis <<'SQL'
-REVOKE ALL ON DATABASE jarvis FROM PUBLIC;
-GRANT CONNECT ON DATABASE jarvis TO jarvis_migrator, jarvis_runtime;
-CREATE EXTENSION vector;
-SQL
-
-  scratch="$(mktemp -d /tmp/jarvis-database.XXXXXX)"
-  cleanup() {
-    case "$scratch" in
-    /tmp/jarvis-database.*) rm -rf -- "$scratch" ;;
-    *) return 1 ;;
-    esac
-  }
-  trap cleanup EXIT HUP INT TERM
-  umask 077
-  printf 'JARVIS_DATABASE_URL=postgresql+psycopg://jarvis_runtime:%s@127.0.0.1:5432/jarvis\n' \
-    "$runtime_password" >"$scratch/database-runtime.env"
-  printf 'JARVIS_MIGRATION_DATABASE_URL=postgresql+psycopg://jarvis_migrator:%s@127.0.0.1:5432/jarvis\n' \
-    "$migrator_password" >"$scratch/migration.env"
-  sudo -n install -m 0600 -o root -g root \
-    "$scratch/database-runtime.env" /etc/jarvis/database-runtime.env
-  sudo -n install -m 0600 -o root -g root \
-    "$scratch/migration.env" /etc/jarvis/migration.env
-fi
-
-sudo -n chown root:root "${files[@]}"
-sudo -n chmod 0600 "${files[@]}"
-
-sudo -n -u postgres psql -Atd jarvis -c "SHOW TimeZone" | grep -Fxq UTC
-sudo -n -u postgres psql -Atd jarvis -c \
-  "SELECT extversion FROM pg_extension WHERE extname = 'vector'" | grep -Fxq 0.8.6
-for role in jarvis_migrator jarvis_runtime; do
-  sudo -n -u postgres psql -Atd postgres -c \
-    "SELECT 1 FROM pg_roles WHERE rolname = '$role' AND rolcanlogin" | grep -Fxq 1
-done
-"$release/.venv/bin/python" "$release/deploy/memory_credentials.py" bootstrap-memory-login
-printf 'Jarvis database boundary is ready.\n'
+exec "$release/.venv/bin/python" "$release/deploy/bootstrap_database.py"
 REMOTE

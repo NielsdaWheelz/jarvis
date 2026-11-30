@@ -6,7 +6,6 @@ import json
 import os
 import pwd
 import re
-import secrets
 import subprocess
 import sys
 import tempfile
@@ -83,89 +82,6 @@ def memory_identity():
     if "jarvis" not in members:
         subprocess.run(["usermod", "-aG", MEMORY_USER, "jarvis"], check=True)
     return group.gr_gid
-
-
-def postgres(statement):
-    # The installed deployment uses the local postgres administrator over peer auth.
-    return subprocess.run(
-        [
-            "sudo",
-            "-n",
-            "-u",
-            "postgres",
-            "psql",
-            "-XqAt",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-h",
-            "/var/run/postgresql",
-            "-p",
-            "5432",
-            "-d",
-            "jarvis",
-        ],
-        input=statement,
-        text=True,
-        capture_output=True,
-        check=True,
-    ).stdout.strip()
-
-
-def memory_login():
-    path = ETC / "database-memory.env"
-    prefix = "JARVIS_DATABASE_URL=postgresql+psycopg://jarvis_memory:"
-    suffix = "@127.0.0.1:5432/jarvis\n"
-    role = postgres("""
-        SELECT rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole
-               OR rolreplication OR rolbypassrls)
-               AND NOT EXISTS(SELECT FROM pg_auth_members
-                              WHERE member=r.oid OR roleid=r.oid)
-               AND NOT EXISTS(SELECT FROM pg_shdepend
-                              WHERE refclassid='pg_authid'::regclass
-                                AND refobjid=r.oid AND deptype='o')
-        FROM pg_roles r WHERE rolname='jarvis_memory';
-    """)
-    if role not in ("", "t"):
-        raise RuntimeError("memory login has unexpected authority")
-    if not path.exists():
-        if role:
-            raise RuntimeError("existing memory login has no private credential")
-        publish(path, (prefix + secrets.token_hex(32) + suffix).encode())
-    match = re.fullmatch(
-        re.escape(prefix) + r"([0-9a-f]{64})" + re.escape(suffix), path.read_text()
-    )
-    if not match or path.stat().st_mode & 0o077 or path.stat().st_uid != 0:
-        raise RuntimeError(
-            "memory login credential file has incompatible contents or permissions"
-        )
-    password = match[1]
-    if not role:
-        # The credential file commits first. A retry uses the identical password.
-        postgres(
-            f"BEGIN; SET LOCAL log_statement=none; SET LOCAL log_duration=off; "
-            f"SET LOCAL log_min_duration_statement=-1; "
-            f"CREATE ROLE jarvis_memory LOGIN PASSWORD '{password}'; "
-            "GRANT CONNECT ON DATABASE jarvis TO jarvis_memory; COMMIT;"
-        )
-    subprocess.run(
-        [
-            "psql",
-            "-XqAtw",
-            "-h",
-            "127.0.0.1",
-            "-p",
-            "5432",
-            "-U",
-            "jarvis_memory",
-            "-d",
-            "jarvis",
-            "-c",
-            "SELECT 1",
-        ],
-        env={**os.environ, "PGPASSWORD": password},
-        check=True,
-        capture_output=True,
-    )
 
 
 def split_environment(raw):
@@ -335,10 +251,7 @@ async def install_staged(stage, bootstrap):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["bootstrap-memory-login"]:
-            memory_login()
-            memory_identity()
-        elif len(sys.argv) in (2, 3) and sys.argv[2:] in ([], ["--bootstrap"]):
+        if len(sys.argv) in (2, 3) and sys.argv[2:] in ([], ["--bootstrap"]):
             asyncio.run(install_staged(Path(sys.argv[1]), bool(sys.argv[2:])))
         else:
             raise RuntimeError("invalid private state operation")

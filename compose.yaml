@@ -1,10 +1,12 @@
 services:
   postgres:
-    image: pgvector/pgvector:0.8.1-pg16@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337
+    image: pgvector/pgvector:0.8.6-pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
     environment:
       POSTGRES_DB: jarvis
-      POSTGRES_USER: jarvis_migrator
-      POSTGRES_PASSWORD: jarvis-migrator-dev
+      POSTGRES_USER: postgres
+      # initdb needs a password. local administration uses the container socket.
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      POSTGRES_PASSWORD_FILE: /proc/sys/kernel/random/uuid
       TZ: UTC
     ports:
       - "127.0.0.1:54328:5432"

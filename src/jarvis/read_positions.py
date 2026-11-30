@@ -254,9 +254,9 @@ class PostgresReadRecorder:
             current_input = validate_tool_input(
                 binding, current["proposal"]["arguments"]
             )
-            if canonical_json_bytes(
-                current_input.model_dump(mode="json")
-            ) != canonical_json_bytes(arguments):
+            argument_bytes = canonical_json_bytes(arguments)
+            current_arguments = current_input.model_dump(mode="json")
+            if canonical_json_bytes(current_arguments) != argument_bytes:
                 raise ValueError("read arguments changed after callback acceptance")
             is_search = binding.spec.id == ToolId("web.search")
             operation: JsonObject | None = None
@@ -339,7 +339,7 @@ class PostgresReadRecorder:
             )
             if not unfinished:
                 return None
-            component = set(await causal_component_ids(connection, tuple(unfinished)))
+            component = await causal_component_ids(connection, tuple(unfinished))
             if workspace_read:
                 access = native_read_at(lineage.position)
                 assert access is not None
@@ -352,7 +352,7 @@ class PostgresReadRecorder:
                     )
                     .join(read_position, original_read_position())
                     .where(
-                        *receipt_scope(lineage.permit.scope_id, tuple(component)),
+                        *receipt_scope(lineage.permit.scope_id, component),
                         native_invocation.c.id != UUID(lineage.invocation_id),
                         native_invocation.c.validation == "accepted",
                         read_position.c.state.in_(("dispatched", "uncertain")),
@@ -364,57 +364,43 @@ class PostgresReadRecorder:
                 if outstanding is not None:
                     return _paid_read_barrier(outstanding, "paid_read_outcome_unknown")
                 return None
-            rows = (
-                (
-                    await connection.execute(
-                        select(native_invocation)
-                        .join(
-                            native_attempt,
-                            native_attempt.c.id == native_invocation.c.attempt_id,
-                        )
-                        .where(
-                            native_attempt.c.conversation_id == lineage.permit.scope_id,
-                            native_invocation.c.id != UUID(lineage.invocation_id),
-                            native_invocation.c.tool_id == str(binding.spec.id),
-                            native_invocation.c.validation == "accepted",
-                        )
-                        .order_by(
-                            native_attempt.c.attempt_seq, native_invocation.c.ordinal
-                        )
-                    )
+            # The deployment owner serializes read-position writers on this connection.
+            # Fetch the immutable result after selecting its original position.
+            rows = await connection.execute(
+                select(
+                    native_invocation.c.attempt_id,
+                    native_invocation.c.frozen_contract,
+                    native_invocation.c.proposal["arguments"].label("arguments"),
+                    read_position.c.position,
+                    read_position.c.state,
+                    read_position.c.contract,
                 )
-                .mappings()
-                .all()
+                .select_from(native_invocation)
+                .join(
+                    native_attempt,
+                    native_attempt.c.id == native_invocation.c.attempt_id,
+                )
+                .outerjoin(read_position, original_read_position())
+                .where(
+                    *receipt_scope(lineage.permit.scope_id, component),
+                    native_invocation.c.id != UUID(lineage.invocation_id),
+                    native_invocation.c.tool_id == str(binding.spec.id),
+                    native_invocation.c.validation == "accepted",
+                )
+                .order_by(native_attempt.c.attempt_seq, native_invocation.c.ordinal)
             )
-            completed: DispatchCompleted | None = None
-            for invocation in rows:
-                if not component.intersection(
-                    map(UUID, invocation["proposal"]["input_ids"])
-                ):
-                    continue
-                prior_arguments = invocation["proposal"]["arguments"]
-                if not is_search and invocation["frozen_contract"] == contract:
-                    prior_input = validate_tool_input(binding, prior_arguments)
-                    prior_arguments = prior_input.model_dump(mode="json")
-                if not is_search and canonical_json_bytes(
-                    prior_arguments
-                ) != canonical_json_bytes(arguments):
-                    continue
-                position = invocation["read_position"] or "native-invocation:" + str(
-                    invocation["id"]
-                )
-                row = (
-                    (
-                        await connection.execute(
-                            select(read_position)
-                            .where(read_position.c.position == position)
-                            .with_for_update()
-                        )
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
-                if row is None or row["state"] == "prepared":
+            completed_position: str | None = None
+            for row in rows.mappings():
+                same_contract = row["frozen_contract"] == contract
+                if not is_search:
+                    prior_arguments = row["arguments"]
+                    if same_contract:
+                        prior_input = validate_tool_input(binding, prior_arguments)
+                        prior_arguments = prior_input.model_dump(mode="json")
+                    if canonical_json_bytes(prior_arguments) != argument_bytes:
+                        continue
+                position = row["position"]
+                if position is None or row["state"] == "prepared":
                     continue
                 if is_search:
                     if row["state"] == "completed":
@@ -438,25 +424,28 @@ class PostgresReadRecorder:
                     == ReplayPolicy.BilledOnce.value
                     or binding.replay_policy is ReplayPolicy.BilledOnce
                 ):
-                    return completed_tool_result(
-                        {
-                            "type": "Failure",
-                            "error": {
-                                "type": "HostRejected",
-                                "code": "paid_read_outcome_unknown"
-                                if invocation["frozen_contract"] == contract
-                                else "paid_read_contract_changed",
-                            },
-                        },
-                        HostRef(position),
+                    return _paid_read_barrier(
+                        position,
+                        "paid_read_outcome_unknown"
+                        if same_contract
+                        else "paid_read_contract_changed",
                     )
                 if (
                     row["state"] == "completed"
-                    and invocation["frozen_contract"] == contract
-                    and invocation["attempt_id"] != UUID(lineage.attempt_id)
+                    and same_contract
+                    and row["attempt_id"] != UUID(lineage.attempt_id)
                 ):
-                    completed = completed_tool_result(row["result"], HostRef(position))
-            return completed
+                    completed_position = position
+            if completed_position is None:
+                return None
+            result = (
+                await connection.execute(
+                    select(read_position.c.result).where(
+                        read_position.c.position == completed_position
+                    )
+                )
+            ).scalar_one()
+            return completed_tool_result(result, HostRef(completed_position))
 
     async def recover_budget(
         self, *, lineage: ToolDispatchLineage, budgets: BudgetState

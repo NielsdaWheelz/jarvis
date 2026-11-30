@@ -25,6 +25,7 @@ from google.auth.exceptions import GoogleAuthError
 from jarvis._atomic_json import read_private_json
 from jarvis.workspace_mcp import (
     DRIVE_SCOPE,
+    GMAIL_ATTACHMENT_READ_SCOPE,
     SCOPES,
     SHEETS_READ_SCOPES,
     WorkspaceError,
@@ -43,7 +44,11 @@ ENROLLMENT_SCOPES = SCOPES | IDENTITY_SCOPES
 _AGENT_SCOPES = ENROLLMENT_SCOPES | {DRIVE_SCOPE}
 # Existing credentials can still carry the retired draft-disposal scope.
 _LEGACY_GMAIL_TRASH_SCOPE = "https://www.googleapis.com/auth/gmail.messages.delete"
-_AGENT_GRANTED_SCOPES = _AGENT_SCOPES | SHEETS_READ_SCOPES | {_LEGACY_GMAIL_TRASH_SCOPE}
+_AGENT_GRANTED_SCOPES = (
+    _AGENT_SCOPES
+    | SHEETS_READ_SCOPES
+    | {_LEGACY_GMAIL_TRASH_SCOPE, GMAIL_ATTACHMENT_READ_SCOPE}
+)
 type HumanWorkspaceProduct = Literal["gmail", "drive"]
 OWNER_DRAFT_SCOPES = IDENTITY_SCOPES | {"https://www.googleapis.com/auth/gmail.compose"}
 _HUMAN_SCOPES = {
@@ -290,7 +295,7 @@ async def exchange_workspace_code(
 
 async def enroll_workspace(
     manager: GoogleTokenManager,
-    client_file: Path,
+    client_file: Path | None,
     *,
     expected_email: str,
     pending_label_id: str | None,
@@ -298,43 +303,59 @@ async def enroll_workspace(
     confirm: Callable[[str], bool],
     show_url: Callable[[str], None],
     drive: bool = False,
+    gmail_attachments: bool = False,
 ) -> WorkspaceEnrollment:
     """Run at the approved stopped installation on an operator-owned loopback;
     the caller displays the URL and scopes privately. Never print a returned code.
     """
-    export = read_private_json(client_file)
     product = manager.human_product
     if (
-        export is None
-        or set(export) != {"installed"}
-        or (product is not None) != (expected_subject is not None)
-        or (product is not None and (pending_label_id is not None or drive))
+        (product is not None) != (expected_subject is not None)
+        or (
+            product is not None
+            and (pending_label_id is not None or drive or gmail_attachments)
+        )
         or not valid_pending_label(pending_label_id)
         or not re.fullmatch(r"[^@\s]+@[^@\s]+", expected_email)
     ):
         raise WorkspaceError("grant_unavailable")
-    client = _object(export["installed"])
-    client_id = _text(client, "client_id")
-    secret = _text(client, "client_secret")
-    project = _text(client, "project_id")
-    if not manager.matches_client(project, client_id, secret):
+    previous = manager.enrollment() if drive or gmail_attachments else None
+    if previous is not None and (
+        previous.account.casefold() != expected_email.casefold()
+        or pending_label_id not in (None, previous.pending_label_id)
+    ):
         raise WorkspaceError("grant_unavailable")
+    if client_file is not None:
+        export = read_private_json(client_file)
+        if export is None or set(export) != {"installed"}:
+            raise WorkspaceError("grant_unavailable")
+        client = _object(export["installed"])
+        client_id = _text(client, "client_id")
+        project = _text(client, "project_id")
+        if not manager.matches_client(
+            project, client_id, _text(client, "client_secret")
+        ):
+            raise WorkspaceError("grant_unavailable")
+    elif previous is not None and gmail_attachments:
+        # The stopped operator already owns this enrolled client's token exchange.
+        project, client_id = previous.project_id, manager.client_id
+    else:
+        raise WorkspaceError("oauth_client_file_required")
     copy = _APPROVAL_COPY if product is None else _HUMAN_COPY[product]
     scopes = ENROLLMENT_SCOPES if product is None else _HUMAN_SCOPES[product]
+    if previous is not None:
+        scopes = previous.scopes
     if drive:
-        previous = manager.enrollment()
-        if previous is None:
-            scopes = _AGENT_SCOPES
-        else:
-            if (
-                previous.account.casefold() != expected_email.casefold()
-                or pending_label_id not in (None, previous.pending_label_id)
-            ):
-                raise WorkspaceError("grant_unavailable")
-            scopes = previous.scopes | {DRIVE_SCOPE}
+        scopes = scopes | {DRIVE_SCOPE}
         copy += (
             " google grants account-wide drive access, including docs. "
             "jarvis uses the supported drive and docs agent operations."
+        )
+    if gmail_attachments:
+        scopes = scopes | {GMAIL_ATTACHMENT_READ_SCOPE}
+        copy += (
+            " google grants read-only access to your entire mailbox. "
+            "jarvis uses this additional permission to read selected gmail attachments."
         )
     if _LEGACY_GMAIL_TRASH_SCOPE in scopes:
         copy += (
@@ -430,5 +451,7 @@ async def enroll_workspace(
         expected_email=expected_email,
         pending_label_id=pending_label_id,
         incremental_drive=drive,
+        gmail_attachments=gmail_attachments,
+        extending_grant=previous,
         expected_subject=expected_subject,
     )

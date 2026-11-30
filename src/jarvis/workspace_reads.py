@@ -96,12 +96,34 @@ NATIVE_MESSAGE_FORMATS = {
 }
 
 
-def message_format(section: str) -> str:
+def message_format(
+    section: str, *, gmail_attachments: bool = False, part_id: str | None = None
+) -> str:
+    # Original MIME receipts are reopened through the same representation.
+    if (
+        section == "attachment"
+        and gmail_attachments
+        and not (part_id or "").startswith("mime1.")
+    ):
+        return "PLAIN_TEXT"
     if section == "text":
         return "PLAIN_TEXT"
     if section in {"raw", "message", "body_part", "attachment"}:
         return "RAW"
     return NATIVE_MESSAGE_FORMATS[section]
+
+
+def gmail_attachment_part_id(selector: str) -> str:
+    if not selector.startswith("gmail1."):
+        return selector
+    part_id, _, signature = selector.removeprefix("gmail1.").rpartition(".")
+    if (
+        not part_id
+        or len(signature) != 64
+        or any(c not in "0123456789abcdef" for c in signature)
+    ):
+        raise WorkspaceError("source_changed")
+    return part_id
 
 
 def message_projection(section: str) -> str:
@@ -405,6 +427,7 @@ class AttachmentMetadata(Closed):
 
 
 class DownloadedMail(Closed):
+    source: Literal["workspace_raw", "gmail_attachment_api"] = "workspace_raw"
     part_id: GoogleId
     provider_part_id: GoogleId
     name: str
@@ -768,6 +791,7 @@ class WorkspaceReads:
         access: Callable[[], WorkspaceReadAccess],
         subject: str | None = None,
         drive_materialize: DriveMaterialize | None = None,
+        has_attachment_scope: Callable[[], bool] = lambda: False,
         saved_gmail_files: Callable[
             [str, str, str, tuple[str, ...]], Awaitable[dict[str, OwnerSavedDriveCopy]]
         ]
@@ -780,8 +804,13 @@ class WorkspaceReads:
             access,
         )
         self.subject = subject
+        self._has_attachment_scope = has_attachment_scope
         self._materialize = drive_materialize
         self._saved_gmail_files = saved_gmail_files
+
+    @property
+    def gmail_attachments(self) -> bool:
+        return self.client.foreground_endpoint == "v1" and self._has_attachment_scope()
 
     async def _call(
         self,
@@ -1424,7 +1453,12 @@ class WorkspaceReads:
     ) -> Page:
         draft_id = value.draft_id if isinstance(value, Draft) else None
         identifier = value.message_id if isinstance(value, Message) else value.draft_id
-        format_name = message_format(value.section)
+        format_name = message_format(
+            value.section,
+            gmail_attachments=self.gmail_attachments,
+            part_id=value.part_id,
+        )
+        direct = value.section == "attachment" and format_name == "PLAIN_TEXT"
         wire = await self._call(
             tool,
             value.model_dump(mode="json"),
@@ -1461,7 +1495,25 @@ class WorkspaceReads:
         mail = None
         missing_body = False
         body: object
-        if format_name != "RAW":
+        if direct:
+            assert value.part_id is not None
+            access = self.access()
+            target: dict[str, object] = {
+                "messageId": mid,
+                "partId": gmail_attachment_part_id(value.part_id),
+            }
+
+            async def check() -> None:
+                await access.before_send(
+                    tool,
+                    value.model_dump(mode="json"),
+                    "gmail",
+                    "get_attachment",
+                    target,
+                )
+
+            body = await self._attachment_part(wire, mid, value.part_id, check)
+        elif format_name != "RAW":
             if value.section in NATIVE_MESSAGE_FORMATS and "raw" in wire:
                 raise WorkspaceError("invalid_response")
             envelope = Envelope.from_wire(wire)
@@ -1524,40 +1576,37 @@ class WorkspaceReads:
                 raise WorkspaceError("partial") from None
             except (ValueError, LookupError, RecursionError, OverflowError):
                 raise WorkspaceError("raw_unavailable") from None
-            if isinstance(body, MailPart):
-                if self._materialize is None:
-                    raise WorkspaceError("scratch_unavailable")
-                assert body.content is not None and body.sha256 is not None
-                with io.BytesIO(body.content) as stream:
-                    try:
-                        path = await self._materialize(
-                            stream, len(body.content), body.sha256
-                        )
-                    except (OSError, ValueError):
-                        raise WorkspaceError("scratch_unavailable") from None
-                return Page(
-                    mail=observed.model_copy(
-                        update={"file_selectors": [body.selector]}
-                    ),
-                    attachment=DownloadedMail(
-                        part_id=body.selector,
-                        provider_part_id=body.provider_part_id,
-                        name=str(body.describe()["filename"] or "attachment"),
-                        mime=body.media_type,
-                        size=len(body.content),
-                        sha256=body.sha256,
-                        path=str(path),
-                        download_url=mail_download_url(
-                            UUID(self.access().invocation_id)
-                        ),
-                    ),
-                    coverage=Coverage(
-                        state="complete_visible",
-                        visibility=self.client.foreground_endpoint,
-                    ),
-                    observed_at=now,
-                    link=link,
-                )
+        if isinstance(body, MailPart):
+            if self._materialize is None:
+                raise WorkspaceError("scratch_unavailable")
+            assert body.content is not None and body.sha256 is not None
+            with io.BytesIO(body.content) as stream:
+                try:
+                    path = await self._materialize(
+                        stream, len(body.content), body.sha256
+                    )
+                except (OSError, ValueError):
+                    raise WorkspaceError("scratch_unavailable") from None
+            return Page(
+                mail=observed.model_copy(update={"file_selectors": [body.selector]}),
+                attachment=DownloadedMail(
+                    source="gmail_attachment_api" if direct else "workspace_raw",
+                    part_id=body.selector,
+                    provider_part_id=body.provider_part_id,
+                    name=str(body.describe()["filename"] or "attachment"),
+                    mime=body.media_type,
+                    size=len(body.content),
+                    sha256=body.sha256,
+                    path=str(path),
+                    download_url=mail_download_url(UUID(self.access().invocation_id)),
+                ),
+                coverage=Coverage(
+                    state="complete_visible",
+                    visibility=self.client.foreground_endpoint,
+                ),
+                observed_at=now,
+                link=link,
+            )
         projection = await joined_thread(
             GoogleProjection.create,
             source,
@@ -1628,6 +1677,56 @@ class WorkspaceReads:
             link=link,
         )
 
+    async def _attachment_part(
+        self, wire: dict[str, Any], message_id: str, selector: str, before_send: Fence
+    ) -> MailPart:
+        if self.grant_id is None or self.account is None or not self.gmail_attachments:
+            raise WorkspaceError("scope_missing")
+        if wire.get("id") != message_id:
+            raise WorkspaceError("source_changed")
+        bound = selector.startswith("gmail1.")
+        part_id = gmail_attachment_part_id(selector)
+        try:
+            rows = [r for r in _rows(wire, "attachments") if r.get("partId") == part_id]
+        except ValueError:
+            raise WorkspaceError("invalid_response") from None
+        if not part_id or len(rows) != 1:
+            raise WorkspaceError("source_changed")
+        row = rows[0]
+        filename, mime = row.get("filename"), row.get("mimeType")
+        if any(v is not None and not isinstance(v, str) for v in (filename, mime)):
+            raise WorkspaceError("invalid_response")
+        kind = mime or "application/octet-stream"
+        try:
+            display_descriptor(filename, kind, None)
+        except ValueError:
+            raise WorkspaceError("invalid_response") from None
+        data = await self.client.gmail_attachment(
+            message_id,
+            part_id,
+            grant_id=self.grant_id,
+            account=self.account,
+            before_send=before_send,
+        )
+        digest = hashlib.sha256(data).hexdigest()
+        signature = _digest(
+            [
+                str(self.grant_id),
+                self.account,
+                message_id,
+                part_id,
+                filename,
+                kind,
+                digest,
+            ]
+        )
+        receipt = f"gmail1.{part_id}.{signature}"
+        if (bound and selector != receipt) or len(receipt) > 1024:
+            raise WorkspaceError("source_changed")
+        return MailPart(
+            receipt, part_id, filename, kind, None, data, True, digest, None
+        )
+
     async def original(
         self, source: dict[str, object], *, invocation_id: str, before_send: Fence
     ) -> MailPart:
@@ -1639,6 +1738,19 @@ class WorkspaceReads:
         ):
             raise WorkspaceError("source_changed")
         selector = str(source["part_id"])
+        message_id = str(source["message_id"])
+        if selector.startswith("gmail1."):
+            if not self.gmail_attachments:
+                raise WorkspaceError("scope_missing")
+            wire = await self.client.call(
+                "gmail",
+                "get_message",
+                {"messageId": message_id, "messageFormat": "PLAIN_TEXT"},
+                grant_id=grant,
+                invocation_id=invocation_id,
+                before_send=before_send,
+            )
+            return await self._attachment_part(wire, message_id, selector, before_send)
         segments = selector.split(".")
         draft_id = None
         if len(segments) > 3 and segments[1].startswith("d"):
@@ -1649,7 +1761,6 @@ class WorkspaceReads:
                 ).decode()
             except ValueError:
                 raise WorkspaceError("source_changed") from None
-        message_id = str(source["message_id"])
         wire = await self.client.call(
             "gmail",
             "get_message" if draft_id is None else "get_draft",
@@ -1749,7 +1860,9 @@ _READS: tuple[tuple[str, type[Closed], str], ...] = (
         "section=attachment takes a file part_id from the envelope or MIME manifest. "
         "limit sizes inline pages. If Google supplies the attachment, it returns the "
         "whole file at an attempt-local path and a private owner download link. "
-        "When Google cannot produce RAW, the owner can attach a copy to chat for "
+        "With Gmail attachment access, select an envelope part_id to fetch its bytes "
+        "directly. A MIME manifest selector reopens the original MIME file. "
+        "The owner can also attach a copy to chat for "
         "submission.open. minimal, metadata_only, full_content and unspecified return "
         "Google's selected fields as JSON. full_content includes all returned file "
         "metadata. Continue paged sections with offset and digest.",
@@ -1877,7 +1990,9 @@ def workspace_read_families(
                         diagnostics.update(service=service, operation=operation)
                         if isinstance(value, Draft | Message):
                             diagnostics["representation"] = message_format(
-                                value.section
+                                value.section,
+                                gmail_attachments=reads.gmail_attachments,
+                                part_id=value.part_id,
                             ).lower()
                     raise DeclaredToolFailure(
                         Failure.model_validate(
@@ -1891,7 +2006,11 @@ def workspace_read_families(
             spec=spec,
             execute=Available(execute),
             replay_policy=ReplayPolicy.BilledOnce,
-            implementation_revision=f"jarvis-{name.replace('.', '-')}-workspace-v2",
+            implementation_revision=(
+                "jarvis-gmail-get_message-workspace-v3"
+                if name == "gmail.get_message"
+                else f"jarvis-{name.replace('.', '-')}-workspace-v2"
+            ),
             policy_epoch=PolicyEpoch("jarvis-workspace-read-v3"),
             policy_inputs={
                 "authority": "host-bound-workspace-read",

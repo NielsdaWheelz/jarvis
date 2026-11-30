@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import tempfile
@@ -12,7 +14,33 @@ from typing import BinaryIO
 from llm_tools.content import fit_text_chunk, projection_digest
 from llm_tools.schema import JsonObject
 
-from jarvis.read_tools import GOOGLE_OUTPUT_BYTES
+from jarvis.read_tools import ATTACHMENT_MAX_BYTES, GOOGLE_OUTPUT_BYTES
+
+
+class ProviderContentTooLarge(ValueError):
+    pass
+
+
+class OriginalTooLarge(ProviderContentTooLarge):
+    """The selected decoded original exceeds its admitted byte bound."""
+
+
+def decode_gmail_body(
+    data: str, *, maximum: int | None = ATTACHMENT_MAX_BYTES
+) -> bytes:
+    if maximum is not None and len(data) > (maximum + 2) // 3 * 4:
+        raise OriginalTooLarge
+    try:
+        decoded = base64.b64decode(
+            (data + "=" * (-len(data) % 4)).encode("ascii"),
+            altchars=b"-_",
+            validate=True,
+        )
+    except (UnicodeEncodeError, binascii.Error, ValueError) as exc:
+        raise ValueError("Gmail MIME data is malformed") from exc
+    if maximum is not None and len(decoded) > maximum:
+        raise OriginalTooLarge
+    return decoded
 
 
 @dataclass(frozen=True, slots=True)

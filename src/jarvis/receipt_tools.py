@@ -264,7 +264,11 @@ def _entry(row: RowMapping, result: dict[str, Any] | None) -> Entry:
             and row["implementation_revision"]
             in {
                 "jarvis-" + str(row["tool_id"]).replace(".", "-") + suffix
-                for suffix in ("-workspace-v1", "-workspace-v2")
+                for suffix in (
+                    ("-workspace-v1", "-workspace-v2", "-workspace-v3")
+                    if row["tool_id"] == "gmail.get_message"
+                    else ("-workspace-v1", "-workspace-v2")
+                )
             }
             and row["tool_id"]
             in {

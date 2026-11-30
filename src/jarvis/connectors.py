@@ -31,8 +31,10 @@ from pydantic import ValidationError
 
 from jarvis._atomic_json import read_private_json, replace_private_json
 from jarvis._thread_io import joined_thread
+from jarvis.google_content import OriginalTooLarge as OriginalTooLarge
+from jarvis.google_content import ProviderContentTooLarge as _ProviderTooLarge
+from jarvis.google_content import decode_gmail_body as decode_gmail_body
 from jarvis.read_tools import (
-    ATTACHMENT_MAX_BYTES,
     PLACE_DETAILS_FIELD_MASK,
     PLACES_API_BASE_URL,
     PLACES_SEARCH_FIELD_MASK,
@@ -63,6 +65,7 @@ from jarvis.workspace_enrollment import (
 from jarvis.workspace_mcp import (
     ARRIVAL_SCOPES,
     DRIVE_SCOPE,
+    GMAIL_ATTACHMENT_READ_SCOPE,
     SHEETS_READ_SCOPES,
     WorkspaceCredential,
     WorkspaceError,
@@ -120,14 +123,6 @@ class _ProviderResponseTooLarge(ConnectorFailure):
     def __init__(self, *, attempts: int, status: int) -> None:
         super().__init__("provider_response_too_large", attempts=attempts)
         self.status = status
-
-
-class _ProviderTooLarge(ValueError):
-    pass
-
-
-class OriginalTooLarge(_ProviderTooLarge):
-    """The selected decoded original exceeds its admitted byte bound."""
 
 
 def _b64decode(value: str) -> bytes:
@@ -225,6 +220,10 @@ class GoogleTokenManager:
         self._expires_at: datetime | None = None
         self._force_refresh = False
         self._refresh_lock = asyncio.Lock()
+
+    @property
+    def client_id(self) -> str:
+        return self._client_id
 
     def matches_client(self, project: str, client_id: str, client_secret: str) -> bool:
         return (project, client_id, client_secret) == (
@@ -344,6 +343,8 @@ class GoogleTokenManager:
         expected_email: str,
         pending_label_id: str | None,
         incremental_drive: bool = False,
+        gmail_attachments: bool = False,
+        extending_grant: WorkspaceEnrollment | None = None,
         expected_subject: str | None = None,
     ) -> WorkspaceEnrollment:
         installation = self._installation
@@ -353,12 +354,19 @@ class GoogleTokenManager:
             or (self.human_product is not None) != (expected_subject is not None)
             or (
                 self.human_product is not None
-                and (pending_label_id is not None or incremental_drive)
+                and (
+                    pending_label_id is not None
+                    or incremental_drive
+                    or gmail_attachments
+                )
             )
             or not valid_pending_label(pending_label_id)
         ):
             raise WorkspaceError("grant_unavailable")
         async with self._refresh_lock:
+            previous = self.enrollment()
+            if extending_grant is not None and previous != extending_grant:
+                raise WorkspaceError("grant_unavailable")
             tokens = await exchange_workspace_code(
                 self._client,
                 client_id=self._client_id,
@@ -372,18 +380,21 @@ class GoogleTokenManager:
             )
             if expected_subject is not None and tokens.subject != expected_subject:
                 raise WorkspaceError("oauth_enrollment_identity_changed")
-            if incremental_drive and DRIVE_SCOPE not in tokens.scopes:
+            additions: set[str] = set()
+            if incremental_drive:
+                additions.add(DRIVE_SCOPE)
+            if gmail_attachments:
+                additions.add(GMAIL_ATTACHMENT_READ_SCOPE)
+            if not additions <= tokens.scopes:
                 raise WorkspaceError("scope_missing")
-            if (
-                not incremental_drive
-                and self.human_product is None
-                and not tokens.scopes
-                <= ENROLLMENT_SCOPES | (SHEETS_READ_SCOPES - {DRIVE_SCOPE})
-            ):
-                raise WorkspaceError("oauth_token_scope_invalid")
-            previous = self.enrollment()
+            if self.human_product is None and (previous is None or not additions):
+                allowed = ENROLLMENT_SCOPES | additions
+                if not gmail_attachments:
+                    allowed |= SHEETS_READ_SCOPES - {DRIVE_SCOPE}
+                if not tokens.scopes <= allowed:
+                    raise WorkspaceError("oauth_token_scope_invalid")
             account = tokens.account
-            if incremental_drive and previous is not None:
+            if additions and previous is not None:
                 if pending_label_id not in (None, previous.pending_label_id):
                     raise WorkspaceError("grant_unavailable")
                 if (tokens.subject, tokens.account.casefold()) != (
@@ -391,10 +402,17 @@ class GoogleTokenManager:
                     previous.account.casefold(),
                 ):
                     raise WorkspaceError("oauth_enrollment_identity_changed")
-                if (
-                    tokens.scopes - SHEETS_READ_SCOPES
-                    != previous.scopes - SHEETS_READ_SCOPES
-                ):
+                expected_scopes = previous.scopes | additions
+                if gmail_attachments:
+                    # An attachment upgrade must preserve every existing permission.
+                    scopes_changed = tokens.scopes != expected_scopes
+                else:
+                    # Drive enrollment already supports Google's accepted Sheets scopes.
+                    scopes_changed = (
+                        tokens.scopes - SHEETS_READ_SCOPES
+                        != expected_scopes - SHEETS_READ_SCOPES
+                    )
+                if scopes_changed:
                     raise WorkspaceError("oauth_enrollment_scopes_changed")
                 account = previous.account
                 pending_label_id = previous.pending_label_id
@@ -601,10 +619,12 @@ class GoogleTokenManager:
                     )
                 except ValueError:
                     raise _GoogleRefreshRejected("Google OAuth scope changed") from None
+                optional_scopes = SHEETS_READ_SCOPES | {GMAIL_ATTACHMENT_READ_SCOPE}
                 if (
-                    refreshed_scopes - SHEETS_READ_SCOPES
-                    != current.scopes - SHEETS_READ_SCOPES
-                    or DRIVE_SCOPE in refreshed_scopes - current.scopes
+                    refreshed_scopes - optional_scopes
+                    != current.scopes - optional_scopes
+                    or (refreshed_scopes - current.scopes)
+                    & {DRIVE_SCOPE, GMAIL_ATTACHMENT_READ_SCOPE}
                 ):
                     raise _GoogleRefreshRejected("Google OAuth scope changed")
         except GoogleCredentialDefect:
@@ -1034,24 +1054,6 @@ def parse_google_instant(value: str) -> datetime:
         return parsed.astimezone(UTC)
     except OverflowError:
         raise _ProviderTooLarge from None
-
-
-def decode_gmail_body(
-    data: str, *, maximum: int | None = ATTACHMENT_MAX_BYTES
-) -> bytes:
-    if maximum is not None and len(data) > (maximum + 2) // 3 * 4:
-        raise OriginalTooLarge
-    try:
-        decoded = base64.b64decode(
-            (data + "=" * (-len(data) % 4)).encode("ascii"),
-            altchars=b"-_",
-            validate=True,
-        )
-    except (UnicodeEncodeError, binascii.Error, ValueError) as exc:
-        raise ValueError("Gmail MIME data is malformed") from exc
-    if maximum is not None and len(decoded) > maximum:
-        raise OriginalTooLarge
-    return decoded
 
 
 def _place(value: object) -> Place:

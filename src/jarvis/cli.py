@@ -892,6 +892,7 @@ async def workspace_operator(settings: Settings, arguments: argparse.Namespace) 
                     expected_email=arguments.email,
                     pending_label_id=arguments.label,
                     drive=arguments.drive,
+                    gmail_attachments=arguments.gmail_attachments,
                     confirm=lambda text: input(f"{text}\ntype yes: ") == "yes",
                     show_url=print,
                 )
@@ -1802,10 +1803,19 @@ def _parser() -> argparse.ArgumentParser:
     enrollment = commands.add_parser(
         "workspace-enroll", help="enroll a workspace grant while stopped"
     )
-    enrollment.add_argument("--client", required=True, type=Path)
+    enrollment.add_argument(
+        "--client",
+        type=Path,
+        help="desktop client setup file (required for initial enrollment)",
+    )
     enrollment.add_argument("--email", required=True)
     enrollment.add_argument("--label")
     enrollment.add_argument("--drive", action="store_true")
+    enrollment.add_argument(
+        "--gmail-attachments",
+        action="store_true",
+        help="request mailbox read-only access for selected attachments",
+    )
     commands.add_parser(
         "workspace-disconnect",
         help="invalidate the local workspace grant while stopped",

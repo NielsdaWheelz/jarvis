@@ -497,6 +497,7 @@ async def _originals(
     from jarvis.workspace_history import original_workspace_reads
 
     n, p = native_invocation.c, read_position.c
+    revision = n.frozen_contract["implementation_revision"].as_string()
     query = (
         original_workspace_reads(str(grant.grant_id))
         .join(native_attempt, native_attempt.c.id == n.attempt_id)
@@ -504,13 +505,15 @@ async def _originals(
             native_attempt.c.conversation_id == scope,
             n.id.in_(ids),
             n.tool_id.in_(_SOURCE_TOOLS),
-            n.frozen_contract["implementation_revision"]
-            .as_string()
-            .in_(
-                [
-                    "jarvis-" + func.replace(n.tool_id, ".", "-") + revision
-                    for revision in ("-workspace-v1", "-workspace-v2")
-                ]
+            or_(
+                revision.in_(
+                    [
+                        "jarvis-" + func.replace(n.tool_id, ".", "-") + suffix
+                        for suffix in ("-workspace-v1", "-workspace-v2")
+                    ]
+                ),
+                (n.tool_id == "gmail.get_message")
+                & (revision == "jarvis-gmail-get_message-workspace-v3"),
             ),
             p.result["type"].as_string() == "Success",
         )

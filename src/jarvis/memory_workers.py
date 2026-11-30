@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from time import perf_counter
 from typing import cast
 from uuid import UUID, uuid4
@@ -516,11 +516,11 @@ class DreamerWorker:
         if nightly:
             # A UTC offset is less than a day. Start at the last possible
             # nominal date and compare resolved instants across clock changes.
-            day = as_of.astimezone(UTC).date() + timedelta(days=1)
-            while (
-                occurrence := resolve_civil(day, self.nightly_time, self.timezone)
-            ) > as_of:
+            bound = as_of.astimezone(UTC)
+            day = date.fromordinal(min(bound.toordinal() + 1, date.max.toordinal()))
+            while datetime.combine(day, self.nightly_time, self.timezone) > bound:
                 day -= timedelta(days=1)
+            occurrence = resolve_civil(day, self.nightly_time, self.timezone)
         async with self.memory.database.connect() as connection:
             control = await connection.scalar(control_query)
             if occurrence is not None:

@@ -245,14 +245,15 @@ def _workspace_effect_targets(effect: FrozenWorkspaceWrite) -> set[str]:
             if isinstance(identifier := arguments.get(name), str) and identifier:
                 targets.add(f"{product}:{identifier}")
                 break
-        # A copy reads its source and creates a distinct destination.
-        if (
-            write.product == "drive"
-            and write.name in ("create_file", "copy_file")
-            and isinstance(destination := arguments.get("pregeneratedId"), str)
-            and destination
-        ):
-            targets.add(f"drive:{destination}")
+        destination_field = {
+            ("drive", "create_file"): "pregeneratedId",
+            ("drive", "copy_file"): "pregeneratedId",
+            ("sheets", "copy_sheet_to_another_spreadsheet"): "destinationSpreadsheetId",
+        }.get((write.product, write.name))
+        if destination_field is not None:
+            destination = arguments.get(destination_field)
+            if isinstance(destination, str) and destination:
+                targets.add(f"drive:{destination}")
         if targets:
             return targets
         target = [write.product, write.name, arguments]

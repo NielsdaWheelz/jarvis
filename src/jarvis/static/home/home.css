@@ -5,6 +5,8 @@
   color-scheme: light dark;
   --paper: light-dark(#f4f2ec, #191b19);
   --rail: light-dark(#fbfaf6, #20221f);
+  --stock: light-dark(#edeae2, #121413);
+  --hand: light-dark(#2b4fb0, #adc0fa);
   --ink: light-dark(#252621, #f3f2e8);
   --muted: light-dark(#64675f, #acafa5);
   --line: light-dark(#d8d9ce, #42453e);
@@ -78,6 +80,7 @@ a {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
 }
 #sidebar {
   --text: Charter, Georgia, serif;
@@ -86,6 +89,8 @@ a {
   --gutter: 1.5rem;
   --end: 1rem;
   --u: .75rem;
+  --dateline: 3.5rem;
+  --leader: linear-gradient(to right, var(--muted) 1px, transparent 1px) left bottom / 4px 1px repeat-x;
   --body-weight: 400;
   font-family: var(--text);
   font-optical-sizing: auto;
@@ -139,7 +144,6 @@ a {
   color: var(--ink);
 }
 #location,
-.stamp,
 .secondary {
   color: var(--muted);
 }
@@ -312,9 +316,6 @@ a {
 .new-boundary.dry::before {
   border-color: var(--line);
 }
-.new-boundary button {
-  padding: 0.1rem 0.25rem;
-}
 #chat-ledge {
   display: flex;
   justify-content: space-between;
@@ -324,12 +325,11 @@ a {
   border-top: 1px solid var(--line);
   font: italic 1.06rem/1.25 var(--display);
 }
-#chat-ledge button {
+#sidebar #chat-ledge button {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  border-color: transparent;
-  padding: 0.25rem;
+  padding-block: .25rem;
 }
 #chat-ledge .owed {
   margin-inline-start: auto;
@@ -388,7 +388,6 @@ a {
 #sidebar button:disabled { opacity: 1; }
 #sidebar #send:not(:disabled) { color: var(--ink); }
 #sidebar #chat-ledge .owed:not([aria-disabled="true"]) { color: var(--rubric); }
-#sidebar #chat-ledge button { padding-block: .25rem; }
 
 #composer {
   position: relative;
@@ -525,8 +524,8 @@ a {
 }
 @media (max-width: 720px) {
   .bar {
-    gap: 0.45rem;
-    padding-inline: 0.65rem;
+    gap: .35rem .6rem;
+    padding: .4rem .65rem;
   }
   body {
     display: block;
@@ -549,9 +548,6 @@ a {
   }
   #sidebar-open {
     display: block;
-  }
-  #message {
-    font-size: 1rem;
   }
 }
 #object {
@@ -747,7 +743,6 @@ a {
   border: 0;
   gap: 0.75rem;
 }
-.mail-fields[hidden] { display: none; }
 .mail-fields label, .mail-choices label {
   display: block;
   font-size: 1rem;
@@ -780,32 +775,13 @@ a {
 #draft-revision :is(button,input,summary) { min-height: 48px; }
 #draft-revision input[type=checkbox] { min-height: 1em; }
 #draft-revision li { overflow-wrap: anywhere; }
-#draft-revision [hidden] { display: none; }
 #canvas:has(#draft-revision) { padding-bottom: env(safe-area-inset-bottom); }
 
-@media (max-width: 720px) {
-  #workspace > .bar {
-    height: auto;
-    min-height: 3.9rem;
-    flex-wrap: wrap;
-    gap: .35rem .6rem;
-    padding: .4rem .65rem;
-  }
-}
-
 .chat-markdown { min-width: 0; overflow-wrap: anywhere; }
-.chat-markdown :is(p, ul, ol, blockquote, pre, .chat-table) { margin-block: .45rem; }
-.chat-markdown :is(h1, h2, h3, h4, h5, h6) { margin: .85em 0 .3em; line-height: 1.2; }
-.chat-markdown h1 { font-size: 1.4em; }
-.chat-markdown h2 { font-size: 1.22em; }
-.chat-markdown h3 { font-size: 1.1em; }
-.chat-markdown :is(ul, ol) { padding-inline-start: 1.6em; }
-.chat-markdown blockquote { margin-inline: 0; border-inline-start: 2px solid var(--line); padding-inline-start: .7em; }
-.chat-markdown pre, .table-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
-.chat-markdown pre { white-space: pre; }
+.chat-table { margin-block: .45rem; }
+.table-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
 .chat-markdown th, .chat-markdown td { text-align: start; vertical-align: top; padding: .4em .6em; border-block-end: 1px solid var(--line); max-width: 32ch; }
 .chat-markdown table { border-collapse: collapse; width: max-content; }
-.chat-table > a { display: inline-block; margin-block: .3em; }
 #messages .chat-markdown {
   font: var(--body-weight) 1rem/1.5rem var(--text);
   font-variant-numeric: oldstyle-nums proportional-nums;
@@ -839,17 +815,25 @@ a {
 #messages .chat-markdown a[href] { color: var(--ink); text-decoration: underline 1px var(--accent); }
 #messages .chat-markdown blockquote {
   font: 400 1rem/1.5rem var(--text);
+  margin-inline: 0;
+  padding-inline-start: .7em;
   border-inline-start: 1px solid var(--muted);
 }
 #messages .chat-markdown :is(pre, code) {
   font: normal .86em/1.5 var(--mono);
   hyphens: none;
 }
-#messages .chat-markdown pre { font-size: .875rem; }
+#messages .chat-markdown pre {
+  font-size: .875rem;
+  white-space: pre;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
 #messages .chat-markdown pre code { font-size: inherit; }
 #messages .chat-markdown table {
   font: 400 .875rem/1.3125rem var(--text);
   font-variant-numeric: lining-nums tabular-nums;
+  min-inline-size: 100%;
 }
 #messages .chat-markdown :is(th, td) { border-block-end: 0; }
 #messages .chat-markdown th {
@@ -864,7 +848,6 @@ a {
   border: 0;
   border-block-start: 1px solid var(--line);
 }
-#workspace { min-width: 0; }
 #canvas:has(#inspection), #object:has(#inspection) { display: block; }
 #inspection { padding: clamp(1rem, 3vw, 2.5rem); max-width: 72rem; margin: auto; overflow-wrap: anywhere; }
 #inspection h1 { font-size: 1.5rem; }
@@ -1127,18 +1110,6 @@ a {
   .wordmark span, .wordmark::after { transition-duration: 120ms; }
 }
 
-/* antiphon. who speaks: the ink and where the words stand. what is not said: the stock.
-   nothing here depends on a message's neighbours except the space above it, so a message's own
-   height is fixed when it is placed. appended to home.css as it stands (docs/issues/antiphon.md §6.1). */
-:root {
-  --stock: light-dark(#edeae2, #121413);  /* the ground of everything that is not said */
-  --hand: light-dark(#2b4fb0, #adc0fa);   /* the owner, and nothing else */
-}
-#sidebar {
-  --dateline: 3.5rem;
-  --leader: linear-gradient(to right, var(--muted) 1px, transparent 1px) left bottom / 4px 1px repeat-x;
-}
-
 /* ── the owner: time at the left margin, words on their own axis beside it. the stroke retires ── */
 #messages > article[data-role="owner"] {
   display: grid;
@@ -1147,11 +1118,10 @@ a {
 }
 #messages > [data-role="owner"] > .stamp { grid-area: 1 / 1; block-size: auto; margin: 0; line-height: 1.5rem; }
 #messages > [data-role="owner"] > .stamp time { margin-inline-start: 0; }
-#messages > [data-role="owner"] > .chat-markdown { grid-area: 1 / 2; }
+#messages > [data-role="owner"] > .chat-markdown { grid-area: 1 / 2; color: var(--hand); }
 #messages > [data-role="owner"] > .things { grid-area: 2 / 2; }
 #messages > [data-role="owner"] > .chat-markdown:empty + .things { grid-row: 1; margin-block-start: 0; }
 /* the owner's hand has its own ink. what the owner quotes or pastes is not in it */
-#messages > [data-role="owner"] > .chat-markdown { color: var(--hand); }
 #messages > [data-role="owner"] > .chat-markdown a[href] { color: inherit; text-decoration-color: currentColor; }
 #messages > [data-role="owner"] > .chat-markdown :is(pre, .chat-table, blockquote) { color: var(--ink); }
 
@@ -1197,7 +1167,6 @@ a {
 }
 /* a thing that ends the prose and the things that follow it are one slab with a seam */
 #messages > article > .chat-markdown:has(> :is(pre, .chat-table):last-child) + .things:not(:empty) { margin-block-start: 2px; }
-#messages .chat-markdown pre { border: 0; max-width: none; }
 /* inside the owner's column, a list or a quote, a band starts at its own text edge and still runs off the right */
 #messages > [data-role="owner"] > .things:not(:empty),
 #messages > [data-role="owner"] .chat-markdown :is(pre, .chat-table),
@@ -1205,30 +1174,28 @@ a {
 #messages > [data-role="owner"] > .things:not(:empty) { margin-block-start: calc(.5 * var(--u)); font-style: normal; }
 
 /* a handle: name, leader, what it is */
-#messages .apparatus { display: block; margin: 0; font: inherit; }
-#messages .apparatus-row { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .35rem; }
+#messages :is(.apparatus-row, .proposal) {
+  position: relative;
+  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .35rem;
+}
 #messages .apparatus-row > span:last-child { display: contents; }
-#messages .apparatus-row :is(a, span > span) { order: 1; flex: 0 0 auto; max-inline-size: 100%; color: var(--ink); text-decoration: none; }
+#messages .apparatus-row :is(a, span > span), #messages .proposal-title { order: 1; flex: 0 0 auto; max-inline-size: 100%; }
+#messages .apparatus-row :is(a, span > span) { color: var(--ink); text-decoration: none; }
 #messages .apparatus-row a::after { content: ""; position: absolute; inset: 0; }
 #messages .apparatus-row:hover a { text-decoration: underline 1px var(--muted); }
-#messages .apparatus-row::after { content: ""; order: 2; flex: 1 0 1.5rem; block-size: 1px; background: var(--leader); }
+#messages .apparatus-row::after,
+#messages .proposal:has(> .proposal-foot, > button)::after { content: ""; order: 2; flex: 1 0 1.5rem; block-size: 1px; background: var(--leader); }
 #messages .apparatus-row:hover::after { background-image: linear-gradient(to right, var(--ink) 1px, transparent 1px); }
 #messages .apparatus-kind { order: 3; flex: none; letter-spacing: .04em; }
 #messages .apparatus-row small { order: 4; flex: none; margin-inline-start: -.35rem; font-variant-caps: all-small-caps; letter-spacing: .04em; white-space: pre; }
 
 /* an act: what, leader, where it stands; the detail beneath. a block that needs the owner carries its control at the leader's end */
-#messages .proposal {
-  position: relative;
-  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .35rem;
-  margin: 0; padding: 0; font: inherit;
-}
-#messages .proposal-title { order: 1; flex: 0 0 auto; max-inline-size: 100%; font: inherit; }
-#messages .proposal:has(> .proposal-foot, > button)::after { content: ""; order: 2; flex: 1 0 1.5rem; block-size: 1px; background: var(--leader); }
-#messages .proposal-foot { order: 3; flex: none; display: block; }
+#messages .proposal-foot { order: 3; flex: none; }
 #messages .proposal-foot span { letter-spacing: .04em; }
 #messages .proposal > button { order: 3; flex: none; color: var(--ink); font-style: italic; text-decoration: underline 1px var(--muted); }
-#messages .proposal > .prose { order: 4; flex: 0 0 100%; margin: 0 0 .1875rem; color: var(--muted); font-size: .8125rem; line-height: 1.25rem; white-space: normal; }
-#messages .proposal > .apparatus { order: 5; flex: 0 0 100%; margin: -.1875rem 0 .1875rem; color: var(--muted); font-size: .8125rem; line-height: 1.25rem; }
+#messages .proposal > :is(.prose, .apparatus) { flex: 0 0 100%; color: var(--muted); font-size: .8125rem; line-height: 1.25rem; }
+#messages .proposal > .prose { order: 4; margin: 0 0 .1875rem; white-space: normal; }
+#messages .proposal > .apparatus { order: 5; margin: -.1875rem 0 .1875rem; }
 #messages .proposal > .apparatus .apparatus-row { display: block; }
 #messages .proposal > .apparatus .apparatus-row::after { content: none; }
 #messages .proposal > .apparatus .apparatus-row > span:last-child { display: inline; }
@@ -1251,10 +1218,9 @@ a {
 #messages > :is([data-source="native_failure"], [data-source="native_control"], [data-source="workspace_block"]).selected::after { inset-inline-start: 0; }
 /* a table is a thing too: the stock replaces its outer rules */
 #messages .chat-markdown .chat-table { padding-block: .1875rem; padding-inline-end: 0; }
-#messages .chat-markdown table { min-inline-size: 100%; border-block: 0; }
 #messages .chat-markdown :is(th, td):first-child { padding-inline-start: 0; }
 #messages .chat-markdown :is(th, td):last-child { padding-inline-end: var(--end); }
-#messages .chat-markdown .chat-table > a { margin-block: 0 .1875rem; font-size: .875rem; }
+#messages .chat-markdown .chat-table > a { display: inline-block; margin-block: 0 .1875rem; font-size: .875rem; }
 
 @media (hover: none) and (pointer: coarse) {
   #messages .apparatus-row, #messages .proposal { min-block-size: 2.75rem; align-items: center; }

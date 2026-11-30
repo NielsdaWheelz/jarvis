@@ -417,24 +417,31 @@ private fun omission(entry: String, observed: Instant, mail: Boolean): String? {
 @Composable
 private fun Segment(segment: JSONObject, focus: JSONObject?) {
     val raw = segment.getString("text")
-    val start = segment.getInt("start")
-    val end = segment.getInt("end")
+    val start = segment.getLong("start")
+    val end = segment.getLong("end")
     fun plain(text: String) = text.replace("\r\n", "\n").replace('\r', '\n')
     val text = plain(raw)
     val passage = remember(raw, focus) {
         val bytes = raw.toByteArray(Charsets.UTF_8)
         focus?.takeIf { it.string("part") == segment.string("part") && it.string("digest") == segment.string("digest") }?.let {
-            val from = maxOf(start, it.getInt("start"))
-            val to = minOf(end, it.getInt("end"))
-            if (from >= to || end - start != bytes.size) null
-            else plain(bytes.decodeToString(0, from - start)).length until plain(bytes.decodeToString(0, to - start)).length
+            val from = maxOf(start, it.getLong("start"))
+            val to = minOf(end, it.getLong("end"))
+            if (from >= to || end - start != bytes.size.toLong()) null
+            else {
+                val firstByte = (from - start).toInt()
+                val prefix = bytes.decodeToString(0, firstByte)
+                val selected = bytes.decodeToString(firstByte, (to - start).toInt())
+                // A selection starting at the LF also covers the single displayed CRLF newline.
+                val first = plain(if (selected.startsWith('\n')) prefix.removeSuffix("\r") else prefix).length
+                first until first + plain(selected).length
+            }
         }
     }
     if (passage == null) {
         BasicText(text, style = type.body)
         return
     }
-    val opens = text.lastIndexOf("\n\n", passage.first).let { if (it < 0) 0 else it + 2 }
+    val opens = text.lastIndexOf("\n\n", passage.first).let { if (it < 0) 0 else minOf(it + 2, passage.first) }
     val closes = text.indexOf("\n\n", passage.last).let { if (it < 0) text.length else it }
     val next = text.indexOfFirst(closes) { it != '\n' }
     val quoteEnd = if (next < 0) text.length else text.indexOf("\n\n", next).let { if (it < 0) text.length else it }

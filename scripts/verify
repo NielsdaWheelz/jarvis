@@ -4,9 +4,8 @@ set -euo pipefail
 uv lock --check
 uv sync --frozen --all-groups
 git diff --check
-cutover_tools=(deploy/prepare-cutover deploy/drive-export deploy/drive-import)
-uv run ruff format --check . "${cutover_tools[@]}"
-uv run ruff check . "${cutover_tools[@]}"
+uv run ruff format --check . deploy/prepare-cutover
+uv run ruff check . deploy/prepare-cutover
 uv run pyright
 
 artifact_directory="$(mktemp -d)"

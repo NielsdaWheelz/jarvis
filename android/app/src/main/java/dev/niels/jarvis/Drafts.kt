@@ -56,7 +56,7 @@ internal const val SettleEarlier = "settle the earlier message first."
 internal const val ReceiptUnknown = "no receipt yet. retry is safe: it cannot arrive twice."
 internal enum class ReceiptCheck { Checking, Unavailable, Missing }
 
-internal data class DraftFile(
+internal class DraftFile(
     val slot: Int,
     val name: String,
     val size: Long,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from llm_agent_kernel import (
     CancellationToken,
@@ -11,8 +11,6 @@ from llm_agent_kernel import (
     HostRef,
     NativeDispatchLineage,
     ToolDispatchDefect,
-    ToolDispatchLineage,
-    ToolDispatchPort,
 )
 from llm_tools import (
     BudgetState,
@@ -22,7 +20,6 @@ from llm_tools import (
     FrozenToolPlan,
     ParsedJson,
     PositionConflictDefect,
-    PositionRecorder,
     Principal,
     RecoveryRequired,
     ReplayPolicy,
@@ -47,51 +44,9 @@ from jarvis.workspace_mcp import WorkspaceError
 
 if TYPE_CHECKING:
     from jarvis.memory_service import MemoryService
+    from jarvis.read_positions import PostgresReadRecorder
 
 _INVALID_INPUT: ToolResult = {"type": "Failure", "error": {"type": "InvalidInput"}}
-
-
-class ReadDispatchPort(ToolDispatchPort, Protocol):
-    async def save_note(
-        self,
-        *,
-        binding: ToolBinding[Any, Any, Any],
-        validated_input: object,
-        plan: FrozenToolPlan,
-        budgets: BudgetState,
-        cancellation: CancellationToken,
-        lineage: NativeDispatchLineage,
-    ) -> DispatchCompleted: ...
-
-    async def recover_budget(
-        self, *, lineage: ToolDispatchLineage, budgets: BudgetState
-    ) -> None: ...
-
-
-class ReadRecorder(PositionRecorder, Protocol):
-    async def recover_note_save(
-        self,
-        *,
-        lineage: NativeDispatchLineage,
-        binding: ToolBinding[Any, Any, Any],
-        plan: FrozenToolPlan,
-        arguments: dict[str, Any],
-        budgets: BudgetState,
-        memory: MemoryService,
-    ) -> DispatchCompleted | None: ...
-
-    async def recover_native_read(
-        self,
-        *,
-        lineage: NativeDispatchLineage,
-        binding: ToolBinding[Any, Any, Any],
-        plan: FrozenToolPlan,
-        arguments: dict[str, Any],
-    ) -> DispatchCompleted | None: ...
-
-    async def recover_budget(
-        self, *, lineage: ToolDispatchLineage, budgets: BudgetState
-    ) -> None: ...
 
 
 class ReadToolDispatcher:
@@ -101,7 +56,7 @@ class ReadToolDispatcher:
         self,
         *,
         host_secrets: tuple[str, ...],
-        recorder: ReadRecorder,
+        recorder: PostgresReadRecorder,
         memory: MemoryService,
         cutoff: int,
         workspace: WorkspaceHost | None = None,
@@ -164,7 +119,7 @@ class ReadToolDispatcher:
         return completed_tool_result(result)
 
     async def recover_budget(
-        self, *, lineage: ToolDispatchLineage, budgets: BudgetState
+        self, *, lineage: NativeDispatchLineage, budgets: BudgetState
     ) -> None:
         await self._recorder.recover_budget(lineage=lineage, budgets=budgets)
 
@@ -176,7 +131,7 @@ class ReadToolDispatcher:
         plan: FrozenToolPlan,
         budgets: BudgetState,
         cancellation: CancellationToken,
-        lineage: ToolDispatchLineage,
+        lineage: NativeDispatchLineage,
     ) -> DispatchCompleted:
         tool_id = binding.spec.id
         if (
@@ -213,19 +168,15 @@ class ReadToolDispatcher:
         try:
             access = None
             if tool_id in WORKSPACE_READ_IDS:
-                if (
-                    not isinstance(lineage, NativeDispatchLineage)
-                    or self._workspace is None
-                ):
+                if self._workspace is None:
                     return host_rejected("workspace_read_not_authorized")
                 access = await self._workspace.read_access(lineage, str(tool_id), value)
             with bind_workspace_read(access) if access is not None else nullcontext():
-                if isinstance(lineage, NativeDispatchLineage):
-                    recorded = await self._recorder.recover_native_read(
-                        lineage=lineage, binding=binding, plan=plan, arguments=value
-                    )
-                    if recorded is not None:
-                        return recorded
+                recorded = await self._recorder.recover_native_read(
+                    lineage=lineage, binding=binding, plan=plan, arguments=value
+                )
+                if recorded is not None:
+                    return recorded
                 await self.recover_budget(lineage=lineage, budgets=budgets)
                 result = await ToolExecutor.execute(
                     binding,

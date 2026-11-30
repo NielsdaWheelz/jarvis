@@ -66,7 +66,7 @@ from jarvis.agent_tools import (
 from jarvis.attachments import AttachmentStore
 from jarvis.mail_files import MailFileFailure, MailFiles
 from jarvis.presence import Presence
-from jarvis.read_dispatch import ReadDispatchPort
+from jarvis.read_dispatch import ReadToolDispatcher
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
 from jarvis.workspace_catalog import NativeCall
 from jarvis.workspace_enrollment import WorkspaceEnrollment
@@ -111,7 +111,7 @@ class WriteToolDispatcher:
         attachments: AttachmentStore,
         mail_files: MailFiles,
         agents: AgentController,
-        read: ReadDispatchPort,
+        read: ReadToolDispatcher,
         presence: Presence,
         source_conversation_id: str,
         host_secrets: tuple[str, ...],
@@ -146,6 +146,10 @@ class WriteToolDispatcher:
     ) -> DispatchResult:
         if plan.catalog_view.binding(binding.spec.id) is not binding:
             raise ToolDispatchDefect("binding differs from its frozen plan")
+        if not isinstance(lineage, NativeDispatchLineage):
+            raise ToolDispatchDefect(
+                "durable tool dispatch requires a native invocation"
+            )
         if binding.spec.effect is ToolEffect.Read:
             async with self._dispatch_lane:
                 return await self._read.dispatch(
@@ -156,10 +160,8 @@ class WriteToolDispatcher:
                     cancellation=cancellation,
                     lineage=lineage,
                 )
-        if binding.spec.effect is not ToolEffect.Write or not isinstance(
-            lineage, NativeDispatchLineage
-        ):
-            raise ToolDispatchDefect("a write requires its native invocation")
+        if binding.spec.effect is not ToolEffect.Write:
+            raise ToolDispatchDefect("durable dispatch requires a read or write")
         detached = False
 
         async def invoke() -> DispatchResult:

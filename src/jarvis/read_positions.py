@@ -11,10 +11,7 @@ from uuid import UUID
 from llm_agent_kernel import (
     DispatchCompleted,
     HostRef,
-    InitialReadDispatchLineage,
     NativeDispatchLineage,
-    RunId,
-    ToolDispatchLineage,
 )
 from llm_tools import (
     BudgetState,
@@ -43,7 +40,6 @@ from sqlalchemy.dialects.postgresql import insert
 from jarvis.attachment_tools import SUBMISSION_READ_IDS
 from jarvis.db import (
     message,
-    model_decision,
     native_attempt,
     native_invocation,
     read_position,
@@ -448,70 +444,30 @@ class PostgresReadRecorder:
             return completed_tool_result(result, HostRef(completed_position))
 
     async def recover_budget(
-        self, *, lineage: ToolDispatchLineage, budgets: BudgetState
+        self, *, lineage: NativeDispatchLineage, budgets: BudgetState
     ) -> None:
-        """Rebuild original scope charges through the existing budget primitive."""
+        """Restore charges for this callback's original position."""
+        position = lineage.position
         async with self._database.connect() as connection:
-            positions = [str(lineage.position)]
-            if not isinstance(
-                lineage, InitialReadDispatchLineage | NativeDispatchLineage
-            ):
-                scope_key = await connection.scalar(
-                    select(model_decision.c.scope_key).where(
-                        model_decision.c.decision_id == lineage.model_decision_id
-                    )
+            row = (
+                await connection.execute(
+                    select(
+                        read_position.c.state,
+                        read_position.c.reservation,
+                        read_position.c.settlement,
+                    ).where(read_position.c.position == str(position))
                 )
-                if scope_key is None:
-                    raise ValueError("read has no accepted original model decision")
-                decisions = (
-                    (
-                        await connection.execute(
-                            select(
-                                model_decision.c.decision_id, model_decision.c.request
-                            )
-                            .where(model_decision.c.scope_key == scope_key)
-                            .order_by(model_decision.c.ordinal)
-                        )
-                    )
-                    .mappings()
-                    .all()
-                )
-                positions = [
-                    "model-decision:" + row["decision_id"] for row in decisions
-                ]
-                operation_id = decisions[0]["request"]["operation_id"]
-                if operation_id is not None:
-                    positions.insert(
-                        0,
-                        str(
-                            InitialReadDispatchLineage(
-                                RunId("budget-recovery"), operation_id
-                            ).position
-                        ),
-                    )
-            rows = await connection.execute(
-                select(
-                    read_position.c.position,
-                    read_position.c.state,
-                    read_position.c.reservation,
-                    read_position.c.settlement,
-                ).where(read_position.c.position.in_(positions))
-            )
-            by_position = {row.position: row for row in rows}
-            if any(
-                row.state in {"dispatched", "uncertain"} for row in by_position.values()
-            ):
-                raise RecoveryRequired("original paid read outcome is uncertain")
-            for identifier in positions:
-                row = by_position.get(identifier)
-                if row is None or row.reservation is None:
-                    continue
-                position = InvocationPosition(row.position)
-                reservation = Reservation(**row.reservation)
-                if not await budgets.reserve(position, reservation):
-                    raise ValueError("original read charges exceed the frozen budget")
-                if row.settlement is not None:
-                    await budgets.settle(position, Settlement(**row.settlement))
+            ).one_or_none()
+        if row is None:
+            return
+        if row.state in {"dispatched", "uncertain"}:
+            raise RecoveryRequired("original paid read outcome is uncertain")
+        if row.reservation is None:
+            return
+        if not await budgets.reserve(position, Reservation(**row.reservation)):
+            raise ValueError("original read charges exceed the frozen budget")
+        if row.settlement is not None:
+            await budgets.settle(position, Settlement(**row.settlement))
 
     async def occupy(
         self,
@@ -610,51 +566,50 @@ class PostgresReadRecorder:
     async def dispatch_started(
         self, *, position: InvocationPosition, replay_policy: ReplayPolicy
     ) -> PositionState:
+        invocation_id = UUID(position.removeprefix("native-invocation:"))
+        if position != f"native-invocation:{invocation_id}":
+            raise ValueError("a durable read requires its native invocation position")
         async with self._database.begin() as connection:
-            if str(position).startswith("native-invocation:"):
-                invocation_id = UUID(str(position).removeprefix("native-invocation:"))
-                attempt = (
-                    (
-                        await connection.execute(
-                            select(
-                                native_attempt.c.id, native_attempt.c.conversation_id
-                            )
-                            .join(
-                                native_invocation,
-                                native_invocation.c.attempt_id == native_attempt.c.id,
-                            )
-                            .where(native_invocation.c.id == invocation_id)
+            attempt = (
+                (
+                    await connection.execute(
+                        select(native_attempt.c.id, native_attempt.c.conversation_id)
+                        .join(
+                            native_invocation,
+                            native_invocation.c.attempt_id == native_attempt.c.id,
                         )
+                        .where(native_invocation.c.id == invocation_id)
                     )
-                    .mappings()
-                    .one()
                 )
-                await lock_conversation(connection, attempt["conversation_id"])
-                current = (
-                    (
-                        await connection.execute(
-                            select(
-                                native_attempt.c.fenced_at,
-                                native_attempt.c.terminal_at,
-                                native_attempt.c.product_outcome.is_not(None).label(
-                                    "settled"
-                                ),
-                            )
-                            .where(native_attempt.c.id == attempt["id"])
-                            .with_for_update()
+                .mappings()
+                .one()
+            )
+            await lock_conversation(connection, attempt["conversation_id"])
+            current = (
+                (
+                    await connection.execute(
+                        select(
+                            native_attempt.c.fenced_at,
+                            native_attempt.c.terminal_at,
+                            native_attempt.c.product_outcome.is_not(None).label(
+                                "settled"
+                            ),
                         )
+                        .where(native_attempt.c.id == attempt["id"])
+                        .with_for_update()
                     )
-                    .mappings()
-                    .one()
                 )
-                if (
-                    current["fenced_at"] is not None
-                    or current["terminal_at"] is not None
-                    or current["settled"]
-                ):
-                    raise DeploymentOwnershipDefect(
-                        "native read authority is no longer live"
-                    )
+                .mappings()
+                .one()
+            )
+            if (
+                current["fenced_at"] is not None
+                or current["terminal_at"] is not None
+                or current["settled"]
+            ):
+                raise DeploymentOwnershipDefect(
+                    "native read authority is no longer live"
+                )
             row = (
                 (
                     await connection.execute(

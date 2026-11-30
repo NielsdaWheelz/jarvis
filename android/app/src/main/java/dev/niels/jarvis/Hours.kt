@@ -142,7 +142,7 @@ internal fun Hours(
     rows += "home" to @Composable {
         val home = reads.home.data
         Column(Modifier.padding(top = 16.dp)) {
-            if (home != null) {
+            if (home != null) key(home) {
                 val name = home.slug.replace('-', ' ')
                 val route = home.route()
                 Row(verticalAlignment = Alignment.CenterVertically) {

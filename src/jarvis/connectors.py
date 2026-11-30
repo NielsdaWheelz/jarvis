@@ -221,9 +221,7 @@ class GoogleTokenManager:
             _handoff_key(single_secret) if project_id is not None else b""
         )
         self._now = now
-        self._access_token: str | None = None
-        self._expires_at: datetime | None = None
-        self._force_refresh = False
+        self._token_use: Literal["unissued", "issued", "rejected"] = "unissued"
         self._refresh_lock = asyncio.Lock()
 
     def matches_client(self, project: str, client_id: str, client_secret: str) -> bool:
@@ -263,6 +261,12 @@ class GoogleTokenManager:
         return hashlib.sha256(binding.encode()).hexdigest()
 
     def enrollment(self) -> WorkspaceEnrollment | None:
+        observed = self._enrolled_state()
+        return None if observed is None else observed[1]
+
+    def _enrolled_state(
+        self,
+    ) -> tuple[Mapping[str, object], WorkspaceEnrollment] | None:
         if self._project_id is None:
             return None
         try:
@@ -275,7 +279,7 @@ class GoogleTokenManager:
                 or state.get("installation") != self._installation
             ):
                 return None
-            return self._identity(self._validate_state(state))
+            return state, self._validate_state(state)
         except (UnicodeError, ValueError) as exc:
             raise GoogleCredentialDefect("workspace enrollment is malformed") from exc
 
@@ -310,9 +314,7 @@ class GoogleTokenManager:
         )
 
     def _forget(self, grant_id: UUID) -> None:
-        self._access_token = None
-        self._expires_at = None
-        self._force_refresh = False
+        self._token_use = "unissued"
         if self.on_grant_loss is not None:
             self.on_grant_loss(grant_id)
 
@@ -437,9 +439,7 @@ class GoogleTokenManager:
             if previous is not None and previous.grant_id != enrolled.grant_id:
                 self._forget(previous.grant_id)
             else:
-                self._access_token = None
-                self._expires_at = None
-                self._force_refresh = False
+                self._token_use = "unissued"
                 if (
                     previous is not None
                     and SHEETS_READ_SCOPES & (previous.scopes - enrolled.scopes)
@@ -452,13 +452,14 @@ class GoogleTokenManager:
         self, grant_id: UUID, rejected_token: str | None
     ) -> WorkspaceCredential:
         async with self._refresh_lock:
-            current = self.enrollment()
-            if current is None or current.grant_id != grant_id:
+            observed = self._enrolled_state()
+            if observed is None or observed[1].grant_id != grant_id:
                 raise WorkspaceError("grant_unavailable")
-            if rejected_token is not None:
-                self._invalidate_access_token(rejected_token)
+            state, current = observed
             try:
-                token = await self._current_access_token(current)
+                token, scopes = await self._current_access_token(
+                    current, state, rejected_token
+                )
             except _GoogleRefreshRejected:
                 self._disconnect(grant_id)
                 raise WorkspaceError("grant_unavailable") from None
@@ -470,25 +471,19 @@ class GoogleTokenManager:
                 raise WorkspaceError("temporary") from None
             except ConnectorFailure:
                 raise WorkspaceError("temporary") from None
-            current = self.enrollment()
-            if current is None or current.grant_id != grant_id:
-                raise WorkspaceError("grant_unavailable")
             return WorkspaceCredential(
-                token, current.scopes, current.pending_label_id, current.account
+                token, scopes, current.pending_label_id, current.account
             )
 
-    async def _current_access_token(self, current: WorkspaceEnrollment) -> str:
+    async def _current_access_token(
+        self,
+        current: WorkspaceEnrollment,
+        state: Mapping[str, object],
+        rejected_token: str | None,
+    ) -> tuple[str, frozenset[str]]:
         now = self._now()
         if now.tzinfo is None:
             raise RuntimeError("Google credential clock must be aware")
-        if (
-            self._access_token is not None
-            and self._expires_at is not None
-            and self._expires_at > now + timedelta(seconds=60)
-            and not self._force_refresh
-        ):
-            return self._access_token
-        state = self._load_state()
         encryption = cast("dict[str, object]", state["encryption"])
         key_version = cast("str", encryption["key_version"])
         try:
@@ -504,10 +499,11 @@ class GoogleTokenManager:
             raise GoogleCredentialDefect(
                 "Google credential state is malformed"
             ) from exc
-        if expires_at > now + timedelta(seconds=60) and not self._force_refresh:
-            self._access_token = access_token
-            self._expires_at = expires_at
-            return access_token
+        if self._token_use == "issued" and rejected_token == access_token:
+            self._token_use = "rejected"
+        if expires_at > now + timedelta(seconds=60) and self._token_use != "rejected":
+            self._token_use = "issued"
+            return access_token, current.scopes
         try:
             refresh_token = self._decrypt(
                 provider_string(state, "refresh_token_enc"),
@@ -641,27 +637,10 @@ class GoogleTokenManager:
             and self.on_drive_loss
         ):
             self.on_drive_loss(current.grant_id)
-        self._access_token = token
-        self._expires_at = refreshed_expiry
-        self._force_refresh = False
-        return token
+        self._token_use = "issued"
+        return token, refreshed_scopes
 
-    def _invalidate_access_token(self, rejected_token: str) -> None:
-        if self._access_token == rejected_token:
-            self._access_token = None
-            self._expires_at = None
-            self._force_refresh = True
-
-    def _load_state(self) -> Mapping[str, object]:
-        try:
-            state = read_private_json(self._state_path)
-        except ValueError as exc:
-            raise GoogleCredentialDefect("Google credential state is unsafe") from exc
-        if state is None:
-            raise GoogleCredentialDefect("Google credential state is absent")
-        return self._validate_state(state)
-
-    def _validate_state(self, state: Mapping[str, object]) -> Mapping[str, object]:
+    def _validate_state(self, state: Mapping[str, object]) -> WorkspaceEnrollment:
         encryption = state.get("encryption")
         encryption_value = (
             cast("dict[str, object]", encryption)
@@ -678,8 +657,7 @@ class GoogleTokenManager:
             or encryption_value.get("aad_namespace") != f"{self._aad}:{key_version}"
         ):
             raise GoogleCredentialDefect("Google credential state contract is invalid")
-        self._identity(state)
-        return state
+        return self._identity(state)
 
     def _decrypt(self, envelope: str, *, field: _TokenField, key_version: str) -> str:
         if len(envelope) > _MAX_TOKEN_ENVELOPE_CHARS or not envelope.startswith(

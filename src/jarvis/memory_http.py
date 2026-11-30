@@ -39,7 +39,7 @@ from universal_memory.tools import (
     MemoryToolFailure,
     SaveNoteInput,
 )
-from universal_memory.types import Conversation, Lane, LaneReceipt
+from universal_memory.types import Lane, LaneReceipt
 
 from jarvis.memory_capture import (
     INGEST_REQUEST,
@@ -372,11 +372,12 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
         except ValidationError as error:
             raise _validation_failure(error) from None
         require_capture(request, value)
+        lane = value.lane
         async with memory.database.begin() as connection:
             if isinstance(value, Baseline):
                 baseline = await memory.library.resolve_baseline(
                     connection,
-                    value.lane,
+                    lane,
                     value.conversation_id,
                     value.head_event_id,
                     value.baseline_error,
@@ -385,75 +386,71 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
                 return JSONResponse(baseline.model_dump(mode="json"))
             if isinstance(value, Activate):
                 receipt = await memory.library.activate_lane(
-                    connection, value.lane, value.conversations, value.observed_at
+                    connection, lane, value.conversations, value.observed_at
                 )
+                # Activation already captured the cut. Reporting a retried sample
+                # must not discover new identities or reclassify established ones.
+                sampled = [
+                    item.native_id for item in value.conversations[:BATCH_EVENTS]
+                ]
+                matches = await connection.execute(
+                    select(source_conversation).where(
+                        source_conversation.c.provider == lane.provider,
+                        source_conversation.c.native_id.in_(sampled),
+                    )
+                )
+                by_native = {
+                    row["native_id"]: conversation_receipt(row, lane)
+                    for row in matches.mappings()
+                }
+                returned = tuple(by_native[key] for key in sampled if key in by_native)
             else:
                 row = (
-                    (
-                        await connection.execute(
-                            select(memory_lane).where(
-                                memory_lane.c.machine == value.lane.machine,
-                                memory_lane.c.account == value.lane.account,
-                                memory_lane.c.provider == value.lane.provider,
-                            )
+                    await connection.execute(
+                        select(
+                            memory_lane.c.activated_at, memory_lane.c.last_inventory_at
+                        ).where(
+                            memory_lane.c.machine == lane.machine,
+                            memory_lane.c.account == lane.account,
+                            memory_lane.c.provider == lane.provider,
                         )
                     )
-                    .mappings()
-                    .one_or_none()
-                )
+                ).one_or_none()
                 if row is None:
                     raise MemoryError("forbidden")
                 receipt = LaneReceipt(
-                    lane=value.lane,
-                    activated_at=row["activated_at"],
-                    last_inventory_at=row["last_inventory_at"],
+                    lane=lane,
+                    activated_at=row.activated_at,
+                    last_inventory_at=row.last_inventory_at,
                 )
-            returned = await memory.library.sync_conversations(
-                connection,
-                value.lane,
-                tuple(
-                    Conversation(
-                        native_id=item.native_id,
-                        relation=item.relation,
-                        parent_native_id=item.parent_native_id,
-                        working_directory=item.working_directory,
-                        worker_excluded=item.worker_excluded,
-                    )
-                    for item in value.conversations[:BATCH_EVENTS]
+                returned = await memory.library.sync_conversations(
+                    connection,
+                    lane,
+                    value.conversations,
+                    value.observed_at,
+                    value.complete,
                 )
-                if isinstance(value, Activate)
-                else value.conversations,
-                value.observed_at,
-                value.complete if not isinstance(value, Activate) else False,
-            )
             known_query = select(source_conversation).where(
-                source_conversation.c.machine == value.lane.machine,
-                source_conversation.c.account == value.lane.account,
+                source_conversation.c.machine == lane.machine,
+                source_conversation.c.account == lane.account,
             )
             if not isinstance(value, Activate) and value.page is not None:
                 known_query = known_query.where(source_conversation.c.id > value.page)
-            rows = (
-                (
-                    await connection.execute(
-                        known_query.order_by(source_conversation.c.id).limit(
-                            BATCH_EVENTS + 1
-                        )
-                    )
-                )
-                .mappings()
-                .all()
+            page = known_query.order_by(source_conversation.c.id).limit(
+                BATCH_EVENTS + 1
             )
-            more = len(rows) > BATCH_EVENTS
-            rows = rows[:BATCH_EVENTS]
+            rows = (await connection.execute(page)).mappings().all()
             known = {item.id: item for item in returned}
-            known.update(
-                {row["id"]: conversation_receipt(row, value.lane) for row in rows}
+            for row in rows[:BATCH_EVENTS]:
+                known[row["id"]] = conversation_receipt(row, lane)
+            next_page = (
+                rows[BATCH_EVENTS - 1]["id"] if len(rows) > BATCH_EVENTS else None
             )
         return JSONResponse(
             SyncResult(
                 lane_receipt=receipt,
                 conversations=tuple(known.values()),
-                next_page=rows[-1]["id"] if more else None,
+                next_page=next_page,
             ).model_dump(mode="json")
         )
 

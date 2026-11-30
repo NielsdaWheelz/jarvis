@@ -40,6 +40,13 @@ internal val LocalProblem = staticCompositionLocalOf<MutableState<String?>> { er
 /** presence's owed rows, titled, for hours and the docket alike. */
 internal val LocalOwed = compositionLocalOf<List<OwedRow>> { error("no owed rows") }
 
+internal val Exception.unusableRead: Boolean get() {
+    val status = (this as? HttpFailure)?.status ?: (this as? DriveFailure)?.status
+    return status != null && status < 500 || this !is IOException || cause is JSONException || cause is DateTimeException
+}
+
+internal val Exception.readWords: String get() = if (unusableRead) "jarvis sent an answer this phone cannot use" else "jarvis did not answer"
+
 /** a read keeps its last success across transient failures. only a successful read restores lost authority. */
 internal class ReadState<T> {
     var data by mutableStateOf<T?>(null)
@@ -49,13 +56,17 @@ internal class ReadState<T> {
     val received get() = checked != null
     var failure by mutableStateOf<Exception?>(null)
         private set
-    /** the shell's words for [failure]; a unit with its own words for a kind (drive) reads [failure]. */
-    var error by mutableStateOf<String?>(null)
-        private set
-    /** a retry can succeed: no answer, a 5xx, and on drive a stale cursor or version (409) and a rate limit (429). */
-    var retryable by mutableStateOf(false)
-        private set
-    val settled get() = received || error != null
+    val error get() = when (val cause = failure) {
+        is SignInRequired -> "signed out"
+        is ViewerUpdateRequired -> UpdateViewerMessage
+        is DriveFailure -> if (cause.status == 502 && cause.code == "drive_unavailable") "google drive did not answer" else cause.readWords
+        else -> cause?.readWords
+    }
+    val retryable get() = when (val cause = failure) {
+        null, is SignInRequired, is ViewerUpdateRequired -> false
+        else -> !cause.unusableRead || cause is DriveFailure && (cause.status == 409 || cause.status == 429)
+    }
+    val settled get() = received || failure != null
     val signedOut get() = failure is SignInRequired
     val authorityLost get() = signedOut || failure is ViewerUpdateRequired
     private var attempt by mutableIntStateOf(0)
@@ -63,15 +74,10 @@ internal class ReadState<T> {
     fun retry() { attempt++ }
 
     fun reject(refusal: IOException) {
-        error = when (refusal) {
-            is SignInRequired -> "signed out"
-            is ViewerUpdateRequired -> UpdateViewerMessage
-            else -> throw refusal
-        }
+        if (refusal !is SignInRequired && refusal !is ViewerUpdateRequired) throw refusal
         failure = refusal
         data = null
         checked = null
-        retryable = false
     }
 
     suspend fun refresh(read: suspend () -> T?, refuse: suspend (IOException) -> Unit): Boolean {
@@ -79,15 +85,9 @@ internal class ReadState<T> {
             data = read()
             checked = Instant.now()
             failure = null
-            error = null
-            retryable = false
             return true
         } catch (_: ChatPageDeferred) {
             return false
-        } catch (refusal: SignInRequired) {
-            refusal
-        } catch (refusal: ViewerUpdateRequired) {
-            refusal
         } catch (e: IOException) {
             e
         } catch (e: JSONException) {
@@ -102,17 +102,7 @@ internal class ReadState<T> {
             return false
         }
         if (authorityLost) return false
-        val status = (problem as? HttpFailure)?.status ?: (problem as? DriveFailure)?.status
-        // a parse refusal: org.json, java.time, a decoder's require, or one of those wrapped as an IOException's cause.
-        val unusable = (status != null && status < 500) || problem !is IOException ||
-            problem.cause is JSONException || problem.cause is DateTimeException
         failure = problem
-        error = when {
-            problem is DriveFailure && status == 502 && problem.code == "drive_unavailable" -> "google drive did not answer"
-            unusable -> "jarvis sent an answer this phone cannot use"
-            else -> "jarvis did not answer"
-        }
-        retryable = !unusable || (problem is DriveFailure && status in listOf(409, 429))
         return false
     }
 
@@ -129,8 +119,6 @@ internal class ReadState<T> {
                     data = null
                     checked = null
                     failure = null
-                    error = null
-                    retryable = false
                     history.rejectAccess(it)
                 }
                 if (refused || poll != true) break

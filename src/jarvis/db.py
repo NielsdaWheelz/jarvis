@@ -39,7 +39,7 @@ NAMING_CONVENTION = {
     "uq": "uq_%(table_name)s_%(column_0_name)s",
 }
 
-APPLICATION_SCHEMA_REVISION = "0033"
+APPLICATION_SCHEMA_REVISION = "0034"
 
 metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
@@ -410,7 +410,6 @@ attachment = Table(
     metadata,
     Column("id", UUID(as_uuid=True), primary_key=True),
     Column("source", JSONB, nullable=False),
-    Column("source_key", Text, nullable=False),
     Column(
         "origin_message_id",
         UUID(as_uuid=True),

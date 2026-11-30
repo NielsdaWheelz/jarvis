@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import BinaryIO, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from llm_tools import ToolResult, canonical_json_bytes
+from llm_tools import ToolResult
 from sqlalchemy import RowMapping, Select, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -195,9 +195,6 @@ async def register_ingress(
             {
                 "id": upload.id,
                 "source": upload.source,
-                "source_key": hashlib.sha256(
-                    canonical_json_bytes(upload.source)
-                ).hexdigest(),
                 "origin_message_id": origin_message_id,
                 "filename": upload.filename,
                 "media_type": upload.media_type,

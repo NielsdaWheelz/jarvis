@@ -39,7 +39,7 @@ NAMING_CONVENTION = {
     "uq": "uq_%(table_name)s_%(column_0_name)s",
 }
 
-APPLICATION_SCHEMA_REVISION = "0034"
+APPLICATION_SCHEMA_REVISION = "0035"
 
 metadata = MetaData(naming_convention=NAMING_CONVENTION)
 

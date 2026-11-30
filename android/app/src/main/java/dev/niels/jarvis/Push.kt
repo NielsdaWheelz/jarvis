@@ -411,7 +411,7 @@ internal class PhoneAlerts private constructor(context: Context) {
         } ?: throw IOException("phone address unconfirmed")
     }
 
-    suspend fun connect(generation: String, replace: Boolean): PhoneSetup? {
+    suspend fun connect(generation: String, move: Boolean): PhoneSetup? {
         manager.prepareChannels()
         val fid = registerAddress()
         return changes.withLock {
@@ -419,12 +419,12 @@ internal class PhoneAlerts private constructor(context: Context) {
                 throw IOException("phone address changed")
             }
             val current = read()
-            if (current.generation != generation || (!replace && current.id != null && current.id != id)) {
+            if (current.generation != generation || (!move && current.id != null && current.id != id)) {
                 return@withLock setup(current, fid)
             }
-            val observed = update(current, fid, replace)
+            val observed = update(current, fid, replace = current.id != id)
             setup(observed, fid)?.let {
-                if (replace && it.movesAlerts) it.copy(repair = SetupRepair.RETRY) else it
+                if (move && it.movesAlerts) it.copy(repair = SetupRepair.RETRY) else it
             }
         }
     }
@@ -455,7 +455,7 @@ internal fun PhoneEnrollment(
         val moving = if (move) PhoneSetup(generation, true, moving = true) else null
         setup = moving
         try {
-            setup = phone.connect(generation, replace = move)
+            setup = phone.connect(generation, move)
         } catch (error: SignInRequired) {
             history.rejectAccess(error)
         } catch (error: ViewerUpdateRequired) {

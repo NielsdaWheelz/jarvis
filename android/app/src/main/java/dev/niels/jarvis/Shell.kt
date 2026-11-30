@@ -95,7 +95,10 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class Nav(private val open: (Route, String?) -> Unit, val resolve: (Route) -> Unit, val about: (DiscussionRef) -> Unit) {
+internal class Nav(
+    private val open: (Route, String?) -> Unit, val resolve: (Route) -> Unit,
+    val about: (DiscussionRef) -> Unit, val openInBrowser: (Route) -> Boolean,
+) {
     fun follow(route: Route, name: String? = null) = open(route, name)
 }
 
@@ -233,9 +236,10 @@ internal fun Shell(
         change { trail.leaf(to) }
         if (to != page) tickOnSettle = to
     }
+    fun openInBrowser(route: Route) = Routes.openInBrowser(activity, route)
     fun follow(route: Route, name: String? = null) {
         if (route is Route.Mail) {
-            problem.value = if (Routes.openInBrowser(activity, route)) null else "could not open the browser"
+            problem.value = if (openInBrowser(route)) null else "could not open the browser"
         } else change(route as? Route.Message, name) { trail.follow(route) }
     }
     fun back() {
@@ -243,6 +247,7 @@ internal fun Shell(
         talk.goTo = (trail.top as? Route.Message)?.id
     }
     val nav = Nav(
+        openInBrowser = ::openInBrowser,
         open = { route, name ->
             if (page == Page.Conversation && !plateOpen && route is Route.Message && history.rows.any { it.id == route.id }) {
                 talk.goTo = route.id

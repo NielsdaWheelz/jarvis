@@ -36,7 +36,7 @@ from jarvis.db import (
 )
 from jarvis.home_notices import enqueue_notice
 from jarvis.home_pages import DEFAULT_EXPORT
-from jarvis.home_refs import HOME_REF_ADAPTER
+from jarvis.home_refs import HOME_REF_ADAPTER, DriveFileRef
 from jarvis.ownership import Database, lock_conversation, memory_is_admitted
 from jarvis.parked import releasable
 
@@ -372,6 +372,16 @@ async def cancel_unentered_actions(
         )
 
 
+def _whole_drive_file(ref: object) -> DriveFileRef | None:
+    fields = cast(dict[str, object], ref) if isinstance(ref, dict) else {}
+    if fields.get("kind") == "drive_file" and fields.get("page") is None:
+        try:
+            return DriveFileRef.model_validate(fields)
+        except ValueError:
+            pass  # Opaque committed references retain exact fingerprint matching.
+    return None
+
+
 class MessageStore:
     def __init__(
         self, engine: Database, *, workspace: WorkspaceHost | None = None
@@ -427,21 +437,27 @@ class MessageStore:
             or uploads
         ):
             raise ValueError("invalid owner control")
-        try:
-            digest = hashlib.sha256(
-                canonical_json_bytes(
-                    {
-                        "text": text,
-                        "ref": ref,
-                        **({"control": control} if control is not None else {}),
-                        "files": [
-                            [item.filename, item.size, item.sha256] for item in uploads
-                        ],
-                    }
-                )
-            ).hexdigest()
-        except (ValueError, RecursionError):
-            digest = None
+
+        def fingerprint(reference: object) -> str | None:
+            try:
+                return hashlib.sha256(
+                    canonical_json_bytes(
+                        {
+                            "text": text,
+                            "ref": reference,
+                            **({"control": control} if control is not None else {}),
+                            "files": [
+                                [item.filename, item.size, item.sha256]
+                                for item in uploads
+                            ],
+                        }
+                    )
+                ).hexdigest()
+            except (ValueError, RecursionError):
+                return None
+
+        whole_file = _whole_drive_file(ref)
+        digest = fingerprint(whole_file.model_dump() if whole_file is not None else ref)
         async with self._engine.begin() as connection:
             await lock_conversation(connection, scope)
             existing = (
@@ -458,13 +474,22 @@ class MessageStore:
             )
             if existing is not None:
                 original_home: dict[str, object] = existing["home"] or {}
+                committed = original_home.get("request_sha256")
                 if (
-                    existing["source_conversation_id"] != scope
-                    or existing["role"] != "owner"
-                    or original_home.get("request_sha256") != digest
+                    existing["source_conversation_id"] == scope
+                    and existing["role"] == "owner"
+                    and isinstance(committed, str)
+                    and (
+                        committed == digest
+                        or (
+                            whole_file is not None
+                            and committed
+                            == fingerprint(whole_file.model_dump(exclude_none=True))
+                        )
+                    )
                 ):
-                    raise SubmissionConflict("submission id is already committed")
-                return InboundInsert(_stored_message(existing), False)
+                    return InboundInsert(_stored_message(existing), False)
+                raise SubmissionConflict("submission id is already committed")
             if digest is None:
                 raise InvalidReference("invalid reference")
             home: dict[str, object] = {"request_sha256": digest, "ref": None}
@@ -472,7 +497,7 @@ class MessageStore:
                 from jarvis.home_reads import reference_context
 
                 try:
-                    validated = HOME_REF_ADAPTER.validate_python(ref)
+                    validated = whole_file or HOME_REF_ADAPTER.validate_python(ref)
                 except ValueError as exc:
                     raise InvalidReference("invalid reference") from exc
                 enrollment = (

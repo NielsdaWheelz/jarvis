@@ -19,7 +19,6 @@ function evidence(value, time) {
   }
   if (value.coverage.passage === "missing") body.append(el("p", "exact passage unavailable"));
   for (const omission of value.coverage.omissions) body.append(el("p", omission, "secondary"));
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let previous, paragraph, stamps;
   for (const segment of value.segments) {
     const samePart = previous && previous.part === segment.part && previous.digest === segment.digest;
@@ -41,14 +40,9 @@ function evidence(value, time) {
         stamps.append(piece.title);
       }
     }
-    const focus = value.focus;
-    if (focus && focus.part === segment.part && focus.digest === segment.digest &&
-        focus.start < segment.end && focus.end > segment.start) {
-      const bytes = new TextEncoder().encode(segment.text);
-      const start = Math.max(0, focus.start - segment.start);
-      const end = Math.min(bytes.length, focus.end - segment.start);
-      piece.append(decoder.decode(bytes.slice(0, start)), el("mark", decoder.decode(bytes.slice(start, end))),
-        decoder.decode(bytes.slice(end)));
+    if (segment.highlight) {
+      const [start, end] = segment.highlight;
+      piece.append(segment.text.slice(0, start), el("mark", segment.text.slice(start, end)), segment.text.slice(end));
     } else piece.textContent = segment.text;
     paragraph.append(piece);
     previous = segment;

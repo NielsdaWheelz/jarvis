@@ -748,10 +748,15 @@ async def read_source(
                     continue
                 if seg["start"] <= through < seg["end"]:
                     text = seg["text"].encode()
-                    text[
-                        through - seg["start"] : min(seg["end"], end) - seg["start"]
-                    ].decode()
+                    first = through - seg["start"]
                     through = min(seg["end"], end)
+                    selected = text[first : through - seg["start"]].decode()
+                    # Browser and Android string offsets both count UTF-16 code units.
+                    start = len(text[:first].decode().encode("utf-16-le")) // 2
+                    seg["highlight"] = [
+                        start,
+                        start + len(selected.encode("utf-16-le")) // 2,
+                    ]
                 if through == end:
                     break
             if through != end:

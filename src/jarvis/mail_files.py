@@ -19,14 +19,15 @@ import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, BinaryIO, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Annotated, BinaryIO, Literal, Protocol
 from uuid import UUID, uuid4
 
 from pydantic import Field, ValidationError, field_validator
-from pydantic_core import SchemaValidator, core_schema
 
+from jarvis._mail_scan import BYTES_CHANGED, SECRET_FOUND, verified_bytes
+from jarvis._mail_scan import MAIL_MAX_BYTES as MAIL_MAX_BYTES
 from jarvis._model import ClosedModel
-from jarvis._secrets import SECRET_MARKER, contains_secret
+from jarvis._secrets import contains_secret
 from jarvis._thread_io import finish_entered, joined_thread
 from jarvis.home_refs import DriveId
 from jarvis.read_tools import ATTACHMENT_MAX_BYTES
@@ -38,12 +39,9 @@ if TYPE_CHECKING:
 NATIVE_MAIL_ROOT = Path("/var/lib/jarvis-notes/.git/jarvis-mail")
 MAIL_STAGE_ROOT = Path("/var/lib/jarvis/mail-stage")
 MAIL_MAX_FILES = 10
-MAIL_MAX_BYTES = 25_000_000
 INTAKE_SECONDS = 60
 _MANIFEST_BYTES = 4_096
 _CHUNK_BYTES = 1024 * 1024
-_SECRET_FOUND = 10
-_BYTES_CHANGED = 11
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _MEDIA_TYPE = re.compile(
     r"(?:application|audio|font|haptics|image|model|text|video)/"
@@ -481,8 +479,7 @@ class MailFiles:
                                 sys.executable,
                                 "-I",
                                 "-m",
-                                "jarvis.mail_files",
-                                "_scan",
+                                "jarvis._mail_scan",
                                 str(stream.fileno()),
                                 str(descriptor.size_bytes),
                                 descriptor.sha256,
@@ -502,11 +499,11 @@ class MailFiles:
                                         asyncio.create_task(worker.wait())
                                     )
                     verdict = worker.returncode
-                    if verdict == _SECRET_FOUND:
+                    if verdict == SECRET_FOUND:
                         raise MailFileFailure(
                             FileUnavailable(slot=slot, reason="secret")
                         )
-                    if verdict == _BYTES_CHANGED:
+                    if verdict == BYTES_CHANGED:
                         raise MailFileFailure(
                             FileUnavailable(slot=slot, reason="digest_mismatch")
                         )
@@ -529,15 +526,12 @@ class MailFiles:
                 _directory(str(action_id), directory) as action,
                 _regular(action, str(slot)) as stream,
             ):
-                data = stream.read(expected.size_bytes + 1)
+                data = verified_bytes(stream, expected.size_bytes, expected.sha256)
         except OSError as exc:
             raise MailFileFailure(
                 FileUnavailable(slot=slot, reason="local_io")
             ) from exc
-        if (
-            len(data) != expected.size_bytes
-            or hashlib.sha256(data).hexdigest() != expected.sha256
-        ):
+        if data is None:
             raise MailFileFailure(FileUnavailable(slot=slot, reason="digest_mismatch"))
         return data
 
@@ -566,32 +560,7 @@ class MailFiles:
         await joined_thread(remove_orphans)
 
 
-def _scan(fd: int, size: int, digest: str) -> int:
-    if not 0 <= size <= MAIL_MAX_BYTES:
-        return _BYTES_CHANGED
-    with os.fdopen(fd, "rb") as stream:
-        stream.seek(0)
-        data = stream.read(size + 1)
-    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
-        return _BYTES_CHANGED
-    secrets = cast(list[str], json.load(sys.stdin))
-    if any(secret and secret.encode() in data for secret in secrets):
-        return _SECRET_FOUND
-    matcher = SchemaValidator(
-        core_schema.str_schema(
-            pattern="(?i)" + SECRET_MARKER, regex_engine="rust-regex"
-        )
-    )
-    return (
-        _SECRET_FOUND
-        if matcher.isinstance_python(data.decode("utf-8", "replace"))
-        else 0
-    )
-
-
 def main() -> None:
-    if len(sys.argv) == 5 and sys.argv[1] == "_scan":
-        raise SystemExit(_scan(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]))
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare")

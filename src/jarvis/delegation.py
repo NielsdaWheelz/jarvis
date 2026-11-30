@@ -162,7 +162,7 @@ class Delegations:
             admitted = await self._actions.enter_delegation_submission(
                 stored.id, source_conversation_id=self._scope
             )
-            if admitted is None or cancellation.cancelled:
+            if not admitted or cancellation.cancelled:
                 return
             try:
                 receipt = await _until_stopped(
@@ -185,9 +185,7 @@ class Delegations:
             if receipt is None:
                 return
             if isinstance(receipt, WireJobSubmission) and receipt.job_id == stored.id:
-                state = await self._actions.confirm_delegation_submission(
-                    stored.id, terminal=receipt.job_terminal
-                )
+                state = await self._actions.confirm_delegation_submission(receipt)
                 break
             if isinstance(receipt, WireFailure):
                 if receipt.code == "JobConflict" or (

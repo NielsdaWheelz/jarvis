@@ -728,63 +728,44 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
         requirements = output / requirements_file
         requirements.write_text(stock_requirements(account))
         requirements.chmod(0o644)
-        credential = (
-            f"BindReadOnlyPaths=/etc/jarvis/{requirements_file}:"
-            "/etc/codex/requirements.toml"
+        git_files = " ".join(quote(f"-{path}") for path in stock_git_files(account))
+        command = f"{release}/.venv/bin/python {release}/deploy/codex-host"
+        hooks = (
+            f"\nExecStartPost={command} publish {key}"
+            f"\nExecStopPost={command} cleanup {key}"
         )
-        if isinstance(account, NeonHost):
-            credential += (
-                "\nLoadCredential=neon-stock-bearer:"
-                "/etc/jarvis/credentials/neon-stock-bearer"
+        variants = ("start", "bootstrap-notes") if account is primary else ("start",)
+        for operation in variants:
+            bootstrap = operation == "bootstrap-notes"
+            policy = (
+                requirements if bootstrap else Path("/etc/jarvis") / requirements_file
             )
-        unit = template
-        for marker, value in {
-            "@ACCOUNT@": key,
-            "@HOST_USER@": account.host_user,
-            "@RELEASE@": str(release),
-            "@ACCOUNT_HOME@": quote(home),
-            "@GIT_FILES@": " ".join(
-                quote(f"-{path}") for path in stock_git_files(account)
-            ),
-            "@INACCESSIBLE@": " ".join(inaccessible),
-            "@COUPLING@": paid_dependency,
-            "@CREDENTIAL@": credential,
-            "@SOCKET_ROOT@": str(directory),
-            "@SOCKET_DIRECTORY@": directory.name,
-        }.items():
-            unit = unit.replace(marker, value)
-        (output / stock_unit(key)).write_text(unit)
-        if account == primary:
-            bootstrap = unit
-            for source, replacement in (
-                ("Type=exec\n", "Type=oneshot\n"),
-                ("Restart=on-failure\n", "Restart=no\n"),
-                ("TimeoutStartSec=20\n", "TimeoutStartSec=180\n"),
-                (
-                    "deploy/codex-host start personal\n",
-                    "deploy/codex-host bootstrap-notes personal\n",
-                ),
-                (
-                    "BindReadOnlyPaths=/etc/jarvis/codex-host.json:",
-                    f"BindReadOnlyPaths={mapping}:",
-                ),
-                (
-                    f"BindReadOnlyPaths=/etc/jarvis/{requirements_file}:",
-                    f"BindReadOnlyPaths={output / requirements_file}:",
-                ),
-            ):
-                if bootstrap.count(source) != 1:
-                    raise RuntimeError("notes bootstrap template mismatch")
-                bootstrap = bootstrap.replace(source, replacement)
-            bootstrap = (
-                "\n".join(
-                    line
-                    for line in bootstrap.splitlines()
-                    if not line.startswith(("ExecStartPost=", "ExecStopPost="))
+            credential = f"BindReadOnlyPaths={policy}:/etc/codex/requirements.toml"
+            if isinstance(account, NeonHost):
+                credential += (
+                    "\nLoadCredential=neon-stock-bearer:"
+                    "/etc/jarvis/credentials/neon-stock-bearer"
                 )
-                + "\n"
+            unit = template.format(
+                account=key,
+                host_user=account.host_user,
+                account_home=quote(home),
+                git_files=git_files,
+                inaccessible=" ".join(inaccessible),
+                coupling=paid_dependency,
+                credential=credential,
+                socket_root=str(directory),
+                socket_directory=directory.name,
+                mapping=str(mapping) if bootstrap else "/etc/jarvis/codex-host.json",
+                type="oneshot" if bootstrap else "exec",
+                release=str(release),
+                operation=operation,
+                socket_hooks="" if bootstrap else hooks,
+                restart="no" if bootstrap else "on-failure",
+                start_timeout="180" if bootstrap else "20",
             )
-            (output / "jarvis-notes-bootstrap.service").write_text(bootstrap)
+            name = "jarvis-notes-bootstrap.service" if bootstrap else stock_unit(key)
+            (output / name).write_text(unit)
 
     from provider_runtime.agent_runtime.neon_config import NEON_CATALOG_REVISION
 

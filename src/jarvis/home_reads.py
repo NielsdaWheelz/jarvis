@@ -416,30 +416,6 @@ async def todo_results(
     return {"items": items, "next_before": next_before}
 
 
-async def dated_occurrence(
-    connection: AsyncConnection, scope: str, occurrence: UUID, todo: UUID | None = None
-) -> tuple[UUID, UUID] | None:
-    matches = (
-        await connection.execute(
-            text("""
-                SELECT m.id, w.id AS todo_id FROM message m
-                JOIN message original ON original.id = :occurrence
-                  AND original.source='work_wake'
-                  AND original.source_conversation_id=:scope
-                JOIN work w ON m.home #>> '{todo_result,todo_id}'=w.id::text
-                WHERE (CAST(:todo AS uuid) IS NULL OR w.id=:todo)
-                  AND m.source_conversation_id=:scope
-                  AND m.role='assistant' AND m.source='native_final'
-                  AND m.home #>> '{todo_result,request_id}'=original.id::text
-                  AND m.home #>> '{workspace_result,occurrence_id}'=original.id::text
-                LIMIT 2
-            """),
-            {"scope": scope, "todo": todo, "occurrence": occurrence},
-        )
-    ).all()
-    return (matches[0].id, matches[0].todo_id) if len(matches) == 1 else None
-
-
 async def draft_for_request(
     connection: AsyncConnection, request_id: UUID, draft_ref: UUID
 ) -> VerifiedCompose | None:

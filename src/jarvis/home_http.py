@@ -297,6 +297,7 @@ def create_home_app(
     async def history(before: str | None = None) -> dict[str, Any]:
         if before is None and observe_chat is not None:
             await observe_chat()
+        grant = await source_grant()
         async with database.connect() as conn:
             await conn.execute(
                 text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -307,7 +308,7 @@ def create_home_app(
                     scope,
                     before,
                     editor_epoch=editor_epoch,
-                    source_grant=await source_grant(),
+                    source_grant=grant,
                 )
             except ValueError as exc:
                 raise HTTPException(422, "invalid cursor") from exc
@@ -329,19 +330,8 @@ def create_home_app(
         result["permission"] = None if permissions is None else permissions.view()
         return result
 
-    async def message_row(
-        conn: AsyncConnection, identifier: UUID
-    ) -> dict[str, Any] | None:
-        return await visible_message(
-            conn,
-            scope,
-            identifier,
-            editor_epoch=editor_epoch,
-            source_grant=await source_grant(),
-        )
-
     async def receipt(conn: AsyncConnection, identifier: UUID) -> dict[str, Any]:
-        row = await message_row(conn, identifier)
+        row = await visible_message(conn, scope, identifier, editor_epoch=editor_epoch)
         if row is None:
             raise HTTPException(503, "message unavailable")
         return {"id": identifier, "message": row}
@@ -362,8 +352,11 @@ def create_home_app(
         return Response(status_code=204)
 
     async def one_message(identifier: UUID) -> dict[str, Any]:
+        grant = await source_grant()
         async with database.connect() as conn:
-            row = await message_row(conn, identifier)
+            row = await visible_message(
+                conn, scope, identifier, editor_epoch=editor_epoch, source_grant=grant
+            )
         if row is None:
             raise HTTPException(404)
         return row

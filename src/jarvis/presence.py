@@ -195,6 +195,7 @@ class Presence:
                     select(
                         message.c.id,
                         (message.c.role == "owner").label("owner"),
+                        (message.c.source == "web").label("web"),
                         message.c.native_retry_after,
                     )
                     .where(
@@ -203,24 +204,14 @@ class Presence:
                         message.c.request_state == "pending",
                         message.c.control_kind.is_(None),
                         message.c.processing_parked_at.is_(None),
-                        message.c.id.not_in(delivered),
                     )
                     .order_by(message.c.created_at, message.c.id)
                 )
             ).all()
-            owner_id = await connection.scalar(
-                select(message.c.id)
-                .where(
-                    message.c.source_conversation_id == self._scope,
-                    message.c.role == "owner",
-                    message.c.source == "web",
-                    message.c.control_kind.is_(None),
-                    message.c.processing_parked_at.is_(None),
-                    message.c.request_state == "pending",
-                )
-                .order_by(message.c.created_at.desc(), message.c.id.desc())
-                .limit(1)
+            owner_id = next(
+                (item.id for item in reversed(pending) if item.owner and item.web), None
             )
+            pending = [item for item in pending if item.id not in delivered]
             workers = await connection.scalar(
                 select(func.count())
                 .select_from(action)

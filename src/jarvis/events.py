@@ -230,19 +230,6 @@ class EventStore:
             and current.progress == cursor.progress
         )
 
-    async def is_email_published(self, identity: tuple[object, ...]) -> bool:
-        async with self._database.begin() as connection:
-            return (
-                await connection.scalar(
-                    select(message.c.id).where(
-                        message.c.source == "email_event",
-                        message.c.source_conversation_id == self._conversation_id,
-                        message.c.source_message_id == source_identity(identity),
-                    )
-                )
-                is not None
-            )
-
     async def has_sent_echo(self, message_id: str) -> bool:
         if self.account is None:
             return False

@@ -229,6 +229,13 @@ def _workspace_effect_targets(effect: FrozenWorkspaceWrite) -> set[str]:
         return {f"calendar:{write.event_id}"}
     if isinstance(write, FrozenCatalogWrite):
         arguments = write.arguments()
+        if (
+            (write.product, write.name) == ("calendar", "create_event")
+            and arguments.get("calendarId") == "primary"
+            and "eventId" not in arguments
+        ):
+            # Google allocates the event id. Omitting calendarId also selects primary.
+            del arguments["calendarId"]
         if write.product == "gmail" and write.name == "update_label":
             if isinstance(label_id := arguments.get("labelId"), str) and label_id:
                 return {f"gmail-label:{label_id}"}

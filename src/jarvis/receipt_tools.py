@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import AsyncIterator, Iterable
 from functools import partial
+from itertools import batched
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
@@ -35,13 +37,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.action_requests import CanonicalUuid
 from jarvis.actions import (
+    StoredAction,
     archived_worker_action,
     delegation_state,
     is_registered_delegation,
     legacy_managed_worker,
     public_resolution_result,
     recorded_action,
-    recorded_action_result,
+    recorded_actions,
+    stored_action_result,
 )
 from jarvis.admission import JarvisOwner
 from jarvis.agent_tools import AGENT_DELEGATE_ID
@@ -189,18 +193,27 @@ def original_read_position():
     )
 
 
-async def _result(
-    connection: AsyncConnection, row: RowMapping
-) -> dict[str, Any] | None:
+def _result_action(row: RowMapping) -> UUID | None:
+    if row["tool_id"].startswith(("agent.", "codex.")):
+        return row["action_id"]
+    match row["reply"] or {}:
+        case {"type": "local_result"} | {"kind": "host"}:
+            return None
+        case dict():
+            return row["action_id"]
+        case _:
+            return None
+
+
+def _result(row: RowMapping, stored: StoredAction | None) -> dict[str, Any] | None:
     reply: dict[str, Any] = row["reply"] or {}
-    if row["action_id"] is not None and row["tool_id"].startswith(("agent.", "codex.")):
-        stored = await recorded_action(connection, row["action_id"])
-        if stored is not None and is_registered_delegation(stored):
+    if stored is not None and row["tool_id"].startswith(("agent.", "codex.")):
+        if is_registered_delegation(stored):
             return {
                 "type": "Success",
                 "value": delegation_evidence(delegation_state(stored)),
             }
-        if stored is not None and archived_worker_action(stored):
+        if archived_worker_action(stored):
             if (
                 legacy_managed_worker(stored)
                 and stored.result is not None
@@ -213,7 +226,7 @@ async def _result(
     if reply.get("kind") == "host":
         return reply["rejection"]
     if row["action_id"] is not None:
-        return await recorded_action_result(connection, row["action_id"])
+        return stored_action_result(stored)
     return row["result"]
 
 
@@ -326,6 +339,16 @@ _originals = select(
 ).select_from(_joined.outerjoin(read_position, original_read_position()))
 
 
+async def _entries(
+    connection: AsyncConnection, rows: Iterable[RowMapping]
+) -> AsyncIterator[Entry]:
+    # Four rows limit unused action payloads when an entry exceeds the page budget.
+    for group in batched(rows, 4):
+        actions = await recorded_actions(connection, tuple(map(_result_action, group)))
+        for row, stored in zip(group, actions, strict=True):
+            yield _entry(row, _result(row, stored))
+
+
 async def _list(
     connection: AsyncConnection,
     scope: str,
@@ -399,8 +422,7 @@ async def _list(
     # Reserve the full continuation envelope before adding complete entries.
     empty = ListResult(kind="list", entries=[], next_cursor=f"v1.{first.id}.{first.id}")
     size = len(canonical_json_bytes({"type": "Success", "value": empty.model_dump()}))
-    for row in rows:
-        entry = _entry(row, await _result(connection, row))
+    async for entry in _entries(connection, rows):
         size += len(canonical_json_bytes(entry.model_dump())) + bool(entries)
         if size > RESULT_BYTES:
             break
@@ -554,7 +576,13 @@ async def _read(
             text = None if row["reply"] is None else row["reply"]["wire_text"]
             content = None if text is None else text.encode()
         elif target.part == "result":
-            result = await _result(connection, row)
+            action_id = _result_action(row)
+            stored = (
+                None
+                if action_id is None
+                else await recorded_action(connection, action_id)
+            )
+            result = _result(row, stored)
             content = None if result is None else canonical_json_bytes(result)
         else:
             content = canonical_json_bytes(row["arguments"])

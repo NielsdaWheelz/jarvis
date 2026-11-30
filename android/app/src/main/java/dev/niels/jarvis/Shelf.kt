@@ -48,14 +48,15 @@ import org.json.JSONException
 import org.json.JSONObject
 
 private class Published(
-    val slug: String, val current: String, val title: String, val description: String?, val count: Int, val last: Instant?,
+    val slug: String, val current: String, val title: String, val description: String?,
+    val count: Int, val last: Instant?, val historyDigest: String?,
 )
 
 private suspend fun HomeApi.catalog(): List<Published> {
     val page = read("/api/artifacts") ?: throw HttpFailure(404)
     return page.getJSONArray("items").objects().map {
         Published(it.getString("slug"), it.getString("current"), it.getString("title"), it.string("description"),
-            it.getInt("edition_count"), it.string("last_published_at")?.let(Instant::parse))
+            it.getInt("edition_count"), it.string("last_published_at")?.let(Instant::parse), it.historyDigest())
     }
 }
 
@@ -81,10 +82,15 @@ internal fun Shelf(nav: Nav, api: HomeApi, reload: Pair<Int, Int>, settled: Bool
     val listing = rememberListing(api, query, reload, null)
     val scroll = rememberLazyListState()
     val works = catalog.data
-    val expanded = works?.find { it.slug == unfolded }
+    val expanded = works?.find { it.slug == unfolded && it.count > 1 }
     val history = expanded?.let { work ->
-        val read = remember(work.slug) { ReadState<Work>() }
-        read.load(Triple(work.slug, work.current, work.count), reload) { api.work(work.slug) }
+        val read = remember(work.slug, work.current, work.count, work.historyDigest) { ReadState<Work>() }
+        read.load(work.historyDigest ?: checkNotNull(catalog.checked), reload) {
+            api.work(work.slug)?.takeIf { detail ->
+                detail.historyDigest == work.historyDigest && detail.editions.size == work.count &&
+                    detail.editions.singleOrNull { it.current }?.ref?.revision == work.current
+            }
+        }
         read
     }
     val detail = history?.data
@@ -172,8 +178,10 @@ private fun WorkRow(work: Published, history: ReadState<Work>?, toggle: () -> Un
         }
         if (history != null) {
             work.description?.let { BasicText(it, style = type.row.copy(color = inks.faded)) }
-            if (history.received && history.data == null) Note("this work is no longer published")
-            else history.status("opening the editions")
+            if (history.received && history.data == null && history.error == null) {
+                Note("the published editions changed")
+                SortButton(Sort.Again, "try again", history::retry)
+            } else history.status("opening the editions")
         }
         if (history?.data?.editions.isNullOrEmpty()) Line()
     }

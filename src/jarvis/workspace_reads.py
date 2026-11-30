@@ -681,6 +681,13 @@ class DrivePage(Closed):
     link: str | None = None
 
 
+def _bounded_page[R: Page | DrivePage](page: R) -> R:
+    envelope: JsonObject = {"type": "Success", "value": page.model_dump(mode="json")}
+    if len(canonical_json_bytes(envelope)) > GOOGLE_OUTPUT_BYTES:
+        raise WorkspaceError("partial")
+    return page
+
+
 class Failure(Closed):
     type: Literal["WorkspaceReadFailure"] = "WorkspaceReadFailure"
     kind: str
@@ -1032,23 +1039,15 @@ class WorkspaceReads:
                 )
             else:
                 raise WorkspaceError("unsupported")
-            if (
-                len(
-                    canonical_json_bytes(
-                        {"type": "Success", "value": result.model_dump(mode="json")}
-                    )
-                )
-                > GOOGLE_OUTPUT_BYTES
-            ):
-                raise WorkspaceError("partial")
-            return result.model_copy(update={"observed_at": datetime.now(UTC)})
+            result = result.model_copy(update={"observed_at": datetime.now(UTC)})
+            return _bounded_page(result)
         except WorkspaceError as e:
             if e.kind not in {"partial", "raw_unavailable", "unsupported_part"}:
                 raise
             reason = "provider_or_result_size_limit" if e.kind == "partial" else e.kind
         except (ValueError, LookupError, RecursionError, OverflowError) as exc:
             raise WorkspaceError("invalid_response") from exc
-        return Page(
+        partial = Page(
             items=[],
             coverage=Coverage(
                 state="partial",
@@ -1058,8 +1057,12 @@ class WorkspaceReads:
             observed_at=datetime.now(UTC),
             link=link,
         )
+        return _bounded_page(partial)
 
     async def read_drive(self, tool: str, value: Closed) -> DrivePage:
+        return _bounded_page(await self._drive_page(tool, value))
+
+    async def _drive_page(self, tool: str, value: Closed) -> DrivePage:
         if not tool.startswith("drive."):
             raise WorkspaceError("unsupported", known_no_effect=True)
         subject = self.subject
@@ -1854,12 +1857,6 @@ def workspace_read_families(
             ) as meter:
                 try:
                     result = await read(name, value)
-                    payload = result.model_dump(mode="json")
-                    if (
-                        len(canonical_json_bytes({"type": "Success", "value": payload}))
-                        > GOOGLE_OUTPUT_BYTES
-                    ):
-                        raise WorkspaceError("partial")
                 except WorkspaceError as e:
                     diagnostics = e.diagnostics()
                     if e.request is None:

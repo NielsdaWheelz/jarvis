@@ -31,7 +31,7 @@ from llm_tools import (
     ToolSpec,
     canonical_json_bytes,
 )
-from llm_tools.content import fit_text_chunk, projection_digest
+from llm_tools.content import fit_text_chunk, projection_digest, utf8_slice
 from llm_tools.schema import JsonObject
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -419,63 +419,6 @@ class Chunk(Closed):
     total_bytes: int
     text: str
 
-    @property
-    def resume(self) -> Resume | None:
-        if self.end_offset == self.total_bytes:
-            return None
-        return Resume(offset=self.end_offset, digest=self.digest)
-
-    @classmethod
-    def project(
-        cls,
-        source: JsonObject,
-        projection: str,
-        observed_at: datetime,
-        value: object,
-        *,
-        text: bool,
-        offset: int,
-        expected_digest: str | None,
-        maximum: int,
-        envelope: Envelope | None = None,
-    ) -> Chunk:
-        window, total, content_hash = projection_window(
-            value, text=text, offset=offset, maximum=maximum
-        )
-        digest = projection_digest(source, projection, content_hash)
-        if expected_digest is not None and expected_digest != digest:
-            raise WorkspaceError("source_changed")
-        if offset > total:
-            raise WorkspaceError("invalid_cursor")
-        output_budget = GOOGLE_OUTPUT_BYTES - 2048
-        if envelope is not None:
-            output_budget -= len(canonical_json_bytes(envelope.model_dump()))
-        if output_budget <= 0:
-            raise WorkspaceError("partial")
-
-        def build(text: str, end: int, next_offset: int | None) -> JsonObject:
-            return {
-                "source": source,
-                "projection": projection,
-                "digest": digest,
-                "observed_at": observed_at.isoformat().replace("+00:00", "Z"),
-                "offset": offset,
-                "end_offset": end,
-                "total_bytes": total,
-                "text": text,
-                "next_offset": next_offset,
-            }
-
-        fitted = fit_text_chunk(
-            window,
-            offset=offset,
-            total_bytes=total,
-            max_bytes=maximum,
-            build=build,
-            max_output_bytes=output_budget,
-        )
-        return cls.model_validate({k: fitted[k] for k in cls.model_fields})
-
 
 class OwnerSavedDriveCopy(Closed):
     link: str
@@ -686,6 +629,86 @@ def _bounded_page[R: Page | DrivePage](page: R) -> R:
     if len(canonical_json_bytes(envelope)) > GOOGLE_OUTPUT_BYTES:
         raise WorkspaceError("partial")
     return page
+
+
+def _chunk_page[R: Page | DrivePage](
+    page: R,
+    source: JsonObject,
+    projection: str,
+    value: object,
+    *,
+    text: bool,
+    offset: int,
+    expected_digest: str | None,
+    maximum: int,
+    files: Sequence[dict[str, Any]] = (),
+) -> R:
+    window, total, content_hash = projection_window(
+        value, text=text, offset=offset, maximum=maximum
+    )
+    digest = projection_digest(source, projection, content_hash)
+    if expected_digest is not None and expected_digest != digest:
+        raise WorkspaceError("source_changed")
+    if offset > total:
+        raise WorkspaceError("invalid_cursor")
+    page = page.model_copy(update={"observed_at": datetime.now(UTC)})
+    fixed = page.model_dump(mode="json", exclude={"chunk", "next", "coverage"})
+    mail = fixed.pop("mail") if files else None
+    coverage = page.coverage.model_dump(mode="json")
+    # Joining two nonempty JSON objects shares their braces and adds one comma.
+    budget = GOOGLE_OUTPUT_BYTES - len(canonical_json_bytes(fixed)) + 1
+    if budget <= 0:
+        raise WorkspaceError("partial")
+    # Validate the range before classifying a valid fragment that cannot fit.
+    window = utf8_slice(window, 0, maximum)
+
+    def build(fragment: str, end: int, next_offset: int | None) -> JsonObject:
+        advance = (
+            None if next_offset is None else Resume(offset=next_offset, digest=digest)
+        )
+        fields: JsonObject = {
+            "chunk": Chunk(
+                projection=projection,
+                digest=digest,
+                offset=offset,
+                end_offset=end,
+                total_bytes=total,
+                text=fragment,
+            ).model_dump(),
+            "next": None if advance is None else advance.model_dump(),
+            "coverage": {
+                **coverage,
+                "state": _coverage_state(advance, page.coverage.reason),
+            },
+        }
+        if mail is not None:
+            # Only attest complete, usable file descriptors visible in this fragment.
+            fields["mail"] = {
+                **mail,
+                "file_selectors": [
+                    part["part_id"]
+                    for part in files
+                    if part["is_file"]
+                    and part["issue"] is None
+                    and part["part_id"] in fragment
+                    and canonical_json_bytes(part).decode() in fragment
+                ],
+            }
+        return fields
+
+    try:
+        fields = fit_text_chunk(
+            window,
+            offset=offset,
+            total_bytes=total,
+            max_bytes=maximum,
+            build=build,
+            max_output_bytes=budget,
+        )
+    except ValueError:
+        # The source and its byte window have already been validated.
+        raise WorkspaceError("partial") from None
+    return type(page).model_validate(dict(page) | fields)
 
 
 class Failure(Closed):
@@ -1039,6 +1062,8 @@ class WorkspaceReads:
                 )
             else:
                 raise WorkspaceError("unsupported")
+            if result.chunk is not None:
+                return result
             result = result.model_copy(update={"observed_at": datetime.now(UTC)})
             return _bounded_page(result)
         except WorkspaceError as e:
@@ -1060,7 +1085,8 @@ class WorkspaceReads:
         return _bounded_page(partial)
 
     async def read_drive(self, tool: str, value: Closed) -> DrivePage:
-        return _bounded_page(await self._drive_page(tool, value))
+        result = await self._drive_page(tool, value)
+        return result if result.chunk is not None else _bounded_page(result)
 
     async def _drive_page(self, tool: str, value: Closed) -> DrivePage:
         if not tool.startswith("drive."):
@@ -1151,29 +1177,21 @@ class WorkspaceReads:
             }
             if self.client.foreground_endpoint == "v1":
                 source["endpoint"] = "v1"
-            chunk = await joined_thread(
-                Chunk.project,
+            return await joined_thread(
+                _chunk_page,
+                DrivePage(
+                    coverage=complete,
+                    limitations=limits,
+                    observed_at=now,
+                    link=file_href(subject, value.id),
+                ),
                 source,
                 tool,
-                now,
                 body,
                 text=True,
                 offset=value.offset,
                 expected_digest=value.digest,
                 maximum=16_384,
-            )
-            advance = chunk.resume
-            return DrivePage(
-                chunk=chunk,
-                limitations=limits,
-                next=advance,
-                coverage=Coverage(
-                    state="more", visibility=self.client.foreground_endpoint
-                )
-                if advance
-                else complete,
-                observed_at=datetime.now(UTC),
-                link=file_href(subject, value.id),
             )
         except WorkspaceError as e:
             if e.kind != "partial":
@@ -1558,51 +1576,34 @@ class WorkspaceReads:
                 observed_at=now,
                 link=link,
             )
-        chunk = await joined_thread(
-            Chunk.project,
-            source,
-            message_projection(value.section),
-            now,
-            body,
-            text=value.section in {"text", "raw", "body_part"},
-            offset=value.offset,
-            expected_digest=value.digest,
-            maximum=value.limit,
-            envelope=envelope,
-        )
-        advance = chunk.resume
-        if value.section == "message":
-            manifest = cast(dict[str, Any], body)
-            # Only attest to complete, usable file descriptors visible in this chunk.
-            observed = observed.model_copy(
-                update={
-                    "file_selectors": [
-                        part["part_id"]
-                        for part in manifest["parts"]
-                        if part["is_file"]
-                        and part["issue"] is None
-                        and part["part_id"] in chunk.text
-                        and canonical_json_bytes(part).decode() in chunk.text
-                    ],
-                }
-            )
         reason = (
             "message_body_unavailable"
             if missing_body
             else ("unsupported_or_malformed_part" if partial_mime else None)
         )
-        return Page(
-            mail=observed,
-            envelope=envelope,
-            chunk=chunk,
-            next=advance,
-            coverage=Coverage(
-                state=_coverage_state(advance, reason),
-                reason=reason,
-                visibility=self.client.foreground_endpoint,
+        return await joined_thread(
+            _chunk_page,
+            Page(
+                mail=observed,
+                envelope=envelope,
+                observed_at=now,
+                link=link,
+                coverage=Coverage(
+                    state=_coverage_state(None, reason),
+                    reason=reason,
+                    visibility=self.client.foreground_endpoint,
+                ),
             ),
-            observed_at=now,
-            link=link,
+            source,
+            message_projection(value.section),
+            body,
+            text=value.section in {"text", "raw", "body_part"},
+            offset=value.offset,
+            expected_digest=value.digest,
+            maximum=value.limit,
+            files=cast(dict[str, Any], body)["parts"]
+            if value.section == "message"
+            else (),
         )
 
     async def _attachment_part(

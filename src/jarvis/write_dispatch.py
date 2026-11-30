@@ -90,6 +90,10 @@ _INVALID_INPUT: ToolResult = {"type": "Failure", "error": {"type": "InvalidInput
 LOGGER = logging.getLogger(__name__)
 
 
+class _WriteAdmissionStopped(Exception):
+    """A stopped callback may no longer admit a new action."""
+
+
 class WriteAuthority(Protocol):
     async def require_live_request(
         self, lineage: NativeDispatchLineage, request_ref: UUID
@@ -165,6 +169,8 @@ class WriteToolDispatcher:
 
         async def invoke() -> DispatchResult:
             async with self._dispatch_lane:
+                if cancellation.cancelled or self._closing:
+                    return host_rejected("write_admission_stopped")
                 if binding.spec.id == MEMORY_SAVE_NOTE_SPEC.id:
                     return await self._read.save_note(
                         binding=binding,
@@ -233,7 +239,7 @@ class WriteToolDispatcher:
                     and linked.attempts == 0
                 ):
                     if cancellation.cancelled or self._closing:
-                        raise asyncio.CancelledError
+                        return host_rejected("write_admission_stopped")
                     result = await execute_recorded_action(
                         self._actions,
                         action_id=linked.id,
@@ -344,10 +350,10 @@ class WriteToolDispatcher:
             if authorize is not None:
                 await authorize(connection)
             if cancellation.cancelled or self._closing:
-                raise asyncio.CancelledError
+                raise _WriteAdmissionStopped
 
         if cancellation.cancelled or self._closing:
-            raise asyncio.CancelledError
+            return host_rejected("write_admission_stopped")
         action_id = uuid4()
         frozen = None
         prepare_attempts = 0
@@ -439,6 +445,8 @@ class WriteToolDispatcher:
         except BaseException as exc:
             if staging and await self._actions.get(action_id) is None:
                 await _discard_mail_stage(self._mail_files, action_id)
+            if isinstance(exc, _WriteAdmissionStopped):
+                return host_rejected("write_admission_stopped")
             if isinstance(exc, WorkspaceError):
                 return before_entry_failure(exc)
             raise

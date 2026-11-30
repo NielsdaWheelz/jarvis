@@ -151,8 +151,9 @@ private fun MarkdownBlocks(
             else -> {
                 when (node) {
                     is TableBlock -> {
-                        val (number, digest) = markdown.tables.getValue(node)
-                        MarkdownTable(node, reader.message?.let { Route.Table(it.getString("id"), number, digest) }, reader, bleed)
+                        val (number, source) = markdown.tables.getValue(node)
+                        val expand = reader.message?.let { number to Route.Table(it.getString("id"), source) }
+                        MarkdownTable(node, expand, reader, bleed)
                     }
                     is FencedCodeBlock, is IndentedCodeBlock -> {
                         val literal = if (node is FencedCodeBlock) node.literal else (node as IndentedCodeBlock).literal
@@ -171,7 +172,7 @@ private fun MarkdownBlocks(
 }
 
 @Composable
-internal fun MarkdownTable(table: TableBlock, expand: Route.Table?, reader: Reader, bleed: Dp = 0.dp) {
+internal fun MarkdownTable(table: TableBlock, expand: Pair<Int, Route.Table>?, reader: Reader, bleed: Dp = 0.dp) {
     val rows = table.children.flatMap { it.children }.map { it.children.filterIsInstance<TableCell>().toList() }.toList()
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -193,8 +194,8 @@ internal fun MarkdownTable(table: TableBlock, expand: Route.Table?, reader: Read
     val open = if (wide) Modifier.heightIn(min = 48.dp).focusRequester(focus)
         .clickable(onClickLabel = "open the table") {
             returning = true
-            reader.navigate(checkNotNull(expand))
-        }.semantics { contentDescription = "table ${expand?.ordinal}" } else Modifier
+            reader.navigate(checkNotNull(expand).second)
+        }.semantics { contentDescription = "table ${expand?.first}" } else Modifier
     Column(Modifier.fillMaxWidth().stock(inks.stock, bleed).then(open).horizontalScroll(scroll)
         .semantics { collectionInfo = CollectionInfo(rows.size, widths.size) }) {
         rows.forEachIndexed { rowIndex, row ->

@@ -1316,7 +1316,7 @@ function navigate(path, { origin, canvasSelection = path, filesSelector, replace
 function todoEntry(id) {
   return { canvasSelection: "/todos", todoTarget: id, openTodos: { [id]: [] } };
 }
-const inspection = bindInspection({ object: $("object"), request, time, restore: restoreChatReturn, restoring: () => Boolean(chatReturn), refresh });
+const inspection = bindInspection({ object: $("object"), request, time, restore: restoreChatReturn, restoring: () => Boolean(chatReturn), refresh, changeState });
 const files = bindFiles({ $, navigate, changeState, request, time, attach: discuss });
 const artifacts = bindArtifacts({ $, read, refresh, objectPath, changeState, empty, discuss });
 $("files-return").onclick = () => history.back();

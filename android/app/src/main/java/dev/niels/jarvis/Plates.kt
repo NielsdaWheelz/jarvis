@@ -487,8 +487,17 @@ private fun TablePlate(route: Route.Table, nav: Nav, api: HomeApi, reload: Pair<
     val read = remember(path) { ReadState<JSONObject>() }
     read.load(path, reload) { api.read(path)?.also { Instant.parse(it.getString("at")) } }
     val message = read.data
-    // a table has no name: it is announced `table {n}` (shell copy, plates).
-    Sheet("table", "${route.ordinal}", keys = {}) {
+    val text = message?.getString("text")
+    val markdown = remember(text) { text?.let(::MessageDocument) }
+    val found = remember(markdown, route.source) { markdown?.resolve(route.source) }
+    val table = (found as? TableSelection.Open)?.table
+    val indexed = table?.let { markdown?.tables?.get(it) }
+    val number = indexed?.first
+    val canonical = indexed?.second
+    if (canonical != null && canonical != route.source) LaunchedEffect(canonical) {
+        nav.resolve(Route.Table(route.message, canonical))
+    }
+    Sheet("table", number?.toString(), keys = {}) {
         when {
             read.received && message == null -> Note("this message is no longer available")
             message == null -> read.status("opening this table")
@@ -496,12 +505,25 @@ private fun TablePlate(route: Route.Table, nav: Nav, api: HomeApi, reload: Pair<
                 if (read.error != null) read.status("opening this table")
                 val speaker = if (message.getString("role") == "owner") "you" else "jarvis"
                 val sent = Instant.parse(message.getString("at"))
-                Caps("table ${route.ordinal}", "$speaker ${at(sent)}", spoken = "table ${route.ordinal}, from $speaker, ${at(sent, spoken = true)}")
-                val text = message.getString("text")
-                val markdown = remember(text) { MessageDocument(text) }
-                val table = markdown.tables.entries.find { it.value == (route.ordinal to route.digest) }?.key
-                if (table == null) Note("this table is not in its message")
-                else MarkdownTable(table, null, reader(message, { nav.follow(it, null) }))
+                if (table == null) {
+                    val choices = (found as? TableSelection.Choose)?.choices.orEmpty()
+                    if (choices.isEmpty()) Note("this table is not in its message")
+                    else {
+                        Note("the same table text occurs more than once. choose its location in the message.")
+                        for ((source, before) in choices) {
+                            val label = "lines ${source.lines}" + (before?.let { " · after $it" } ?: "")
+                            Pressable(label, { nav.follow(Route.Table(route.message, source)) }, Modifier.fillMaxWidth()) {
+                                BasicText(label, style = type.row)
+                            }
+                        }
+                    }
+                    Pressable("open message", { nav.resolve(Route.Message(route.message)) }, Modifier.fillMaxWidth()) {
+                        BasicText("open message", style = type.row)
+                    }
+                } else {
+                    Caps("table $number", "$speaker ${at(sent)}", spoken = "table $number, from $speaker, ${at(sent, spoken = true)}")
+                    MarkdownTable(table, null, reader(message, { nav.follow(it, null) }))
+                }
             }
         }
     }

@@ -69,7 +69,11 @@ class TodoResult(ClosedModel):
     file_ref: NativeDriveFileRef | None
 
 
-class _Visible[KindT: str](ClosedModel):
+class _NativeResponse(ClosedModel):
+    pass
+
+
+class _Visible[KindT: str](_NativeResponse):
     # Stock chooses a branch as it emits fields. Keep its discriminator first.
     # Canonical hashing ignores property order; rotate main on a wire reordering.
     type: KindT
@@ -123,7 +127,7 @@ class Failed(_Visible[Literal["failed"]]):
     _valid_explanation = field_validator("explanation")(_terminal_text)
 
 
-class Silent(ClosedModel):
+class Silent(_NativeResponse):
     """No public response is needed for these inputs."""
 
     type: Literal["silent"]
@@ -186,11 +190,7 @@ class InputOutcome(ClosedModel):
         return self
 
 
-_Terminal = Answered | Partial | NeedsInput | Failed | Silent | Waiting
-_Response = Progress | _Terminal
-
-
-class _Message[ResponseT: _Response](ClosedModel):
+class _Message[ResponseT: _NativeResponse](ClosedModel):
     response: ResponseT
     input_outcomes: list[InputOutcome]
     sources: list[Source]
@@ -216,7 +216,9 @@ class _Message[ResponseT: _Response](ClosedModel):
         )
 
 
-class JarvisTerminal(_Message[_Terminal]):
+class JarvisTerminal(
+    _Message[Answered | Partial | NeedsInput | Failed | Silent | Waiting]
+):
     @model_validator(mode="after")
     def silent_has_no_sources(self) -> Self:
         if isinstance(self.response, Silent) and self.sources:
@@ -230,7 +232,9 @@ class JarvisTerminal(_Message[_Terminal]):
         return cls.model_validate(value)
 
 
-class JarvisNativeMessage(_Message[_Response]):
+class JarvisNativeMessage(
+    _Message[Progress | Answered | Partial | NeedsInput | Failed | Silent | Waiting]
+):
     @model_validator(mode="after")
     def valid_progress_and_sources(self) -> Self:
         if isinstance(self.response, Progress) and self.input_outcomes:

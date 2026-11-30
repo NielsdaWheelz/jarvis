@@ -38,7 +38,7 @@ from llm_tools import (
 from provider_runtime.agent_runtime import freeze_json_value
 from provider_runtime.agent_runtime.antigravity_acp import AcpLaunch, AcpSelection
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import ColumnElement, func, insert, select, update
 from sqlalchemy.engine import RowMapping
 
 from jarvis.admission import ExactToolBudgetFactory, JarvisOwner
@@ -278,6 +278,45 @@ async def resolve_unknown(
         )
 
 
+def turn_owns_attempt() -> ColumnElement[bool]:
+    """Recognize the armed turn and delivery that this subscriber can settle."""
+    turn = agy_chat_turn.c
+    binding = agy_session_binding.c
+    delivery = native_input_delivery.c
+    attempt = native_attempt.c
+    return (
+        select(attempt.id)
+        .join(native_input_delivery, delivery.attempt_id == attempt.id)
+        .join(message, message.c.id == delivery.message_id)
+        .join(agy_session_binding, binding.conversation_id == attempt.conversation_id)
+        .where(
+            turn.state == "possibly_sent",
+            turn.attempt_id == attempt.id,
+            binding.id == turn.binding_id,
+            message.c.id == turn.app_turn_id,
+            turn.conversation_id == attempt.conversation_id,
+            message.c.source_conversation_id == turn.conversation_id,
+            message.c.route_owner == "antigravity_personal",
+            delivery.mode == "interactive",
+            attempt.request_fingerprint == turn.request_digest,
+            attempt.request
+            == func.jsonb_build_object(
+                "schema_version",
+                ACP_REQUEST_SCHEMA,
+                "input_id",
+                turn.app_turn_id,
+                "session_id",
+                binding.native_session_id,
+            ),
+            attempt.product_outcome.is_(None),
+            attempt.terminal_at.is_(None),
+            ~attempt.recovery_pending,
+        )
+        .correlate(agy_chat_turn)
+        .exists()
+    )
+
+
 async def recover_interactive(runner: NativeRunner) -> None:
     owner = runner.owner
     async with owner.database.begin() as connection:
@@ -502,7 +541,7 @@ async def settle(
         turn = (
             (
                 await connection.execute(
-                    select(agy_chat_turn)
+                    select(agy_chat_turn, turn_owns_attempt().label("owns_attempt"))
                     .where(
                         agy_chat_turn.c.app_turn_id == turn_id,
                         agy_chat_turn.c.conversation_id == owner.scope_id,
@@ -515,6 +554,8 @@ async def settle(
         )
         if turn["state"] in ("settled", "unknown"):
             return
+        if turn["attempt_id"] is not None and not turn["owns_attempt"]:
+            raise NativeDefect("subscriber turn does not own its native attempt")
         row = (
             (await connection.execute(select(message).where(message.c.id == turn_id)))
             .mappings()

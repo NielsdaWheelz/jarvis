@@ -13,9 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from jarvis._atomic_json import replace_private_json
 from jarvis.actions import unfinished_action_or_worker_ack
 from jarvis.agent_tools import AGENT_IMPLEMENTATION_REVISION
+from jarvis.antigravity_personal import turn_owns_attempt
 from jarvis.db import (
     APPLICATION_SCHEMA_REVISION,
     action,
+    agy_chat_turn,
     message,
     native_attempt,
     native_invocation,
@@ -146,10 +148,24 @@ async def require_native_data(database: Database, *, conversation_id: str) -> No
             if park.attempt_id is not None
             and park.reason == "native protocol requires repair"
         )
+        subscriber_attempt = None
+        for claim, owned in await connection.execute(
+            select(agy_chat_turn.c.attempt_id, turn_owns_attempt()).where(
+                agy_chat_turn.c.conversation_id == conversation_id,
+                agy_chat_turn.c.state.in_(("queued", "prepared", "possibly_sent")),
+                agy_chat_turn.c.attempt_id.is_not(None),
+            )
+        ):
+            if not owned:
+                raise NativeActivationDefect(
+                    "subscriber turn does not own its native attempt", claim
+                )
+            subscriber_attempt = claim
         old_attempt = await connection.scalar(
             select(native_attempt.c.id)
             .where(
                 native_attempt.c.conversation_id == conversation_id,
+                native_attempt.c.id.is_distinct_from(subscriber_attempt),
                 or_(
                     native_attempt.c.request["schema_version"]
                     .as_string()

@@ -14,7 +14,6 @@ from pydantic import (
     AfterValidator,
     Field,
     SecretStr,
-    ValidationError,
     field_validator,
 )
 from universal_memory.policy import EMBEDDING_DIMENSIONS
@@ -26,6 +25,7 @@ from jarvis.database_config import (
     DatabaseSettings,
     OwnerScope,
     PausedSettings,
+    environment_fields,
 )
 
 EMBEDDING_MODEL: Final[Literal["text-embedding-3-small"]] = "text-embedding-3-small"
@@ -219,82 +219,40 @@ class Settings(MemoryJobSettings):
                 "JARVIS_MAXIMUM_PROCESSING_ATTEMPTS is fixed by the Slice 1 kernel"
             )
 
-        def required(name: str) -> str:
-            value = source.get(name)
-            if value is None or not value:
-                raise ConfigurationError(f"missing required setting: {name}")
-            return value
-
-        def positive_int(name: str, default: int) -> int:
-            raw = source.get(name)
-            if raw is None:
-                return default
-            try:
-                value = int(raw)
-            except ValueError as exc:
-                raise ConfigurationError(f"{name} must be a positive integer") from exc
-            if value <= 0:
-                raise ConfigurationError(f"{name} must be a positive integer")
-            return value
-
+        fields = cls.model_fields.keys() - {
+            "fcm_project",
+            "owner_gmail_state_directory",
+        }
+        workspace = {
+            "google_oauth_state_path",
+            "google_oauth_client_id",
+            "google_oauth_client_secret",
+            "connector_encryption_key_version",
+            "connector_encryption_secret",
+        }
         project = source.get("JARVIS_WORKSPACE_PROJECT_ID") or None
-
-        def workspace_value(name: str, disabled_default: str = "") -> str:
-            return required(name) if project is not None else disabled_default
-
+        if project is None:
+            fields -= workspace
+        values: dict[str, object] = dict(environment_fields(source, fields))
+        values["workspace_project_id"] = project
+        values["fcm_project"] = source.get("JARVIS_FCM_PROJECT_ID")
+        values.setdefault("file_scratch_directory", "/var/cache/jarvis/files")
         try:
-            return cls(
-                database_url=SecretStr(required("JARVIS_DATABASE_URL")),
-                fcm_project=source.get("JARVIS_FCM_PROJECT_ID"),
-                owner_scope=required("JARVIS_OWNER_SCOPE"),
-                owner_archive_key=required("JARVIS_OWNER_ARCHIVE_KEY"),
-                home_socket_path=Path(
-                    source.get("JARVIS_HOME_SOCKET_PATH", str(HOME_SOCKET_PATH))
-                ),
-                owner_timezone=required("JARVIS_OWNER_TIMEZONE"),
-                agent_cli_path=Path(required("JARVIS_AGENT_CLI_PATH")),
-                agent_state_directory=Path(required("JARVIS_AGENT_STATE_DIRECTORY")),
-                codex_host_config_path=Path(required("JARVIS_CODEX_HOST_CONFIG_PATH")),
-                runtime_state_directory=Path(
-                    required("JARVIS_RUNTIME_STATE_DIRECTORY")
-                ),
-                memory_config_path=Path(required("JARVIS_MEMORY_CONFIG_PATH")),
-                memory_socket_path=Path(
-                    source.get("JARVIS_MEMORY_SOCKET_PATH", str(MEMORY_SOCKET_PATH))
-                ),
-                memory_nightly_time=time.fromisoformat(
-                    source.get("JARVIS_MEMORY_NIGHTLY_TIME", "03:00")
-                ),
-                workspace_project_id=project,
-                google_oauth_state_path=Path(
-                    workspace_value(
-                        "JARVIS_GOOGLE_OAUTH_STATE_PATH",
-                        "/var/lib/jarvis/connectors/google-oauth-state.json",
-                    )
-                ),
-                google_oauth_client_id=SecretStr(
-                    workspace_value("JARVIS_GOOGLE_OAUTH_CLIENT_ID")
-                ),
-                google_oauth_client_secret=SecretStr(
-                    workspace_value("JARVIS_GOOGLE_OAUTH_CLIENT_SECRET")
-                ),
-                connector_encryption_key_version=workspace_value(
-                    "JARVIS_CONNECTOR_ENCRYPTION_KEY_VERSION", "v1"
-                ),
-                connector_encryption_secret=SecretStr(
-                    workspace_value("JARVIS_CONNECTOR_ENCRYPTION_SECRET")
-                ),
-                maps_api_key=SecretStr(required("JARVIS_MAPS_API_KEY")),
-                brave_api_key=SecretStr(required("JARVIS_BRAVE_API_KEY")),
-                file_scratch_directory=Path(
-                    source.get(
-                        "JARVIS_FILE_SCRATCH_DIRECTORY", "/var/cache/jarvis/files"
-                    )
-                ),
-                delivery_batch_size=positive_int("JARVIS_DELIVERY_BATCH_SIZE", 20),
-            )
-        except (ValidationError, ValueError) as exc:
-            raise ConfigurationError("invalid Jarvis configuration") from exc
+            if project and not all(values.get(field) for field in workspace):
+                raise ValueError("enabled workspace requires its connector settings")
+            if "JARVIS_MEMORY_NIGHTLY_TIME" in source:
+                values["memory_nightly_time"] = time.fromisoformat(
+                    source["JARVIS_MEMORY_NIGHTLY_TIME"]
+                )
+            if "JARVIS_DELIVERY_BATCH_SIZE" in source:
+                values["delivery_batch_size"] = int(
+                    source["JARVIS_DELIVERY_BATCH_SIZE"]
+                )
+            return cls.model_validate(values)
+        except ValueError:
+            pass
+        # Validation errors can retain every submitted setting, including secrets.
+        raise ConfigurationError("invalid Jarvis configuration")
 
 
 __all__ = [

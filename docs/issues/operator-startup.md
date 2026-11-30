@@ -26,3 +26,7 @@ time both installed commands against a local migrated database with their normal
 the synchronous `codex-host cleanup personal` first signals success by exiting. on a two-vcpu emulated x86-64 ubuntu guest running the release's managed python 3.12.13 with one competing process, two fresh interpreters took 1.71 and 1.60 seconds, down from 3.38 and 3.32 seconds. cleanup still checked ownership and the placeholder before removing it. the import trace showed neither the provider protocol nor httpx on the cleanup path.
 
 the generated stock unit used the pinned daemon and synthetic enrollment. three start/stop pairs took 8.18/6.33, 9.36/6.42 and 8.37/6.58 seconds. each published the socket, reached active, then stopped cleanly with zero restarts. the fixture met the 20-second start and 10-second stop deadlines. the operator gap closes when the supported command shows truthful feedback within 400 ms while preserving cleanup and its failure status.
+
+## stopped workspace disconnect
+
+in a macbook rehearsal with two release-compiled wheels and the same postgres 0035 fixture, four fresh processes confirmed a synthetic workspace disconnect in 1.16–2.55 seconds before simplifying the settings loader and 1.16–1.27 seconds after it. this measures process launch to the first stdout line, after the local grant is durably disconnected. it includes no google request. close this case when the installed command provides truthful feedback within 400 ms while still fencing live deployment ownership and preserving the disconnect result.

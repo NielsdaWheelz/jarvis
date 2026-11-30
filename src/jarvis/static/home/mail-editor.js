@@ -152,7 +152,8 @@ export function openEditor(panel, path, original, digest, request) {
     const response = await request(url, { allowServerError: true, ...options });
     const payload = await response.json().catch(() => ({}));
     const data = payload?.detail && typeof payload.detail === "object" ? payload.detail : payload;
-    if (receipt && ((response.ok && !receipt(data)) || (response.status >= 500 && !data?.state)))
+    if (receipt && (response.ok ? !receipt(data) : response.status >= 500 &&
+        !(data?.state === "failed" && typeof data.reason === "string" && data.reason)))
       throw new Error("operation receipt unavailable");
     if (!response.ok && !data?.state) {
       let reason = data?.reason || (typeof data?.detail === "string" ? data.detail : null);
@@ -195,9 +196,6 @@ export function openEditor(panel, path, original, digest, request) {
   function notice(text) {
     status.textContent = text;
   }
-  function stopTimer() {
-    clearTimeout(timeout);
-  }
   function validSend() {
     try {
       const desired = command();
@@ -239,7 +237,7 @@ export function openEditor(panel, path, original, digest, request) {
     send.disabled = edit.disabled || (live && !validSend());
   }
   function schedule() {
-    stopTimer();
+    clearTimeout(timeout);
     if (!live || !dirty() || closed || blocked || phase !== "idle" || inFlight || picking)
       return;
     if (!navigator.onLine) {
@@ -261,7 +259,16 @@ export function openEditor(panel, path, original, digest, request) {
     controls();
     schedule();
   }
-  function drawFiles(list) {
+  const list = el("ol"),
+    picker = el("input"),
+    objectUrls = [];
+  function releaseFileUrls() {
+    for (const url of objectUrls.splice(0)) URL.revokeObjectURL(url);
+  }
+  function redrawFiles() {
+    const active = document.activeElement;
+    const index = [...list.children].findIndex((row) => row.contains(active));
+    releaseFileUrls();
     list.replaceChildren();
     for (const [i, file] of files.entries()) {
       const row = el("li");
@@ -285,18 +292,6 @@ export function openEditor(panel, path, original, digest, request) {
       row.append(" ", remove);
       list.append(row);
     }
-  }
-  const list = el("ol"),
-    picker = el("input"),
-    objectUrls = [];
-  function releaseFileUrls() {
-    for (const url of objectUrls.splice(0)) URL.revokeObjectURL(url);
-  }
-  function redrawFiles() {
-    const active = document.activeElement;
-    const index = [...list.children].findIndex((row) => row.contains(active));
-    releaseFileUrls();
-    drawFiles(list);
     if (index >= 0)
       list.children[index]?.querySelector(active.tagName)?.focus({ preventScroll: true });
   }
@@ -307,7 +302,7 @@ export function openEditor(panel, path, original, digest, request) {
     picker.value = "";
     if (!selected.length) return;
     picking = true;
-    stopTimer();
+    clearTimeout(timeout);
     controls();
     picker.disabled = true;
     try {
@@ -418,7 +413,7 @@ export function openEditor(panel, path, original, digest, request) {
       notice("connect to review the gmail draft.");
       return;
     }
-    stopTimer();
+    clearTimeout(timeout);
     phase = "reviewing";
     controls();
     try {
@@ -477,7 +472,7 @@ export function openEditor(panel, path, original, digest, request) {
   }
   function openComparison(remote, first, heldId = null) {
     blocked = true;
-    stopTimer();
+    clearTimeout(timeout);
     controls();
     notice(
       !heldId && first
@@ -541,11 +536,7 @@ export function openEditor(panel, path, original, digest, request) {
       for (const control of choices.querySelectorAll("button,input")) control.disabled = true;
       try {
         const base = heldId
-          ? await mailRequest(api + "/resolve-save", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ operation_id: heldId, version: remote.version }),
-            })
+          ? await mailRequest(api + "/resolve-save", post({ operation_id: heldId, version: remote.version }))
           : remote;
         if (closed) return;
         if (base.state !== "ready") {
@@ -616,7 +607,7 @@ export function openEditor(panel, path, original, digest, request) {
   async function held(data, sentHere = false) {
     if (closed) return;
     blocked = true;
-    stopTimer();
+    clearTimeout(timeout);
     controls();
     choices.replaceChildren();
     if (data.state === "sent") {
@@ -711,6 +702,7 @@ export function openEditor(panel, path, original, digest, request) {
       writing = generation,
       id = decision?.operation_id ?? crypto.randomUUID();
     const op = api + "/operations/" + id;
+    const hash = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
     function receipt(data) {
       if (data?.operation_id !== id || data.kind !== kind) return false;
       switch (data.state) {
@@ -722,17 +714,18 @@ export function openEditor(panel, path, original, digest, request) {
         case "sent":
           return kind === "send" && typeof data.message_id === "string" && Boolean(data.message_id);
         case "saved":
-          return kind === "save" && /^[0-9a-f]{64}$/.test(data.version) &&
+          return kind === "save" && hash(data.version) &&
             Array.isArray(data.files) && data.files.every((f) =>
               typeof f?.name === "string" && typeof f.type === "string" &&
               Number.isSafeInteger(f.bytes) && f.bytes >= 0 && Number.isSafeInteger(f.slot) &&
-              f.slot > 0 && /^[0-9a-f]{64}$/.test(f.sha256));
+              f.slot > 0 && hash(f.sha256));
         default:
           return false;
       }
     }
     async function lookup() {
-      const data = await mailRequest(op, undefined, receipt);
+      const response = await request(op);
+      const data = response.ok && await response.json();
       if (!receipt(data)) throw new Error("operation receipt unavailable");
       return data;
     }
@@ -819,7 +812,7 @@ export function openEditor(panel, path, original, digest, request) {
   }
   async function write(decision = null) {
     if (closed || blocked || picking || inFlight) return;
-    stopTimer();
+    clearTimeout(timeout);
     if (!navigator.onLine) {
       notice(decision ? "connect, then review the email again." : "changes only on this device");
       return;
@@ -856,7 +849,7 @@ export function openEditor(panel, path, original, digest, request) {
     }
   }
   function offline() {
-    stopTimer();
+    clearTimeout(timeout);
     if (dirty()) notice("changes only on this device");
   }
   function online() {
@@ -871,7 +864,7 @@ export function openEditor(panel, path, original, digest, request) {
     dirty,
     close() {
       closed = true;
-      stopTimer();
+      clearTimeout(timeout);
       releaseFileUrls();
       window.removeEventListener("beforeunload", beforeLeave);
       window.removeEventListener("offline", offline);

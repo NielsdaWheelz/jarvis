@@ -12,7 +12,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, RowMapping, Text, select, text
+from sqlalchemy import RowMapping, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 
@@ -510,20 +510,6 @@ async def artifact_discussion(
             ORDER BY m.created_at, m.id LIMIT 1
         """),
         {"scope": scope, "ref": json.dumps(ref)},
-    )
-
-
-def proposal_presented(scope: str) -> ColumnElement[bool]:
-    """The correlated action has a committed consent question in this conversation."""
-    return (
-        select(message.c.id)
-        .where(
-            message.c.source_conversation_id == scope,
-            message.c.source == "native_final",
-            message.c.home["proposal_ids"].op("?")(action.c.id.cast(Text)),
-        )
-        .correlate(action)
-        .exists()
     )
 
 

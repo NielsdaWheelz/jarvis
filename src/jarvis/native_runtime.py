@@ -105,6 +105,7 @@ from jarvis.native_journal import (
     park_unadmitted_input,
     recover_sealed_turn,
 )
+from jarvis.native_protocol import render_terminal
 from jarvis.ownership import (
     DeploymentOwnershipDefect,
     lock_conversation,
@@ -112,7 +113,6 @@ from jarvis.ownership import (
 from jarvis.read_positions import PostgresReadRecorder
 from jarvis.receipt_tools import original_read_position, receipt_scope
 from jarvis.stock_observations import StockObservationWriter
-from jarvis.terminal import render_terminal
 from jarvis.tool_results import completed_tool_result, memory_view_section
 from jarvis.workspace_host import WorkspaceHost
 

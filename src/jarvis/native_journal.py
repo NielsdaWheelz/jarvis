@@ -114,23 +114,21 @@ from jarvis.native_failure_notice import record_parking_notice
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
     NATIVE_REQUEST_SCHEMA,
+    Answered,
+    InputOutcome,
     JarvisNativeMessage,
     JarvisTerminal,
+    Partial,
+    Presentation,
+    Progress,
+    RenderedTerminal,
+    Silent,
 )
 from jarvis.ownership import (
     Database,
     DeploymentOwnershipDefect,
     lock_conversation,
     memory_is_admitted,
-)
-from jarvis.terminal import (
-    Answered,
-    InputOutcome,
-    Partial,
-    Presentation,
-    Progress,
-    RenderedTerminal,
-    Silent,
 )
 from jarvis.work_tools import WORK_CREATE_SPEC
 from jarvis.workspace_enrollment import WorkspaceEnrollment

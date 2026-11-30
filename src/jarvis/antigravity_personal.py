@@ -58,9 +58,15 @@ from jarvis.db import (
 from jarvis.home_reads import conversation
 from jarvis.messages import StoredMessage, cancel_unentered_actions, latest_control
 from jarvis.native_journal import PostgresNativeJournal, dispatch_reply, publish_product
-from jarvis.native_protocol import NATIVE_OUTPUT_NAME, JarvisTerminal
+from jarvis.native_protocol import (
+    NATIVE_OUTPUT_NAME,
+    Answered,
+    Failed,
+    JarvisTerminal,
+    Partial,
+    render_terminal,
+)
 from jarvis.ownership import Database, lock_conversation
-from jarvis.terminal import Answered, Failed, Partial, render_terminal
 
 if TYPE_CHECKING:
     from jarvis.native_runtime import NativeInputs, NativeRunner

@@ -41,7 +41,6 @@ from jarvis.home_reads import (
     clear_shown,
     conversation,
     dated_occurrence,
-    eligible_draft,
     mail_revision,
     record_shown,
     shown_totals,
@@ -50,7 +49,7 @@ from jarvis.home_reads import (
     visible_message,
 )
 from jarvis.home_uploads import attachment_response, read_submission
-from jarvis.mail_editor import EditorTarget, MailEditor
+from jarvis.mail_editor import MailEditor
 from jarvis.mail_editor_http import build_mail_editor_router
 from jarvis.messages import (
     IngressUnavailable,
@@ -419,26 +418,7 @@ def create_home_app(
         return row
 
     if mail_editor is not None:
-
-        async def resolve_draft(
-            message_id: UUID, create_action_id: UUID
-        ) -> EditorTarget | None:
-            async with database.connect() as conn:
-                draft = await eligible_draft(conn, scope, message_id, create_action_id)
-            if draft is None:
-                return None
-            return EditorTarget(
-                account=draft.account,
-                google_sub=draft.google_sub,
-                draft_id=draft.draft_id,
-                draft_message_id=draft.draft_message_id,
-                draft_raw_digest=draft.draft_raw_digest,
-                thread_id=draft.thread_id,
-                epoch=draft.epoch,
-                quote=draft.quote,
-            )
-
-        app.include_router(build_mail_editor_router(mail_editor, resolve_draft))
+        app.include_router(build_mail_editor_router(mail_editor, database, scope))
 
     async def todo_list(request: Request) -> dict[str, Any]:
         if request.query_params.multi_items() != [("all", "true")]:

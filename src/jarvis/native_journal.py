@@ -106,7 +106,7 @@ from jarvis.home_notices import enqueue_notice
 from jarvis.home_pages import DEFAULT_EXPORT, HomePages
 from jarvis.home_reads import draft_for_request, reference_context
 from jarvis.home_refs import SourceRef, ViewRef
-from jarvis.mail_revisions import VerifiedWorkspaceDraft
+from jarvis.mail_revisions import VerifiedWorkspaceDraft, read_verified_compose
 from jarvis.memory_service import MemoryService
 from jarvis.messages import (
     MAX_TRACE_BYTES,
@@ -1716,15 +1716,9 @@ async def _draft_result_home(
     ).all()
     drafts: list[dict[str, str]] = []
     review_action = None
-    seen: set[UUID] = set()
     for row in rows:
-        if row.id in seen:
-            continue
-        seen.add(row.id)
         try:
-            evidence = await draft_for_request(
-                connection, row.request_message_id, row.id
-            )
+            evidence = await read_verified_compose(connection, row.id)
         except ActionPersistenceDefect:
             LOGGER.error("draft presentation lacks exact evidence: action=%s", row.id)
             continue

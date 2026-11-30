@@ -36,6 +36,7 @@ from jarvis.gmail_drafts import (
     workspace_draft_content,
 )
 from jarvis.mail_files import MAIL_MAX_BYTES, MAIL_MAX_FILES, MailFile
+from jarvis.mail_revisions import EditableDraft
 from jarvis.read_tools import ConnectorFailure
 from jarvis.workspace_enrollment import OWNER_DRAFT_SCOPES, WorkspaceEnrollment
 from jarvis.workspace_mcp import WorkspaceError
@@ -66,16 +67,8 @@ class MailError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
-class OwnerDraft:
-    account: str
-    draft_id: str
-    thread_id: str | None
-    quote: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class LiveDraft:
-    target: OwnerDraft
+    target: EditableDraft
     workspace_grant: UUID
     account: str
     message_id: str
@@ -101,7 +94,7 @@ class LiveDraft:
 
 @dataclass(frozen=True, slots=True)
 class PreparedMail:
-    target: OwnerDraft
+    target: EditableDraft
     workspace_grant: UUID
     thread_id: str
     base_message_id: str
@@ -123,7 +116,7 @@ def _semantic(snapshot: EditorSnapshot, thread_id: str) -> str:
 
 
 def _decode(
-    target: OwnerDraft, workspace_grant: UUID, payload: dict[str, object]
+    target: EditableDraft, workspace_grant: UUID, payload: dict[str, object]
 ) -> LiveDraft:
     nested = payload.get("message")
     if not isinstance(nested, dict) or payload.get("id") != target.draft_id:
@@ -131,7 +124,7 @@ def _decode(
     nested = cast(dict[str, object], nested)
     message_id = provider_id(nested, "id")
     thread_id = provider_id(nested, "threadId")
-    if target.thread_id is not None and thread_id != target.thread_id:
+    if thread_id != target.thread_id:
         raise MailError("draft_changed")
     labels = provider_labels(nested)
     if "DRAFT" not in labels or labels.intersection({"SENT", "TRASH"}):
@@ -289,7 +282,7 @@ class OwnerGmail:
         self._human = human
         self._workspace = workspace_identity
 
-    def _identity(self, target: OwnerDraft) -> tuple[WorkspaceEnrollment, UUID]:
+    def _identity(self, target: EditableDraft) -> tuple[WorkspaceEnrollment, UUID]:
         try:
             human = self._human.enrollment()
             workspace = self._workspace()
@@ -306,11 +299,11 @@ class OwnerGmail:
             raise MailError("reconnect_required")
         return human, workspace.grant_id
 
-    def identity(self, target: OwnerDraft) -> WorkspaceEnrollment:
+    def identity(self, target: EditableDraft) -> WorkspaceEnrollment:
         return self._identity(target)[0]
 
     def require_current(
-        self, target: OwnerDraft, grant_id: UUID, workspace_grant: UUID
+        self, target: EditableDraft, grant_id: UUID, workspace_grant: UUID
     ) -> None:
         human, workspace = self._identity(target)
         if human.grant_id != grant_id or workspace != workspace_grant:
@@ -422,7 +415,7 @@ class OwnerGmail:
         except (UnicodeError, ValueError, RecursionError):
             raise MailError("provider_error", uncertain=writing) from None
 
-    async def read(self, target: OwnerDraft, grant_id: UUID) -> LiveDraft:
+    async def read(self, target: EditableDraft, grant_id: UUID) -> LiveDraft:
         human, workspace = self._identity(target)
         if human.grant_id != grant_id:
             raise MailError("reconnect_required")
@@ -455,7 +448,12 @@ class OwnerGmail:
         return live
 
     async def write(
-        self, target: OwnerDraft, grant_id: UUID, prepared: PreparedMail, *, send: bool
+        self,
+        target: EditableDraft,
+        grant_id: UUID,
+        prepared: PreparedMail,
+        *,
+        send: bool,
     ) -> str:
         if target != prepared.target or send != prepared.send:
             raise MailError("draft_changed")
@@ -513,7 +511,7 @@ class OwnerGmail:
         return accepted
 
 
-def _draft_path(target: OwnerDraft) -> str:
+def _draft_path(target: EditableDraft) -> str:
     if (
         not target.draft_id
         or target.draft_id in {".", ".."}

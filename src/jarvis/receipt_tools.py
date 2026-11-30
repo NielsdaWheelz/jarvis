@@ -325,7 +325,9 @@ def _entry(row: RowMapping, result: dict[str, Any] | None) -> Entry:
 
 _order = (native_attempt.c.attempt_seq, native_invocation.c.ordinal)
 _key = tuple_(*_order)
-_joined = native_invocation.join(native_attempt)
+_joined = native_invocation.join(
+    native_attempt, native_attempt.c.id == native_invocation.c.attempt_id
+)
 _keys = select(native_invocation.c.id, *_order).select_from(_joined)
 _originals = select(
     native_invocation.c.id,

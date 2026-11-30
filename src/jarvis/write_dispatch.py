@@ -43,6 +43,7 @@ from jarvis._secrets import contains_secret
 from jarvis.action_requests import ActionRequest
 from jarvis.actions import (
     ACTION_MAX_ATTEMPTS,
+    LOCAL_RETRY_ACTION_IDS,
     ActionPositionRecorder,
     ActionStore,
     ExecutionContract,
@@ -56,14 +57,12 @@ from jarvis.actions import (
 from jarvis.admission import ExactToolBudgetFactory
 from jarvis.agent_control import AgentController
 from jarvis.agent_tools import (
-    AGENT_DELEGATE_ID,
     AGENT_WRITE_IDS,
     AgentDelegateInput,
     AgentError,
     AgentStartInput,
     AgentTargetInput,
 )
-from jarvis.attachment_tools import SUBMISSION_WRITE_IDS
 from jarvis.attachments import AttachmentStore
 from jarvis.event_tools import EVENT_MUTATION_IDS
 from jarvis.events import EventStore
@@ -571,9 +570,7 @@ async def execute_recorded_action(
 
 
 # These are the durable actions with an original settlement path below.
-RECOVERABLE_ACTION_IDS = WRITE_TOOL_IDS.union(
-    SUBMISSION_WRITE_IDS, AGENT_WRITE_IDS, WORK_MUTATION_IDS, EVENT_MUTATION_IDS
-)
+RECOVERABLE_ACTION_IDS = WRITE_TOOL_IDS.union(AGENT_WRITE_IDS, LOCAL_RETRY_ACTION_IDS)
 
 
 class ActionRecovery:
@@ -710,11 +707,7 @@ class ActionRecovery:
             if current.tool_name in EVENT_MUTATION_IDS:
                 if await self._events.recover_mutation(current.id) is not None:
                     return
-            if current.tool_name in (
-                AGENT_DELEGATE_ID,
-                *WORK_MUTATION_IDS,
-                *EVENT_MUTATION_IDS,
-            ):
+            if current.tool_name in LOCAL_RETRY_ACTION_IDS:
                 if action_replay_result(current) is not None:
                     return
                 if current.status == "executing":

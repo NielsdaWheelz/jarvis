@@ -12,12 +12,12 @@ from universal_memory.retrieval import open_records
 from universal_memory.types import Missing, OpenInput
 
 POSTGRES_BIN = Path("/usr/lib/postgresql/16/bin")
-STOPPED_TABLE_KEYS = {
+TABLE_KEYS = {
     "message": "id",
     "owner_shown": "message_id",
     "workspace_block": "id",
     "action": "id",
-    "model_decision": "decision_id",
+    "model_decision": 'decision_id COLLATE "C"',
     "read_position": 'position COLLATE "C"',
     "native_attempt": 'conversation_id COLLATE "C", attempt_seq',
     "native_invocation": "id",
@@ -37,10 +37,6 @@ STOPPED_TABLE_KEYS = {
     "memory_leaf": "position",
     "memory_node": "level, node_index",
     "memory_state": "id",
-}
-TABLE_KEYS = {
-    **STOPPED_TABLE_KEYS,
-    "model_decision": 'decision_id COLLATE "C"',
     "alembic_version": 'version_num COLLATE "C"',
     "owner_chat_route": 'conversation_id COLLATE "C"',
     "agy_session_binding": "id",
@@ -76,32 +72,18 @@ def lo_write_permission(role_expression):
     return f"({allowed})"
 
 
-async def table_inventory(conn, *, stopped_keys=None, projections=None):
+async def table_inventory(conn, *, projections=None):
     await conn.execute(text("SET LOCAL TIME ZONE 'UTC'"))
     await conn.execute(text("SET LOCAL DateStyle TO 'ISO, YMD'"))
     await conn.execute(text("SET LOCAL IntervalStyle TO postgres"))
     await conn.execute(text("SET LOCAL extra_float_digits TO 3"))
     await conn.execute(text("SET LOCAL bytea_output TO hex"))
-    keys_by_table = TABLE_KEYS
-    if stopped_keys is not None:
-        keys_by_table = stopped_keys
-        tables = (
-            await conn.execute(
-                text("""
-                    SELECT table_name FROM information_schema.tables
-                    WHERE table_schema='public' AND table_type='BASE TABLE'
-                        AND table_name<>'alembic_version'
-                """)
-            )
-        ).scalars()
-        if set(tables) != keys_by_table.keys():
-            raise RuntimeError("stopped database table roster differs")
     projections = projections or {}
     return {
         table: await row_inventory(
             conn, projections.get(table, f"public.{table}"), keys
         )
-        for table, keys in keys_by_table.items()
+        for table, keys in TABLE_KEYS.items()
     }
 
 

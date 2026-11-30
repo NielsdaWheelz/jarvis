@@ -18,30 +18,30 @@ from jarvis.settings import MemoryStatusSettings
 async def memory_status(settings: MemoryStatusSettings) -> dict[str, object]:
     from jarvis.db import ASSISTANT_MEMORY_READS
     from jarvis.memory_config import MEMORY_IDENTITIES, MemoryConfig
-    from jarvis.memory_service import MemoryService
+    from jarvis.memory_publication import publication_count
 
     config = MemoryConfig.load(settings.memory_config_path)
     async with settings.open_engine(memory_reads=ASSISTANT_MEMORY_READS) as engine:
-        memory = MemoryService(
-            library=MemoryStore(engine),
-            database=engine,
-            admitted_lanes=config.admitted_lanes,
-            nexus_admitted_owner=config.nexus_admitted_owner,
-            owner_scope=settings.owner_scope,
-            owner_archive_key=settings.owner_archive_key,
-        )
+        library = MemoryStore(engine)
         declared = {(lane.machine, lane.account): lane for lane in config.lanes}
         registration = None
         if config.nexus_client is not None:
             async with engine.connect() as connection:
-                state = await memory.library.nexus_capture_state(
+                state = await library.nexus_capture_state(
                     connection, config.nexus_client.owner_user_id
                 )
             if state.registration is not None:
                 registration = state.registration.model_dump(mode="json")
+        status = await library.status()
+        async with engine.begin() as connection:
+            backlog = await publication_count(
+                connection,
+                scope=settings.owner_scope,
+                archive_key=settings.owner_archive_key,
+            )
         return {
-            "memory": await memory.library.status(),
-            "publication_backlog": len(await memory.pending_publication()),
+            "memory": status,
+            "publication_backlog": backlog,
             "declaration_sha256": config.declaration_sha256,
             "nexus_client": {
                 "declared": config.nexus_client is not None,

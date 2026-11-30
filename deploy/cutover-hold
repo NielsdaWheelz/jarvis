@@ -722,10 +722,22 @@ def start(change):
         ),
         "receipt was superseded by another committed change",
     )
-    finished = STATE / f"{state}-{change}"
-    held = STATE / "held"
-    require(not held.exists(), "another deployment hold prevents startup")
-    discard_staged_secrets(finished)
+    require(not (STATE / "held").exists(), "another deployment hold prevents startup")
+    discard_staged_secrets(path)
+    ensure_serving(change, state, path, receipt, expected)
+    if state == "committed" and (path / "snapshot").is_dir():
+        try:
+            snapshot = read(path / "snapshot/SNAPSHOT.json")
+            if (
+                snapshot["target"]["schema"] == binding["target"]["schema"]
+                and (path / f"qualification-{snapshot['change']}.json").is_file()
+            ):
+                prune_superseded_snapshots(receipt)
+        except (OSError, ValueError, RuntimeError):
+            print("target serving. superseded snapshot cleanup is pending")
+
+
+def ensure_serving(change, state, finished, receipt, expected):
     if (finished / "serving.json").is_file():
         units = ", ".join(
             f"{unit} {properties(unit).get('ActiveState', 'unknown')}"
@@ -772,39 +784,24 @@ def start(change):
         print(
             f"stopped owner control preserved: {control['kind']} {control['sequence']}."
         )
-    if state == "committed" and (finished / "snapshot").is_dir():
-        try:
-            snapshot = read(finished / "snapshot/SNAPSHOT.json")
-            original_change = snapshot["change"]
-            if (
-                snapshot["target"]["schema"] == binding["target"]["schema"]
-                and (finished / f"qualification-{original_change}.json").is_file()
-            ):
-                prune_superseded_snapshots(finished, receipt)
-        except (OSError, ValueError, RuntimeError):
-            print("target serving. superseded snapshot cleanup is pending")
 
 
-def prune_superseded_snapshots(finished, receipt):
-    require(
-        (finished / "snapshot/SNAPSHOT.json").is_file(),
-        "verified snapshot manifest is missing",
-    )
+def prune_superseded_snapshots(receipt):
     for previous in committed_receipts():
         if previous["order"] >= receipt["order"]:
             continue
         older = STATE / f"committed-{previous['binding']['id']}"
         snapshot = older / "snapshot"
-        if not snapshot.is_dir():
-            continue
-        record(older / "snapshot.json", read(snapshot / "SNAPSHOT.json"))
-        with tempfile.TemporaryDirectory(
-            prefix=".retired-snapshot-", dir=older
-        ) as temporary:
-            retired = Path(temporary) / "snapshot"
+        retired = older / "retired-snapshot"
+        manifest = older / "snapshot.json"
+        if snapshot.is_dir():
+            record(manifest, read(snapshot / "SNAPSHOT.json"))
             snapshot.rename(retired)
+        if manifest.is_file():
+            if retired.exists():
+                sync(older)
+                shutil.rmtree(retired)
             sync(older)
-            shutil.rmtree(retired)
 
 
 def inspect_database(idle, online):

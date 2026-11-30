@@ -157,13 +157,7 @@ internal fun driveProblem(
         "drive_version_changed" -> "the file changed while it was opening$kept" to TryAgain
         "drive_cursor_stale" -> "the listing is out of date$kept" to "start the listing over"
         "drive_unavailable" -> "google drive did not answer$kept" to TryAgain
-        else -> {
-            // ReadState's rule: a status under 500, or a body no parser accepts, is an answer; the rest is silence.
-            val status = failure?.status ?: (error as? HttpFailure)?.status
-            val unusable = (status != null && status < 500) || error !is IOException ||
-                error.cause is JSONException || error.cause is DateTimeException
-            if (unusable) "jarvis sent an answer this phone cannot use$kept" to null else "jarvis did not answer$kept" to TryAgain
-        }
+        else -> (error.readWords + kept) to TryAgain.takeUnless { error.unusableRead }
     }
 }
 

@@ -19,6 +19,7 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from jarvis.codex_config import (
     AGY_RUNTIME,
@@ -28,6 +29,10 @@ from jarvis.codex_config import (
     CodexHostConfig,
     NeonHost,
 )
+
+if TYPE_CHECKING:
+    from provider_runtime.agent_runtime import CodexUnixEndpoint
+
 
 type StockHost = CodexAccount | NeonHost
 
@@ -345,23 +350,20 @@ def start(config: CodexHostConfig, account: StockHost) -> None:
     )
 
 
-async def qualified_endpoint(account: StockHost, path: Path):
-    from provider_runtime.agent_runtime import (
-        CodexUnixEndpoint,
-        qualify_codex_containment_host,
-    )
-
-    endpoint = CodexUnixEndpoint(path)
+async def qualify(account: StockHost, endpoint: CodexUnixEndpoint) -> None:
     if isinstance(account, NeonHost):
         from provider_runtime.agent_runtime.neon_config import qualify_neon_host
 
         await qualify_neon_host(endpoint, origin=account.adapter_origin)
     else:
+        from provider_runtime.agent_runtime import qualify_codex_containment_host
+
         await qualify_codex_containment_host(endpoint, required_service_tier="default")
-    return endpoint
 
 
 async def publish(config: CodexHostConfig, account: StockHost) -> None:
+    from provider_runtime.agent_runtime import CodexUnixEndpoint
+
     _host_identity(config, account)
     public = account.socket
     alias = private_alias(account)
@@ -398,7 +400,7 @@ async def publish(config: CodexHostConfig, account: StockHost) -> None:
             or placeholder.st_size != 0
         ):
             raise RuntimeError("native socket must stay in its private stock directory")
-        await qualified_endpoint(account, target)
+        await qualify(account, CodexUnixEndpoint(target))
         current = target.stat()
         if (current.st_dev, current.st_ino) != (metadata.st_dev, metadata.st_ino):
             raise RuntimeError("native socket changed during qualification")
@@ -408,6 +410,12 @@ async def publish(config: CodexHostConfig, account: StockHost) -> None:
 
 
 async def verify(config: CodexHostConfig, account: StockHost) -> None:
+    from provider_runtime.agent_runtime import (
+        CodexControl,
+        CodexSubject,
+        CodexUnixEndpoint,
+    )
+
     config.verify_notes_repository()
     alias = account.socket
     directory = alias.parent
@@ -432,11 +440,11 @@ async def verify(config: CodexHostConfig, account: StockHost) -> None:
         raise RuntimeError(
             "application needs socket access without account credentials"
         )
-    endpoint = await qualified_endpoint(account, alias)
+    endpoint = CodexUnixEndpoint(alias)
+    await qualify(account, endpoint)
     if isinstance(account, NeonHost):
         print("google_neon: contained host, standard tier; billing unchecked")
         return
-    from provider_runtime.agent_runtime import CodexControl, CodexSubject
 
     # This runs as Jarvis through the same application-private mount. A
     # structurally valid endpoint is insufficient without its enrolled subject.

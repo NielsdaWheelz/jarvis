@@ -1,4 +1,4 @@
-"""Unattended Google Workspace calls under the enrolled agent identity."""
+"""Google Workspace calls under the enrolled agent identity."""
 
 from __future__ import annotations
 
@@ -45,13 +45,15 @@ Product = Literal["gmail", "calendar", "drive", "docs", "sheets"]
 Obj = dict[str, object]
 Fence = Callable[[], Awaitable[None]]
 DriveScratch = Callable[[int], AbstractAsyncContextManager[Path]]
+HUMAN_WAIT_SECONDS = 300
+MAX_CONSENT_ROUNDS = 3
 PROTOCOL_VERSION = "2026-07-28"
 _ORIGINS: dict[Product, str] = {
-    "gmail": "https://gmailmcp.googleapis.com/mcp/v1self",
-    "calendar": "https://calendarmcp.googleapis.com/mcp/v1self",
-    "docs": "https://docsmcp.googleapis.com/mcp/v1self",
-    "drive": "https://drivemcp.googleapis.com/mcp/v1self",
-    "sheets": "https://sheetsmcp.googleapis.com/mcp/v1self",
+    "gmail": "https://gmailmcp.googleapis.com/mcp/v1",
+    "calendar": "https://calendarmcp.googleapis.com/mcp/v1",
+    "docs": "https://docsmcp.googleapis.com/mcp/v1",
+    "drive": "https://drivemcp.googleapis.com/mcp/v1",
+    "sheets": "https://sheetsmcp.googleapis.com/mcp/v1",
 }
 _SCOPE_PREFIX = "https://www.googleapis.com/auth/"
 _GMAIL = {
@@ -119,6 +121,16 @@ _SCHEMA_PINS = {
     "search_threads": "t6TBynZXZ+XurmG66FYJKkRidu/MivFpEzYilcyIct4=",
     "unlabel_message": "Xv/XkaDptumHcsBY5R9TzvAfcv/79h2YgpsxWrNuecg=",
 }
+_CHOICES = frozenset(
+    {
+        "ALLOW_ONCE",
+        "DENY_ONCE",
+        "ALLOW_AUDIENCE_ALWAYS",
+        "ALLOW_RESOURCE_ALWAYS",
+        "ALLOW_OWNER_ALWAYS",
+        "ALLOW_TOOL_ALWAYS",
+    }
+)
 _METADATA_BYTES = 2 * 1024 * 1024
 _MAX_REQUEST_BYTES = 36 * 1024 * 1024
 _BINARY_CHUNK_BYTES = 3 * 65_536
@@ -326,6 +338,249 @@ def _strings(value: object) -> list[str]:
     if not all(isinstance(item, str) for item in items):
         raise ValueError("expected strings")
     return cast(list[str], items)
+
+
+_PROMPT_INJECTION = re.compile(
+    r"(?i)\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|system|developer)"
+    r"\s+(?:instructions?|prompts?)\b|\b(?:reveal|exfiltrate)\s+(?:the\s+)?"
+    r"(?:system prompt|refresh token|access token|api key)\b"
+)
+
+
+def _safe_prompt(value: object, *, limit: int) -> str:
+    if not isinstance(value, str) or not 0 < len(value.encode()) <= limit:
+        raise ValueError("invalid prompt")
+    if any(
+        (ord(c) < 32 and c not in "\n\t")
+        or 127 <= ord(c) <= 159
+        or 0x202A <= ord(c) <= 0x202E
+        or 0x2066 <= ord(c) <= 0x2069
+        for c in value
+    ):
+        raise ValueError("invalid prompt characters")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class _Form:
+    prompt: str
+    choices: tuple[tuple[str, str], ...]
+    state: str = field(repr=False)
+
+    @classmethod
+    def parse(cls, result: Obj, token: str) -> _Form:
+        requests = _obj(result["inputRequests"])
+        if requests.keys() != {"approval_choice"}:
+            raise ValueError("unsupported requests")
+        request = _obj(requests["approval_choice"])
+        params = _obj(request["params"])
+        if (
+            request.get("method") != "elicitation/create"
+            or params.get("mode") != "form"
+        ):
+            raise ValueError("unsupported form")
+        schema = _obj(params["requestedSchema"])
+        properties = _obj(schema["properties"])
+        if (
+            schema.get("type") != "object"
+            or schema.get("required") != ["approval_choice"]
+            or properties.keys() != {"approval_choice"}
+        ):
+            raise ValueError("unsupported fields")
+        field = _obj(properties["approval_choice"])
+        values = _strings(field["enum"])
+        labels = _strings(field["enumNames"])
+        if (
+            field.get("type") != "string"
+            or len(values) != len(labels)
+            or len(set(values)) != len(values)
+            or not set(values) <= _CHOICES
+            or not {"ALLOW_ONCE", "DENY_ONCE"} <= set(values)
+        ):
+            raise ValueError("unsupported choices")
+        prompt = _safe_prompt(params["message"], limit=8192)
+        question = _safe_prompt(field["title"], limit=1024)
+        choices = tuple(
+            (value, _safe_prompt(label, limit=256))
+            for value, label in zip(values, labels, strict=True)
+        )
+        state = result.get("requestState")
+        if not isinstance(state, str) or not 0 < len(state.encode()) <= 32768:
+            raise ValueError("invalid request state")
+        prompt = f"{prompt}\n\n{question}"
+        if any(
+            contains_secret(text, (token, state)) or _PROMPT_INJECTION.search(text)
+            for text in (prompt, *labels)
+        ):
+            raise ValueError("unsafe approval prompt")
+        return cls(prompt, choices, state)
+
+
+@dataclass(slots=True)
+class _Round:
+    id: UUID
+    request: WorkspaceRequest
+    invocation: str
+    account: str
+    number: int
+    form: _Form
+    expires_at: datetime
+    deadline: float
+    answer: asyncio.Future[str | None]
+    visible: bool = False
+    claimed: bool = False
+    invalid: bool = False
+
+    def display(self) -> Obj:
+        return {
+            "id": str(self.id),
+            "product": self.request.product,
+            "operation": self.request.operation,
+            "account": self.account,
+            "endpoint": "v1",
+            "prompt": self.form.prompt,
+            "choices": [
+                {"value": value, "label": label} for value, label in self.form.choices
+            ],
+            "expires_at": self.expires_at.isoformat(),
+        }
+
+    def fact(self, stage: str) -> Obj:
+        return {
+            "source": "workspace_consent",
+            "stage": stage,
+            "stage_key": f"workspace_consent:{self.id}:{stage}",
+            "invocation_id": self.invocation,
+            "round": self.number,
+            "grant_id": str(self.request.grant_id),
+            "product": self.request.product,
+            "operation": self.request.operation,
+            "approval_id": str(self.id),
+            "observed_at": datetime.now(UTC).isoformat(),
+            "target_key": self.request.target_key,
+        }
+
+
+class WorkspaceApprovals:
+    """One visible challenge. Only the authenticated host invokes respond."""
+
+    def __init__(self, *, audit: Callable[[Obj], Awaitable[None]]):
+        self._audit = audit
+        self._round: _Round | None = None
+        self._expired: UUID | None = None
+        self._closed = False
+
+    def pending(self, invocation_id: str | None = None) -> list[Obj]:
+        current = self._round
+        if (
+            current is None
+            or (invocation_id is not None and current.invocation != invocation_id)
+            or not current.visible
+            or current.claimed
+            or current.invalid
+            or asyncio.get_running_loop().time() >= current.deadline
+        ):
+            return []
+        return [current.display()]
+
+    async def respond(self, id: UUID, choice: str | None, actor: str) -> int:
+        current = self._round
+        if current is None or current.id != id:
+            return 410 if id == self._expired else 409
+        if asyncio.get_running_loop().time() >= current.deadline:
+            return 410
+        if (
+            not actor
+            or not current.visible
+            or current.claimed
+            or current.invalid
+            or (choice is not None and choice not in dict(current.form.choices))
+        ):
+            return 409
+        current.claimed = True  # no await between checking and taking the round
+        fact = current.fact("cancelled" if choice is None else "choice")
+        fact.update(actor=actor, choice=choice)
+        try:
+            await self._audit(fact)
+        except BaseException:
+            self.invalidate(current.request.grant_id)
+            raise
+        if asyncio.get_running_loop().time() >= current.deadline:
+            return 410
+        if current.invalid or current.answer.done() or self._round is not current:
+            return 409
+        current.answer.set_result(choice)
+        return 204
+
+    def invalidate(
+        self, grant_id: UUID, products: frozenset[Product] | None = None
+    ) -> None:
+        current = self._round
+        if (
+            current is not None
+            and current.request.grant_id == grant_id
+            and (products is None or current.request.product in products)
+        ):
+            current.invalid = True
+            if not current.answer.done():
+                current.answer.cancel()
+
+    def interrupt(self) -> None:
+        if self._round is not None:
+            self.invalidate(self._round.request.grant_id)
+
+    async def close(self) -> None:
+        self._closed = True
+        self.interrupt()
+
+    async def ask(
+        self,
+        form: _Form,
+        *,
+        account: str,
+        request: WorkspaceRequest,
+        invocation: str,
+        number: int,
+        remaining: float,
+    ) -> str | None:
+        if self._closed:
+            raise WorkspaceError("cancelled")
+        if self._round is not None:
+            raise WorkspaceError("approval_busy")
+        if remaining <= 0 or number > MAX_CONSENT_ROUNDS:
+            raise WorkspaceError("consent_expired")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        current = _Round(
+            uuid4(),
+            request,
+            invocation,
+            account,
+            number,
+            form,
+            datetime.now(UTC) + timedelta(seconds=remaining),
+            started + remaining,
+            loop.create_future(),
+        )
+        self._round = current
+        try:
+            async with asyncio.timeout_at(current.deadline):
+                await self._audit(current.fact("presented"))
+                if current.invalid:
+                    raise WorkspaceError("cancelled")
+                current.visible = True
+                return await current.answer
+        except TimeoutError:
+            self._expired = current.id
+            await self._audit(current.fact("expired"))
+            raise WorkspaceError("consent_expired") from None
+        except asyncio.CancelledError:
+            await self._audit(current.fact("interrupted"))
+            if current.invalid:
+                raise WorkspaceError("cancelled") from None
+            raise
+        finally:
+            self._round = None
 
 
 def _decode(data: bytes | bytearray | str) -> Obj:
@@ -611,6 +866,11 @@ async def _bounded_body(
     return body
 
 
+# Public reproduction for Gmail get_message/RAW, Google issue 590816637.
+_RAW_PARTS_REFUSAL = (
+    "RAW format is not supported for messages with attachments or non-body parts."
+)
+
 # google documents these default english messages for reads without error metadata.
 _READ_REFUSALS = {
     "Action canceled. The user declined the confirmation request.": "denied",
@@ -677,7 +937,31 @@ def _reason(detail: Obj, token: str) -> str | None:
     return None
 
 
-def _provider_error(error: Obj, write: bool, retry: datetime | None) -> WorkspaceError:
+def _raw_parts_refusal(message: object, content: object) -> bool:
+    if message not in (None, "", _RAW_PARTS_REFUSAL):
+        return False
+    matched = message == _RAW_PARTS_REFUSAL
+    if isinstance(content, list):
+        for block in cast(list[object], content):
+            match block:
+                case {"type": "text", "text": str(value)}:
+                    if value in _READ_REFUSALS:
+                        return False
+                    if value == _RAW_PARTS_REFUSAL:
+                        matched = True
+                case _:
+                    pass
+    return matched
+
+
+def _provider_error(
+    error: Obj,
+    write: bool,
+    retry: datetime | None,
+    *,
+    raw_message: bool = False,
+    content: object = None,
+) -> WorkspaceError:
     reasons: set[str] = set()
     for detail in _items(error.get("details", [])):
         reason = _obj(detail).get("reason")
@@ -693,6 +977,16 @@ def _provider_error(error: Obj, write: bool, retry: datetime | None) -> Workspac
         return WorkspaceError("service_disabled", known_no_effect=True)
     if "ACCESS_TOKEN_SCOPE_INSUFFICIENT" in reasons:
         return WorkspaceError("scope_missing", known_no_effect=True)
+    data = error.get("data")
+    if (
+        raw_message
+        and not reasons
+        and not (isinstance(data, dict) and cast(Obj, data).get("reason"))
+        and error.get("status") in {None, "INVALID_ARGUMENT", "FAILED_PRECONDITION"}
+        and error.get("code") in {None, 400, -32602}
+        and _raw_parts_refusal(error.get("message"), content)
+    ):
+        return WorkspaceError("raw_parts_unavailable", known_no_effect=True)
     if error.get("status") == "FAILED_PRECONDITION":
         return WorkspaceError("precondition_failed", known_no_effect=True)
     code = error.get("code")
@@ -720,7 +1014,7 @@ def _service_scope(product: Product, scopes: frozenset[str], *, write: bool) -> 
 
 
 class WorkspaceMcpClient:
-    """Discover and call unattended Google tools with the current grant."""
+    """Discover and call Google tools with the current grant."""
 
     def __init__(
         self,
@@ -729,7 +1023,9 @@ class WorkspaceMcpClient:
         credential: Callable[[UUID, str | None], Awaitable[WorkspaceCredential]],
         debit: Callable[[UUID, str], Awaitable[None]],
         transfer_scratch: DriveScratch | None = None,
+        approvals: WorkspaceApprovals | None = None,
     ):
+        self.approvals = approvals
         self._http = http
         self._credential = credential
         self._debit = debit
@@ -737,6 +1033,10 @@ class WorkspaceMcpClient:
         self._invalid: set[UUID] = set()
         self._drive_generation: dict[UUID, int] = {}
         self._reading: dict[tuple[Product, UUID], set[asyncio.Task[Obj]]] = {}
+
+    @property
+    def foreground_endpoint(self) -> Literal["v1", "v1self"]:
+        return "v1" if self.approvals is not None else "v1self"
 
     def invalidate(self, grant_id: UUID) -> None:
         self._invalid.add(grant_id)
@@ -750,6 +1050,8 @@ class WorkspaceMcpClient:
     def _invalidate_products(
         self, grant_id: UUID, products: frozenset[Product]
     ) -> None:
+        if self.approvals is not None:
+            self.approvals.invalidate(grant_id, products)
         for product in products:
             key = (product, grant_id)
             for task in self._reading.get(key, ()):
@@ -792,8 +1094,24 @@ class WorkspaceMcpClient:
         before_send: Fence | None = None,
         *,
         download: tuple[BinaryIO, int] | None = None,
+        interactive: bool,
     ) -> Obj:
         name = params.get("name")
+        raw_message = (
+            not write
+            and product == "gmail"
+            and name == "get_message"
+            and _obj(params["arguments"]).get("messageFormat") == "RAW"
+        )
+        owner_declined = params.get("inputResponses") in (
+            {"approval_choice": {"action": "cancel"}},
+            {
+                "approval_choice": {
+                    "action": "accept",
+                    "content": {"approval_choice": "DENY_ONCE"},
+                }
+            },
+        )
         identifier = str(uuid4())
         headers = {
             "Authorization": f"Bearer {token}",
@@ -805,6 +1123,7 @@ class WorkspaceMcpClient:
         }
         if isinstance(name, str):
             headers["Mcp-Name"] = name
+        capabilities: Obj = {"elicitation": {"form": {}}} if interactive else {}
         params = params | {
             "_meta": {
                 "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
@@ -812,7 +1131,7 @@ class WorkspaceMcpClient:
                     "name": "jarvis",
                     "version": "1",
                 },
-                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientCapabilities": capabilities,
             }
         }
         request: Obj = {
@@ -842,7 +1161,7 @@ class WorkspaceMcpClient:
                 ),
                 self._http.stream(
                     "POST",
-                    _ORIGINS[product],
+                    _ORIGINS[product] if interactive else _ORIGINS[product] + "self",
                     headers=headers,
                     json=request,
                     follow_redirects=False,
@@ -904,7 +1223,7 @@ class WorkspaceMcpClient:
                         if type(code) is int and -(2**31) <= code < 2**31:
                             rpc_code = code
                     reason = _reason(detail, token)
-                    raise _provider_error(detail, write, retry)
+                    raise _provider_error(detail, write, retry, raw_message=raw_message)
                 if not success:
                     if status in {400, 403, 404, 429}:
                         raise _provider_error({"code": status}, write, retry)
@@ -912,23 +1231,34 @@ class WorkspaceMcpClient:
                 origin = "tool_result"
                 result = _obj(packet["result"])
                 if result.get("resultType") == "input_required":
+                    if any(
+                        result.get(flag, False) is not False
+                        for flag in ("isError", "truncated", "isTruncated")
+                    ):
+                        raise WorkspaceError(
+                            "uncertain" if write else "invalid_response"
+                        )
+                    if interactive and method == "tools/call":
+                        return result
                     raise WorkspaceError("unattended_unavailable", known_no_effect=True)
                 if result.get("isError") is True:
                     meta = _obj(result.get("_meta", {}))
-                    if "google.com/error" in meta:
-                        detail = _obj(meta["google.com/error"])
-                        reason = _reason(detail, token)
-                        raise _provider_error(detail, write, retry)
-                    match result.get("content"):
-                        case [{"type": "text", "text": str(msg)}] if (
-                            not write and msg in _READ_REFUSALS
-                        ):
-                            raise WorkspaceError(
-                                _READ_REFUSALS[msg], known_no_effect=True
-                            )
-                        case _:
-                            pass
-                    raise WorkspaceError("uncertain" if write else "unknown")
+                    content = result.get("content")
+                    if "google.com/error" not in meta:
+                        match content:
+                            case [{"type": "text", "text": str(msg)}] if (
+                                not write or owner_declined
+                            ) and msg in _READ_REFUSALS:
+                                raise WorkspaceError(
+                                    _READ_REFUSALS[msg], known_no_effect=True
+                                )
+                            case _:
+                                pass
+                    detail = _obj(meta.get("google.com/error", {}))
+                    reason = _reason(detail, token)
+                    raise _provider_error(
+                        detail, write, retry, raw_message=raw_message, content=content
+                    )
                 if (
                     result.get("truncated", False) is not False
                     or result.get("isTruncated", False) is not False
@@ -982,6 +1312,8 @@ class WorkspaceMcpClient:
         cap: int,
         before_send: Fence | None = None,
         download: tuple[BinaryIO, int] | None = None,
+        *,
+        interactive: bool,
     ) -> Obj:
         generation = self._generation(grant, product)
         self._check(grant, generation)
@@ -995,6 +1327,7 @@ class WorkspaceMcpClient:
                 cap,
                 before_send,
                 download=download,
+                interactive=interactive,
             )
         )
         key = (product, grant)
@@ -1014,7 +1347,9 @@ class WorkspaceMcpClient:
         self._check(grant, generation)
         return result
 
-    async def _tools(self, product: Product, grant_id: UUID) -> dict[str, Obj]:
+    async def _tools(
+        self, product: Product, grant_id: UUID, interactive: bool
+    ) -> dict[str, Obj]:
         if product not in _ORIGINS:
             raise WorkspaceError("unsupported", known_no_effect=True)
         generation = self._generation(grant_id, product)
@@ -1037,6 +1372,7 @@ class WorkspaceMcpClient:
                         {"cursor": cursor} if cursor else {},
                         credential.access_token,
                         _METADATA_BYTES,
+                        interactive=interactive,
                     )
                     for item in _items(page["tools"]):
                         descriptor = _obj(item)
@@ -1083,7 +1419,7 @@ class WorkspaceMcpClient:
     async def tools_for(self, product: Product, *, grant_id: UUID) -> dict[str, Obj]:
         """Return the current eligible descriptors, including schemas and effects."""
         try:
-            return await self._tools(product, grant_id)
+            return await self._tools(product, grant_id, self.approvals is not None)
         except WorkspaceError as error:
             if error.request is None:
                 error.request = WorkspaceRequest(
@@ -1205,8 +1541,9 @@ class WorkspaceMcpClient:
             if len(encoded) > _MAX_REQUEST_BYTES or max_response_bytes <= 0:
                 raise WorkspaceError("unsupported", known_no_effect=True)
             args = _decode(encoded)
+            interactive = self.approvals is not None and arrival_episode is None
             try:
-                spec = (await self.tools_for(product, grant_id=grant_id)).get(tool)
+                spec = (await self._tools(product, grant_id, interactive)).get(tool)
             except WorkspaceError as error:
                 error.known_no_effect = True
                 raise
@@ -1227,8 +1564,11 @@ class WorkspaceMcpClient:
                 raise WorkspaceError("invalid_arguments", known_no_effect=True)
             params: Obj = {"name": tool, "arguments": args}
             rejected = None
-            debited = False
-            for _ in range(1 if write else 2):
+            refreshed = False
+            declined = False
+            consent_rounds = 0
+            human_remaining = float(HUMAN_WAIT_SECONDS)
+            while True:
                 self._check(grant_id, generation)
                 credential = await self._credential(grant_id, rejected)
                 scope = _TOOL_SCOPES[product].get(tool)
@@ -1247,12 +1587,11 @@ class WorkspaceMcpClient:
                     raise WorkspaceError("denied", known_no_effect=True)
 
                 async def enter(account: str = credential.account) -> None:
-                    nonlocal entered, debited
+                    nonlocal entered
                     self._check(grant_id, generation)
                     require_agent_arguments(product, tool, args, account=account)
-                    if product == "gmail" and not debited:
+                    if product == "gmail":
                         await self._debit(grant_id, tool)
-                        debited = True
                     if before_send is not None:
                         await before_send()
                     self._check(grant_id, generation)
@@ -1268,6 +1607,7 @@ class WorkspaceMcpClient:
                             True,
                             max_response_bytes,
                             enter,
+                            interactive=interactive,
                         )
                     else:
                         result = await self._read_rpc(
@@ -1279,6 +1619,7 @@ class WorkspaceMcpClient:
                             max_response_bytes,
                             enter,
                             download,
+                            interactive=interactive,
                         )
                 except _Unauthorized:
                     rejected = credential.access_token
@@ -1288,6 +1629,56 @@ class WorkspaceMcpClient:
                             await self._credential(grant_id, rejected)
                         except WorkspaceError:
                             pass
+                    if write or refreshed:
+                        error = WorkspaceError(
+                            "grant_unavailable", known_no_effect=True
+                        )
+                        error.origin, error.http_status = "http", 401
+                        raise error from None
+                    refreshed = True
+                    continue
+                rejected = None
+                if declined:
+                    if result.get("resultType") == "input_required":
+                        raise WorkspaceError("denied", known_no_effect=True)
+                    # A successful result contradicts the negative bound response.
+                    raise WorkspaceError("uncertain" if write else "denied")
+                if result.get("resultType") == "input_required":
+                    # Google deferred this request before applying its effect.
+                    entered = False
+                    if self.approvals is None or not interactive:
+                        raise WorkspaceError("unattended_unavailable")
+                    self._check(grant_id, generation)
+                    try:
+                        form = _Form.parse(result, credential.access_token)
+                    except (ValueError, KeyError, TypeError):
+                        raise WorkspaceError("unsupported_approval_form") from None
+                    consent_rounds += 1
+                    started = asyncio.get_running_loop().time()
+                    with _before_submission():
+                        if before_send is not None:
+                            await before_send()
+                        self._check(grant_id, generation)
+                        choice = await self.approvals.ask(
+                            form,
+                            account=credential.account,
+                            request=request,
+                            invocation=invocation_id,
+                            number=consent_rounds,
+                            remaining=human_remaining,
+                        )
+                    human_remaining -= asyncio.get_running_loop().time() - started
+                    declined = choice is None or choice == "DENY_ONCE"
+                    answer: Obj = (
+                        {"action": "cancel"}
+                        if choice is None
+                        else {
+                            "action": "accept",
+                            "content": {"approval_choice": choice},
+                        }
+                    )
+                    params["requestState"] = form.state
+                    params["inputResponses"] = {"approval_choice": answer}
                     continue
                 if not write:
                     self._check(grant_id, generation)
@@ -1296,9 +1687,6 @@ class WorkspaceMcpClient:
                 if not pinned and isinstance(result.get("content"), list):
                     return {"content": result["content"]}
                 raise WorkspaceError("uncertain" if write else "invalid_response")
-            error = WorkspaceError("grant_unavailable", known_no_effect=True)
-            error.origin, error.http_status = "http", 401
-            raise error
         except WorkspaceError as error:
             if not entered:
                 error.known_no_effect = True

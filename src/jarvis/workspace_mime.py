@@ -19,11 +19,13 @@ from jarvis.read_tools import ATTACHMENT_MAX_BYTES, display_descriptor
 @dataclass(frozen=True)
 class MailPart:
     selector: str
+    provider_part_id: str
     filename: str | None
     media_type: str
     charset: str | None
     content: bytes | None = field(repr=False)
     is_file: bool
+    sha256: str | None
     issue: str | None
 
     def describe(self) -> dict[str, object]:
@@ -132,6 +134,7 @@ def parse_mime_bytes(
         issue = None if usable else "unsupported_or_malformed_part"
         data = data if isinstance(data, bytes) and usable else None
         partial |= issue is not None
+        sha256 = hashlib.sha256(data).hexdigest() if data is not None else None
         digest = hashlib.sha256(
             canonical_json_bytes(
                 [
@@ -139,7 +142,7 @@ def parse_mime_bytes(
                     path,
                     kind,
                     filename,
-                    hashlib.sha256(data).hexdigest() if data is not None else None,
+                    sha256,
                 ]
             )
         ).hexdigest()
@@ -149,11 +152,13 @@ def parse_mime_bytes(
         parts.append(
             MailPart(
                 selector,
+                path.removeprefix("0."),
                 filename,
                 kind,
                 part.get_content_charset(),
                 data,
                 is_file,
+                sha256,
                 issue,
             )
         )

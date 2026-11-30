@@ -8,6 +8,14 @@ function evidence(value, time) {
   const fields = el("dl");
   for (const field of value.fields) fields.append(el("dt", field.label), el("dd", field.value));
   body.append(fields);
+  for (const file of value.downloads || []) {
+    const url = new URL(file.url);
+    if (url.origin !== location.origin || !/^\/gmail\/attachments\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(url.pathname) || url.search || url.hash) continue;
+    const original = link(`download ${file.name} (${file.size.toLocaleString()} bytes)`, url.href);
+    original.target = "_blank";
+    original.rel = "noopener noreferrer";
+    body.append(original);
+  }
   if (value.coverage.passage === "missing") body.append(el("p", "exact passage unavailable"));
   for (const omission of value.coverage.omissions) body.append(el("p", omission, "secondary"));
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

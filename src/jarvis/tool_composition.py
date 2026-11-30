@@ -46,7 +46,8 @@ from jarvis.settings import Settings
 from jarvis.work import WorkStore
 from jarvis.work_tools import work_family
 from jarvis.workspace_catalog import catalog_reads
-from jarvis.workspace_mcp import WorkspaceError, WorkspaceMcpClient
+from jarvis.workspace_consent import record_workspace_consent
+from jarvis.workspace_mcp import WorkspaceApprovals, WorkspaceError, WorkspaceMcpClient
 from jarvis.workspace_quota import GmailQuota
 from jarvis.workspace_reads import (
     WorkspaceReadAccess,
@@ -64,6 +65,7 @@ from jarvis.write_tools import (
 @dataclass(frozen=True, slots=True)
 class ToolComposition:
     catalog: ToolCatalog
+    workspace_approvals: WorkspaceApprovals
     workspace_writes: WorkspaceWrites
     event_poller: EventPoller
     attachments: AttachmentStore
@@ -108,10 +110,14 @@ def build_tool_composition(
         spool_directory=settings.runtime_state_directory / "uploads",
         scratch_directory=settings.file_scratch_directory,
     )
+    workspace_approvals = WorkspaceApprovals(
+        audit=partial(record_workspace_consent, owner.database, owner.scope_id)
+    )
     workspace = WorkspaceMcpClient(
         google_api_http,
         credential=tokens.credential,
         debit=debit,
+        approvals=workspace_approvals,
         transfer_scratch=attachments.transfer_scratch,
     )
     tokens.on_grant_loss = workspace.invalidate
@@ -123,6 +129,7 @@ def build_tool_composition(
         access=workspace_access,
         subject=None if enrollment is None else enrollment.subject,
         drive_materialize=attachments.materialize,
+        saved_gmail_files=attachments.saved_gmail_files,
     )
     mail_files = MailFiles(
         google_read,
@@ -216,6 +223,7 @@ def build_tool_composition(
     events.notify_changed = event_poller.notify_changed
     return ToolComposition(
         catalog,
+        workspace_approvals,
         workspace_writes,
         event_poller,
         attachments,

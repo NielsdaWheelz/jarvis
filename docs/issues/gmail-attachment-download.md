@@ -1,0 +1,5 @@
+# gmail can list an attachment and still withhold its bytes
+
+on november 29 three original-message reads failed. one body-only original succeeded. after switching to google’s approval-capable endpoint, the installed agent opened one of the affected messages and saw its pdf. requesting the attachment and requesting the original both returned a google tool error with no identified reason. google requested no approval. a public report describes a refusal for originals containing attachments or other non-body parts. the reason for these particular failures remains unknown. neither published gmail endpoint advertises a separate attachment download. [google's message formats](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_message) · [public google issue](https://issuetracker.google.com/issues/590816637)
+
+the owner had previously saved this file. the installed agent downloaded that drive copy and matched the original byte count and sha256. new files can also be attached directly to chat. close when the installed agent downloads a previously affected file directly from gmail and its bytes match the owner’s copy.

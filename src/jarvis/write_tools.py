@@ -37,6 +37,7 @@ from jarvis.mail_files import (
     Sha256,
 )
 from jarvis.workspace_catalog import CATALOG_WRITE_ID, WIRE_BYTES, NativeCall
+from jarvis.workspace_mcp import HUMAN_WAIT_SECONDS
 from jarvis.workspace_write_models import (
     CatalogWriteReceipt,
     CreateDraft,
@@ -253,7 +254,9 @@ GMAIL_CREATE_DRAFT_SPEC = _workspace_spec(
     + _GMAIL_FILE_GUIDANCE,
     CreateDraft,
     DraftWriteReceipt,
-    ToolLimits(262_144, 65_536, 1, 180.0),
+    ToolLimits(
+        262_144, 65_536, 1, GMAIL_WRITE_POLICY.operation_seconds + HUMAN_WAIT_SECONDS
+    ),
 )
 CATALOG_WRITE_SPEC = _workspace_spec(
     CATALOG_WRITE_ID,
@@ -263,7 +266,7 @@ CATALOG_WRITE_SPEC = _workspace_spec(
     "is false, open the original receipt's google_response part by byte range.",
     NativeCall,
     CatalogWriteReceipt,
-    ToolLimits(WIRE_BYTES, 256 * 1024, 1, 60.0),
+    ToolLimits(WIRE_BYTES, 256 * 1024, 1, 60.0 + HUMAN_WAIT_SECONDS),
 )
 WRITE_TOOL_IDS = frozenset(
     spec.id

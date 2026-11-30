@@ -274,6 +274,10 @@ private fun SourcePlate(route: Route.Source, nav: Nav, api: HomeApi, reload: Pai
             else -> {
                 if (read.error != null) read.status("opening this source")
                 SourceBody(route.slot, source, mail, fields, title!!)
+                for (file in source.objects("downloads")) {
+                    val url = file.string("url")?.let(Uri::parse)?.takeIf(::gmailFileDownload) ?: continue
+                    WordButton("download ${file.getString("name")} (${file.getLong("size")} bytes)", { openOutside(context, url, "the browser", problem) })
+                }
             }
         }
     }

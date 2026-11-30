@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -389,6 +390,19 @@ internal fun Conversation(
                 problem?.let { BasicText(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, type.murmur) }
             }
         }
+        if (uncovered) history.workspaceApproval?.let { request ->
+            var problem by remember(request.id) { mutableStateOf<String?>(null) }
+            WorkspaceApprovalForm(request, history.answeringWorkspace != request, problem) { choice ->
+                scope.launch {
+                    problem = null
+                    try {
+                        history.chooseWorkspaceApproval(request, choice)
+                    } catch (_: IOException) {
+                        problem = "couldn’t confirm your choice."
+                    }
+                }
+            }
+        }
         if (!loaded) history.latest.status("opening the conversation", polled = true)
         if (loaded) LazyColumn(
             state = list,
@@ -450,6 +464,18 @@ internal fun Conversation(
                 contentDescription = announcement
             })
         }
+    }
+}
+
+@Composable
+internal fun WorkspaceApprovalForm(request: WorkspaceApproval, enabled: Boolean, problem: String?, choose: (String?) -> Unit) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState())
+        .padding(horizontal = 24.dp, vertical = 8.dp)) {
+        BasicText(request.prompt, style = type.body)
+        BasicText("google · ${request.product} · ${request.account} · ${request.operation} · respond by ${at(request.expires)}", style = type.murmur)
+        for ((value, label) in request.choices) WordButton(label, { choose(value) }, enabled = enabled)
+        WordButton("cancel", { choose(null) }, enabled = enabled)
+        problem?.let { BasicText(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, type.murmur) }
     }
 }
 

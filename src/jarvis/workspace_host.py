@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from llm_agent_kernel import NativeDispatchLineage
@@ -105,9 +105,11 @@ class WorkspaceHost:
         owner: JarvisOwner,
         *,
         enrollment: Callable[[], WorkspaceEnrollment | None],
+        foreground_endpoint: Literal["v1", "v1self"] = "v1self",
     ) -> None:
         self.owner = owner
         self.enrollment = enrollment
+        self.foreground_endpoint: Literal["v1", "v1self"] = foreground_endpoint
 
     async def read_access(
         self,
@@ -259,6 +261,7 @@ class WorkspaceHost:
                 grant.grant_id,
                 tool,
                 arguments,
+                self.foreground_endpoint,
             )
             token = (
                 (DriveCursor if drive else Token).open(arguments["cursor"], scope).token

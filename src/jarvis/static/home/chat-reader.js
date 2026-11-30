@@ -21,6 +21,7 @@ function destination(raw) {
   if (url.origin !== location.origin) return url.href;
   if (raw.includes("#") || (raw.includes("?") && !url.search)) return null;
   const path = url.pathname + url.search;
+  if (/^\/gmail\/attachments\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(path)) return url.href;
   const route = address(raw);
   return route && !["source", "table"].includes(route.kind) ? path : null;
 }

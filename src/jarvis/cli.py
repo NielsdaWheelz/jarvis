@@ -598,17 +598,12 @@ async def _serve(
                         google_oauth_http,
                         google_api_http,
                     )
-                    workspace = WorkspaceHost(owner, enrollment=tokens.enrollment)
-                    await recover_native_products(
-                        owner, workspace=workspace, settle_losses=False
-                    )
                     actions = ActionStore(database)
                     work = WorkStore(
                         database,
                         settings.owner_scope,
                         owner_timezone=settings.owner_timezone,
                     )
-                    await work.recompute_calendar_wakes()
                     events = EventStore(
                         database,
                         settings.owner_scope,
@@ -639,6 +634,16 @@ async def _serve(
                         brave_http=brave_http,
                         editor_stamp=editor_stamp,
                     )
+                    clients.push_async_callback(composition.workspace_approvals.close)
+                    workspace = WorkspaceHost(
+                        owner,
+                        enrollment=tokens.enrollment,
+                        foreground_endpoint=composition.google_read.client.foreground_endpoint,
+                    )
+                    await recover_native_products(
+                        owner, workspace=workspace, settle_losses=False
+                    )
+                    await work.recompute_calendar_wakes()
                     _require_mail_cut(
                         await historical_mail(actions),
                         settings.runtime_state_directory / CUT_RECEIPT,
@@ -759,6 +764,7 @@ async def _serve(
                         settings=settings,
                         database=database,
                         workspace=workspace,
+                        workspace_approvals=composition.workspace_approvals,
                         paused=paused,
                         delivery=delivery,
                         phone=phone,
@@ -805,10 +811,12 @@ async def _serve(
                         phone=phone,
                         presence=service.presence,
                         source_enrollment=tokens.enrollment,
+                        gmail_reads=composition.google_read,
                         mail_editor=editor,
                         drive_reader=drive_reader,
                         observe_chat=runner.observe_owner,
                         permissions=runner.permissions,
+                        workspace_approvals=composition.workspace_approvals,
                     )
                     await run_service(service, app, settings.home_socket_path, shutdown)
             finally:

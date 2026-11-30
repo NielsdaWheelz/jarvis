@@ -32,6 +32,7 @@ from jarvis.workspace_blocks import retire_workspace_retries
 
 if TYPE_CHECKING:
     from jarvis.workspace_host import WorkspaceHost
+    from jarvis.workspace_mcp import WorkspaceApprovals
 
 LOGGER = logging.getLogger(__name__)
 
@@ -79,6 +80,7 @@ class JarvisService:
         attachments: AttachmentStore,
         presence: Presence,
         workspace: WorkspaceHost,
+        workspace_approvals: WorkspaceApprovals | None = None,
         dream_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
@@ -92,6 +94,7 @@ class JarvisService:
         self._database = database
         self._store = MessageStore(database, workspace=workspace)
         self._workspace_enrollment = workspace.enrollment
+        self._workspace_approvals = workspace_approvals
         self._paused = paused
         self._delivery = delivery
         self._phone = phone
@@ -155,6 +158,8 @@ class JarvisService:
             if not result.inserted:
                 return result.message.id, False
             if result.message.control_kind == "pause":
+                if self._workspace_approvals is not None:
+                    self._workspace_approvals.interrupt()
                 if self._active_cancellation is not None:
                     self._active_cancellation.cancel()
         self.request_work()
@@ -277,6 +282,8 @@ class JarvisService:
 
     def request_shutdown(self) -> None:
         self._shutdown.set()
+        if self._workspace_approvals is not None:
+            self._workspace_approvals.interrupt()
         self._set_native_wake(None)
         self._event_poller.notify_changed()
         self._work.set()

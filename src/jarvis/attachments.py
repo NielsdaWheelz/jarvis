@@ -27,10 +27,25 @@ from jarvis.actions import (
     complete_local_action,
     require_locked_action,
 )
-from jarvis.db import action, attachment, message
+from jarvis.db import (
+    action,
+    attachment,
+    message,
+    native_attempt,
+    native_invocation,
+    read_position,
+)
+from jarvis.home_pages import HOME_ORIGIN
 from jarvis.ownership import Database, lock_conversation
 from jarvis.read_tools import ATTACHMENT_MAX_BYTES, ReadResponse, display_descriptor
+from jarvis.workspace_history import original_workspace_reads
 from jarvis.workspace_mcp import WorkspaceError
+from jarvis.workspace_reads import (
+    DownloadedMail,
+    MailObservation,
+    OwnerSavedDriveCopy,
+    observed_download,
+)
 
 SPOOL_MAX_BYTES = 1024 * 1024 * 1024
 SCRATCH_MAX_BYTES = 1024 * 1024 * 1024
@@ -557,6 +572,67 @@ class AttachmentStore:
             logging.getLogger(__name__).warning(
                 "settled submission %s awaits spool cleanup", identifier
             )
+
+    async def saved_gmail_files(
+        self, account: str, message_id: str, subject: str, part_ids: tuple[str, ...]
+    ) -> dict[str, OwnerSavedDriveCopy]:
+        """Find filed copies of the parts returned by this Gmail read."""
+        a = attachment.c
+        part = a.source["part_id"].as_string()
+        query = (
+            self._owned_rows()
+            .with_only_columns(
+                part.label("part_id"),
+                a.id,
+                a.drive_file_id,
+                a.size_bytes,
+                a.sha256,
+            )
+            .where(
+                a.state == "filed",
+                a.drive_subject == subject,
+                a.source["kind"].as_string() == "gmail",
+                a.source["account"].as_string() == account,
+                a.source["message_id"].as_string() == message_id,
+                part.in_(part_ids),
+            )
+        )
+        async with self._database.connect() as connection:
+            rows = (await connection.execute(query)).mappings()
+            return {
+                row["part_id"]: OwnerSavedDriveCopy(
+                    link=f"{HOME_ORIGIN}/f/{row['id']}",
+                    drive_file_id=row["drive_file_id"],
+                    retained_size=row["size_bytes"],
+                    retained_sha256=row["sha256"],
+                )
+                for row in rows
+            }
+
+    async def workspace_download(
+        self, invocation_id: UUID, *, account: str, grant_id: UUID
+    ) -> tuple[MailObservation, DownloadedMail] | None:
+        """Resolve a private download from its successful, owner-scoped file read."""
+        query = (
+            original_workspace_reads(str(grant_id))
+            .join(native_attempt, native_attempt.c.id == native_invocation.c.attempt_id)
+            .where(
+                native_attempt.c.conversation_id == self._scope,
+                native_invocation.c.id == invocation_id,
+                native_invocation.c.tool_id == "gmail.get_message",
+                read_position.c.result["type"].as_string() == "Success",
+            )
+        )
+        async with self._database.connect() as connection:
+            receipt = (await connection.execute(query)).mappings().one_or_none()
+        if receipt is None:
+            return None
+        try:
+            return observed_download(
+                invocation_id, receipt["arguments"], receipt["value"], account=account
+            )
+        except ValueError:
+            return None
 
 
 def _failure(

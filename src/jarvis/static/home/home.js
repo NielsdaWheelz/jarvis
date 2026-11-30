@@ -1,4 +1,5 @@
 import { bindArtifacts } from "./artifacts.js";
+import { renderWorkspaceApproval } from "./approval-form.js";
 import { el, button, link } from "./home-dom.js";
 import { draftPreview, openEditor } from "./mail-editor.js";
 import { bindFiles, drivePath, driveRoute, originStatus } from "./drive.js";
@@ -480,6 +481,7 @@ async function request(path, { allowServerError = false, ...options } = {}) {
       inspection.close();
       files.close();
       artifacts.leave();
+      showWorkspaceApproval(null);
       for (const id of ["object", "object-tools", "location", "todo-list", "messages"])
         $(id).replaceChildren();
       $("todo-empty").hidden = true;
@@ -490,6 +492,7 @@ async function request(path, { allowServerError = false, ...options } = {}) {
     throw Object.assign(new Error("sign in to continue."), { login: true });
   }
   if (response.status === 426) {
+    showWorkspaceApproval(null);
     failure({ upgrade: true }, "upgrade");
     throw Object.assign(new Error("reload the jarvis viewer."), { upgrade: true });
   }
@@ -991,6 +994,10 @@ function merge(items) {
   restoreChatAnchor(anchor);
 }
 
+function showWorkspaceApproval(approval) {
+  renderWorkspaceApproval($("workspace-approval"), approval, request, refresh);
+}
+
 function showNativePermission(permission) {
   const node = $("native-permission");
   if (node.dataset.id === (permission?.id || "")) return;
@@ -1072,6 +1079,7 @@ async function messages(ver, paired) {
       }
       const items = data.items;
       if (!pages.length) {
+        if (currentProjection(version)) showWorkspaceApproval(data.workspace_approval);
         latestId = items.at(-1)?.id;
         // A new head and a late insert can arrive between the same two reads.
         if (oldest && (attention.olderStale(data.new_total) || paired && paired.chat !== chatToken))

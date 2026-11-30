@@ -145,8 +145,20 @@ internal data class NativePermission(
     )
 }
 
+internal data class WorkspaceApproval(
+    val id: String, val product: String, val account: String, val operation: String, val prompt: String,
+    val choices: List<Pair<String, String>>, val expires: Instant,
+) {
+    constructor(value: JSONObject) : this(
+        value.getString("id"), value.getString("product"), value.getString("account"), value.getString("operation"), value.getString("prompt"),
+        value.getJSONArray("choices").objects().map { it.getString("value") to it.getString("label") },
+        Instant.parse(value.getString("expires_at")),
+    )
+}
+
 internal class ChatPage(page: JSONObject) {
     val permission = page.optJSONObject("permission")?.let(::NativePermission)
+    val workspaceApproval = page.optJSONObject("workspace_approval")?.let(::WorkspaceApproval)
     val agyQueued = page.optBoolean("agy_queued")
     val messages = page.objects("items").map(::ChatMessage)
     val before = page.string("next_before")
@@ -203,6 +215,10 @@ internal class ChatHistory(
     var permission by mutableStateOf<NativePermission?>(null)
         private set
     var answering by mutableStateOf<NativePermission?>(null)
+        private set
+    var workspaceApproval by mutableStateOf<WorkspaceApproval?>(null)
+        private set
+    var answeringWorkspace by mutableStateOf<WorkspaceApproval?>(null)
         private set
     var agyQueued by mutableStateOf(false)
         private set
@@ -316,6 +332,7 @@ internal class ChatHistory(
             val previous = rows
             val retainedEdge = previous.firstOrNull()?.stamp
             val head = page(null)
+            workspaceApproval = head.workspaceApproval
             val headIds = head.messages.map { it.id }
             val reloadRetained = revisit ||
                 head.newTotal < (newIds - headIds.toSet() + head.new).size
@@ -380,6 +397,21 @@ internal class ChatHistory(
         }
     }
 
+    suspend fun chooseWorkspaceApproval(request: WorkspaceApproval, choice: String?) {
+        if (workspaceApproval != request || answeringWorkspace == request) return
+        val epoch = authorizationEpoch
+        answeringWorkspace = request
+        try {
+            api.chooseWorkspaceApproval(request.id, choice)
+            reads.withLock { if (workspaceApproval == request && authorizationEpoch == epoch) workspaceApproval = null }
+        } catch (error: IOException) {
+            if (error !is SignInRequired && error !is ViewerUpdateRequired) throw error
+            reads.withLock { if (authorizationEpoch == epoch) loseAuthority(error) }
+        } finally {
+            if (answeringWorkspace == request) answeringWorkspace = null
+        }
+    }
+
     suspend fun rejectAccess(error: IOException) = reads.withLock {
         loseAuthority(error)
     }
@@ -416,6 +448,7 @@ internal class ChatHistory(
         val newLoss = !latest.authorityLost || received || rows.isNotEmpty()
         latest.reject(error)
         permission = null
+        workspaceApproval = null
         agyQueued = false
         authorizationEpoch++
         reports.reset()

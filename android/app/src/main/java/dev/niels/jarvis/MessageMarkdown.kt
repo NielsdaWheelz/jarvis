@@ -54,6 +54,10 @@ import org.json.JSONObject
 
 private val bare = Regex("""https?://[^\s<>]+|/(?:[mft]/|mail/|files\b|artifacts\b|todos\b)[^\s<>]*|attachment:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}""", RegexOption.IGNORE_CASE)
 
+internal fun gmailFileDownload(uri: Uri): Boolean = uri.scheme == "https" && uri.encodedAuthority == Uri.parse(Routes.origin).encodedAuthority &&
+    uri.encodedQuery == null && uri.encodedFragment == null &&
+    Regex("""/gmail/attachments/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}""").matches(uri.encodedPath.orEmpty())
+
 internal class Reader(
     val message: JSONObject?, val navigate: (Route) -> Unit, val chat: Boolean, val external: (Uri) -> Unit,
 ) {
@@ -66,6 +70,7 @@ internal class Reader(
         val authority = uri.encodedAuthority
         val internal = uri.scheme == origin.scheme && (authority.equals(origin.encodedAuthority, true) ||
             authority.equals("${origin.encodedAuthority}:443", true))
+        if (internal && gmailFileDownload(uri)) return { external(uri) }
         if (href.startsWith("/") || internal) {
             val route = if (internal) Routes.parse(uri.buildUpon().encodedAuthority(origin.encodedAuthority).build()) else hrefRoute(href)
             if (route == null) return null

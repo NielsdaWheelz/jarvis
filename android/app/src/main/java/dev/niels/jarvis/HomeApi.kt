@@ -134,6 +134,17 @@ internal class HomeApi(context: Context) {
         }
     }
 
+    suspend fun chooseWorkspaceApproval(id: String, choice: String?) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("choice", choice ?: JSONObject.NULL).toString().toRequestBody("application/json".toMediaType())
+        request("/api/workspace/approvals/${Uri.encode(id)}", "POST", body, timeoutMillis = 6_000).use {
+            when (it.code) {
+                204, 409, 410 -> Unit
+                426 -> throw ViewerUpdateRequired()
+                else -> throw HttpFailure(it.code)
+            }
+        }
+    }
+
     suspend fun submit(id: String, body: RequestBody): Pair<Int, SubmissionReceipt?> = withContext(Dispatchers.IO) {
         request("/api/messages/$id", "PUT", body, bufferReceipt = true).use {
             it.code to if (it.code == 200 || it.code == 201) SubmissionReceipt.decode(it.json()) else null

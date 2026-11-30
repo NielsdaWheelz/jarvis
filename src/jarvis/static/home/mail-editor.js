@@ -148,12 +148,15 @@ function explanation(data) {
   );
 }
 export function openEditor(panel, path, original, digest, request) {
-  async function mailRequest(url, options) {
+  async function mailRequest(url, options, receipt) {
     const response = await request(url, { allowServerError: true, ...options });
     const payload = await response.json().catch(() => ({}));
-    const data = typeof payload.detail === "object" ? payload.detail : payload;
-    if (!response.ok && !data.state) {
-      let reason = data.reason || (typeof data.detail === "string" ? data.detail : null);
+    const data = payload?.detail && typeof payload.detail === "object" ? payload.detail : payload;
+    if (receipt && (response.ok ? !receipt(data) : response.status >= 500 &&
+        !(data?.state === "failed" && typeof data.reason === "string" && data.reason)))
+      throw new Error("operation receipt unavailable");
+    if (!response.ok && !data?.state) {
+      let reason = data?.reason || (typeof data?.detail === "string" ? data.detail : null);
       if (response.status === 410) reason = "missing_draft";
       if (response.status === 413) reason = "attachment size limit exceeded";
       return { state: "failed", reason: reason || "request failed (" + response.status + ")" };
@@ -185,19 +188,13 @@ export function openEditor(panel, path, original, digest, request) {
     timeout,
     saveDue = 0;
   let inFlight = null,
-    sending = false,
-    reviewing = false,
-    approval = null,
+    phase = "idle",
     blocked = false,
-    reading = false,
     picking = false,
     closed = false;
-  const dirty = () => generation !== confirmed || picking || Boolean(inFlight) || sending;
+  const dirty = () => generation !== confirmed || picking || Boolean(inFlight);
   function notice(text) {
     status.textContent = text;
-  }
-  function stopTimer() {
-    clearTimeout(timeout);
   }
   function validSend() {
     try {
@@ -232,16 +229,16 @@ export function openEditor(panel, path, original, digest, request) {
     return result;
   }
   function controls() {
-    const frozen = sending || reviewing || Boolean(approval);
-    form.hidden = !live || Boolean(approval);
+    const frozen = phase !== "idle" && phase !== "reading";
+    form.hidden = !live || phase === "approval";
     form.disabled = frozen || blocked;
-    actions.hidden = Boolean(approval);
-    send.disabled = frozen || reading || blocked || (live && !validSend());
-    edit.disabled = reading || frozen || blocked;
+    actions.hidden = phase === "approval";
+    edit.disabled = phase !== "idle" || blocked;
+    send.disabled = edit.disabled || (live && !validSend());
   }
   function schedule() {
-    stopTimer();
-    if (!live || !dirty() || closed || blocked || sending || inFlight || picking || reviewing || approval)
+    clearTimeout(timeout);
+    if (!live || !dirty() || closed || blocked || phase !== "idle" || inFlight || picking)
       return;
     if (!navigator.onLine) {
       notice("changes only on this device");
@@ -253,7 +250,7 @@ export function openEditor(panel, path, original, digest, request) {
       notice(e.message);
       return;
     }
-    timeout = setTimeout(() => start("save"), Math.max(0, saveDue - Date.now()));
+    timeout = setTimeout(() => write(), Math.max(0, saveDue - Date.now()));
   }
   function changed() {
     generation++;
@@ -262,7 +259,16 @@ export function openEditor(panel, path, original, digest, request) {
     controls();
     schedule();
   }
-  function drawFiles(list) {
+  const list = el("ol"),
+    picker = el("input"),
+    objectUrls = [];
+  function releaseFileUrls() {
+    for (const url of objectUrls.splice(0)) URL.revokeObjectURL(url);
+  }
+  function redrawFiles() {
+    const active = document.activeElement;
+    const index = [...list.children].findIndex((row) => row.contains(active));
+    releaseFileUrls();
     list.replaceChildren();
     for (const [i, file] of files.entries()) {
       const row = el("li");
@@ -286,18 +292,6 @@ export function openEditor(panel, path, original, digest, request) {
       row.append(" ", remove);
       list.append(row);
     }
-  }
-  const list = el("ol"),
-    picker = el("input"),
-    objectUrls = [];
-  function releaseFileUrls() {
-    for (const url of objectUrls.splice(0)) URL.revokeObjectURL(url);
-  }
-  function redrawFiles() {
-    const active = document.activeElement;
-    const index = [...list.children].findIndex((row) => row.contains(active));
-    releaseFileUrls();
-    drawFiles(list);
     if (index >= 0)
       list.children[index]?.querySelector(active.tagName)?.focus({ preventScroll: true });
   }
@@ -308,7 +302,7 @@ export function openEditor(panel, path, original, digest, request) {
     picker.value = "";
     if (!selected.length) return;
     picking = true;
-    stopTimer();
+    clearTimeout(timeout);
     controls();
     picker.disabled = true;
     try {
@@ -383,8 +377,8 @@ export function openEditor(panel, path, original, digest, request) {
   const send = button("review send", () => (live ? reviewSend() : activate("send")));
   actions.append(edit, send);
   async function activate(kind) {
-    if (closed || reading || blocked || sending) return;
-    reading = true;
+    if (closed || blocked || phase !== "idle") return;
+    phase = "reading";
     controls();
     notice("checking gmail…");
     try {
@@ -402,29 +396,30 @@ export function openEditor(panel, path, original, digest, request) {
       openForm(data);
       notice("");
       if (kind === "send" && !document.hidden) {
-        reading = false;
+        phase = "idle";
         await reviewSend();
       }
     } catch (e) {
       if (!closed) notice(e.message);
     } finally {
-      reading = false;
+      if (phase === "reading") phase = "idle";
       controls();
     }
   }
   async function reviewSend() {
-    if (closed || blocked || reading || sending || picking || reviewing || approval || document.hidden)
+    if (closed || blocked || phase !== "idle" || picking || document.hidden)
       return;
     if (!navigator.onLine) {
       notice("connect to review the gmail draft.");
       return;
     }
-    stopTimer();
-    reviewing = true;
+    clearTimeout(timeout);
+    phase = "reviewing";
+    choices.replaceChildren();
     controls();
     try {
       if (inFlight && !(await inFlight)) return;
-      if (generation !== confirmed && !(await start("save"))) return;
+      if (generation !== confirmed && !(await write())) return;
       if (closed || blocked || document.hidden) return;
       if (!validSend()) {
         notice("add a recipient to send.");
@@ -446,7 +441,7 @@ export function openEditor(panel, path, original, digest, request) {
         notice(explanation({ reason: "send_review_unavailable" }));
         return;
       }
-      approval = decision;
+      phase = "approval";
       const card = approvalForm({
         label: "send approval",
         prompt: decision.prompt,
@@ -454,11 +449,11 @@ export function openEditor(panel, path, original, digest, request) {
         details: review(draft, false, (file) => filePath(file, draft.version)),
         choices: decision.choices,
         async answer(choice) {
-          if (closed || approval !== decision) return true;
-          approval = null;
+          if (closed || !choices.contains(card)) return true;
+          phase = "idle";
           choices.replaceChildren();
           controls();
-          if (choice === "approve") await start("send", decision);
+          if (choice === "approve") await write(decision);
           else send.focus();
           return true;
         },
@@ -469,7 +464,7 @@ export function openEditor(panel, path, original, digest, request) {
     } catch (e) {
       if (!closed) notice(e.message);
     } finally {
-      reviewing = false;
+      if (phase === "reviewing") phase = "idle";
       if (!closed) {
         controls();
         schedule();
@@ -478,7 +473,7 @@ export function openEditor(panel, path, original, digest, request) {
   }
   function openComparison(remote, first, heldId = null) {
     blocked = true;
-    stopTimer();
+    clearTimeout(timeout);
     controls();
     notice(
       !heldId && first
@@ -542,11 +537,7 @@ export function openEditor(panel, path, original, digest, request) {
       for (const control of choices.querySelectorAll("button,input")) control.disabled = true;
       try {
         const base = heldId
-          ? await mailRequest(api + "/resolve-save", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ operation_id: heldId, version: remote.version }),
-            })
+          ? await mailRequest(api + "/resolve-save", post({ operation_id: heldId, version: remote.version }))
           : remote;
         if (closed) return;
         if (base.state !== "ready") {
@@ -566,7 +557,7 @@ export function openEditor(panel, path, original, digest, request) {
           redrawFiles();
           generation++;
           controls();
-          await start("save");
+          await write();
         }
       } catch (e) {
         if (!closed) notice(e.message);
@@ -605,10 +596,19 @@ export function openEditor(panel, path, original, digest, request) {
     });
     choices.replaceChildren(check);
   }
+  function checkSentMail() {
+    const account = live?.account || original.from?.address;
+    const a = link(
+      "check sent mail", "https://mail.google.com/mail/u/" + encodeURIComponent(account) + "/#sent",
+    );
+    a.target = "_blank";
+    a.rel = "noopener";
+    choices.append(a);
+  }
   async function held(data, sentHere = false) {
     if (closed) return;
     blocked = true;
-    stopTimer();
+    clearTimeout(timeout);
     controls();
     choices.replaceChildren();
     if (data.state === "sent") {
@@ -630,14 +630,7 @@ export function openEditor(panel, path, original, digest, request) {
             ? " · gmail acknowledged the request; the result could not be verified."
             : ""),
       );
-      const account = live?.account || original.from?.address;
-      const a = link(
-        "check sent mail",
-        "https://mail.google.com/mail/u/" + encodeURIComponent(account) + "/#sent",
-      );
-      a.target = "_blank";
-      a.rel = "noopener";
-      choices.append(a);
+      checkSentMail();
       return;
     }
     if (data.state === "save_unknown") {
@@ -703,20 +696,47 @@ export function openEditor(panel, path, original, digest, request) {
     blocked = false;
     controls();
     // A definite rejection leaves edits intact. Explicit retry also covers going offline.
-    if (live && generation !== confirmed) checkAgain("save changes", () => start("save"));
+    if (live && generation !== confirmed) checkAgain("save changes", () => write());
   }
-  async function perform(kind, decision) {
+  async function perform(kind, decision, desired) {
     const prior = [...files],
       writing = generation,
       id = decision?.operation_id ?? crypto.randomUUID();
     const op = api + "/operations/" + id;
+    const hash = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+    function receipt(data) {
+      if (data?.operation_id !== id || data.kind !== kind) return false;
+      switch (data.state) {
+        case "entered":
+        case kind + "_unknown":
+          return true;
+        case "failed":
+          return typeof data.reason === "string";
+        case "sent":
+          return kind === "send" && typeof data.message_id === "string" && Boolean(data.message_id);
+        case "saved":
+          return kind === "save" && hash(data.version) &&
+            Array.isArray(data.files) && data.files.every((f) =>
+              typeof f?.name === "string" && typeof f.type === "string" &&
+              Number.isSafeInteger(f.bytes) && f.bytes >= 0 && Number.isSafeInteger(f.slot) &&
+              f.slot > 0 && hash(f.sha256));
+        default:
+          return false;
+      }
+    }
+    async function lookup() {
+      const response = await request(op);
+      const data = response.ok && await response.json();
+      if (!receipt(data)) throw new Error("operation receipt unavailable");
+      return data;
+    }
     let endpoint, options;
     if (decision) {
       endpoint = sendApproval + "/" + encodeURIComponent(decision.id);
       options = post({ choice: "approve" });
     } else {
       const formData = new FormData();
-      formData.append("command", JSON.stringify(command()));
+      formData.append("command", JSON.stringify(desired));
       for (const entry of prior) if (entry.local) formData.append("file", entry.local, entry.name);
       endpoint = op;
       options = { method: "PUT", body: formData };
@@ -725,9 +745,7 @@ export function openEditor(panel, path, original, digest, request) {
       while (!closed && data.state === "entered" && data.operation_id === id) {
         await new Promise((resolve) => setTimeout(resolve, 650));
         if (closed) return false;
-        data = await mailRequest(op);
-        if (data.operation_id !== id || data.kind !== kind)
-          throw new Error("operation receipt unavailable");
+        data = await lookup();
       }
       if (closed) return false;
       if (data.state === "saved" && data.operation_id === id && kind === "save") {
@@ -770,10 +788,9 @@ export function openEditor(panel, path, original, digest, request) {
     // After a transport loss the only automatic follow-up is reading this same operation.
     async function recover() {
       try {
-        const response = await mailRequest(op);
-        if (response.operation_id !== id) throw new Error();
-        return await settle(response);
-      } catch {
+        return await settle(await lookup());
+      } catch (error) {
+        if (error.login || error.upgrade) throw error;
         blocked = true;
         controls();
         notice(
@@ -782,66 +799,48 @@ export function openEditor(panel, path, original, digest, request) {
             : "save unconfirmed · check status",
         );
         checkAgain("check status", recover);
-        if (kind === "send") {
-          const sent = link(
-            "check sent mail",
-            "https://mail.google.com/mail/u/" + encodeURIComponent(live.account) + "/#sent",
-          );
-          sent.target = "_blank";
-          sent.rel = "noopener";
-          choices.append(sent);
-        }
+        if (kind === "send") checkSentMail();
         return false;
       }
     }
     try {
-      const result = await mailRequest(endpoint, options);
-      if (result.state === "failed" && /^request failed \(5/.test(result.reason || ""))
-        return await recover();
+      const result = await mailRequest(endpoint, options, receipt);
       return await settle(result);
-    } catch {
+    } catch (error) {
+      if (error.login || error.upgrade) throw error;
       return await recover();
     }
   }
-  async function start(kind, decision = null) {
-    if (closed || blocked || reading || sending || picking || (kind === "save" && inFlight)) return;
-    stopTimer();
+  async function write(decision = null) {
+    if (closed || blocked || picking || inFlight) return;
+    clearTimeout(timeout);
     if (!navigator.onLine) {
-      notice(kind === "send" ? "connect, then review the email again." : "changes only on this device");
+      notice(decision ? "connect, then review the email again." : "changes only on this device");
       return;
     }
-    try {
-      if (decision === null) command();
-    } catch (e) {
-      notice(e.message);
+    if (decision && document.hidden) {
+      notice("review and approve the email again.");
       return;
     }
-    if (kind === "send") {
-      if (!decision) return;
-      sending = true;
-      controls();
-    }
-    choices.replaceChildren();
+    let saved = false;
     try {
-      // While sending, controls stay frozen. Only an earlier confirmed save can rebind its files.
-      if (inFlight && !(await inFlight)) return;
-      if (closed || blocked || !navigator.onLine) return;
-      if (kind === "send" && document.hidden) {
-        notice("review and approve the email again.");
-        return;
+      const desired = decision ? null : command();
+      if (decision) {
+        phase = "sending";
+        controls();
       }
-      notice(kind === "send" ? "sending…" : "saving…");
-      const work = perform(kind, decision);
-      inFlight = work;
-      const saved = await work;
-      if (inFlight === work) inFlight = null;
-      if (saved && generation !== confirmed && !sending) schedule();
+      choices.replaceChildren();
+      notice(decision ? "sending…" : "saving…");
+      inFlight = perform(decision ? "send" : "save", decision, desired);
+      saved = await inFlight;
       return saved;
     } catch (e) {
       if (!closed) notice(e.message);
     } finally {
-      if (kind === "send") sending = false;
+      inFlight = null;
+      if (decision) phase = "idle";
       if (!closed) controls();
+      if (saved && generation !== confirmed) schedule();
     }
   }
   function beforeLeave(e) {
@@ -851,12 +850,12 @@ export function openEditor(panel, path, original, digest, request) {
     }
   }
   function offline() {
-    stopTimer();
+    clearTimeout(timeout);
     if (dirty()) notice("changes only on this device");
   }
   function online() {
-    if (dirty() && !blocked && !inFlight && !sending)
-      checkAgain("save changes", () => start("save"));
+    if (dirty() && !blocked && !inFlight && phase === "idle")
+      checkAgain("save changes", () => write());
   }
   window.addEventListener("beforeunload", beforeLeave);
   window.addEventListener("offline", offline);
@@ -866,7 +865,7 @@ export function openEditor(panel, path, original, digest, request) {
     dirty,
     close() {
       closed = true;
-      stopTimer();
+      clearTimeout(timeout);
       releaseFileUrls();
       window.removeEventListener("beforeunload", beforeLeave);
       window.removeEventListener("offline", offline);

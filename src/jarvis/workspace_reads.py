@@ -300,6 +300,12 @@ class Omission(Closed):
     count: Annotated[int, Field(ge=0)]
 
 
+def _coverage_state(
+    advance: Resume | None, reason: str | None
+) -> Literal["more", "complete_visible", "partial"]:
+    return "partial" if reason else "more" if advance else "complete_visible"
+
+
 class Coverage(Closed):
     state: Literal["more", "complete_visible", "partial"]
     reason: str | None = None
@@ -786,6 +792,48 @@ class Token(Closed):
             raise WorkspaceError("invalid_cursor") from None
         return t
 
+    def remote(
+        self, token: object, reason: str | None
+    ) -> tuple[Resume | None, str | None]:
+        if not token:
+            return None, reason
+        if not isinstance(token, str):
+            raise WorkspaceError("invalid_response")
+        key = _digest(token)
+        if key in self.seen:
+            return None, "repeated_page_token"
+        successor = self.model_copy(
+            update=dict(token=token, offset=0, page_digest=None, seen=[*self.seen, key])
+        )
+        try:
+            return Resume(cursor=successor.encode()), reason
+        except ValueError:
+            return None, "continuation_size_limit"
+
+    def window(
+        self,
+        items: Sequence[BaseModel],
+        data: dict[str, object],
+        reason: str | None,
+        digest: str | None,
+    ) -> tuple[int, Resume | None, str | None]:
+        if self.offset > len(items):
+            raise WorkspaceError("invalid_cursor")
+        used = 0
+        for index, item in enumerate(items[self.offset :], self.offset):
+            used += len(canonical_json_bytes(item.model_dump(mode="json"))) + 1
+            if used > GOOGLE_OUTPUT_BYTES - GOOGLE_CURSOR_BYTES - 2048:
+                if index == self.offset:
+                    return index, None, "item_exceeds_result_limit"
+                try:
+                    suffix = self.model_copy(
+                        update={"offset": index, "page_digest": digest or _digest(data)}
+                    )
+                    return index, Resume(cursor=suffix.encode()), reason
+                except ValueError:
+                    return index, None, "continuation_size_limit"
+        return len(items), None, reason
+
 
 class DriveCursor(Token):
     members: list[Digest]
@@ -804,16 +852,6 @@ def workspace_cursor_scope(
     if foreground_endpoint != "v1self":
         key.append(foreground_endpoint)
     return _digest(key)
-
-
-def _fitting_page_end(items: Sequence[BaseModel], first: int) -> int:
-    cap = GOOGLE_OUTPUT_BYTES - GOOGLE_CURSOR_BYTES - 2048
-    used = 0
-    for index, item in enumerate(items[first:], first):
-        used += len(canonical_json_bytes(item.model_dump(mode="json"))) + 1
-        if used > cap:
-            return index
-    return len(items)
 
 
 class WorkspaceReads:
@@ -1149,11 +1187,15 @@ class WorkspaceReads:
         scope = workspace_cursor_scope(
             subject, grant_id, tool, args, self.client.foreground_endpoint
         )
-        cursor = DriveCursor.open(value.cursor, scope) if value.cursor else None
+        cursor = (
+            DriveCursor.open(value.cursor, scope).model_copy(update={"omitted": None})
+            if value.cursor
+            else DriveCursor(scope=scope, token=None, seen=[], omitted=None, members=[])
+        )
         wire: dict[str, object] = {"excludeContentSnippets": True, "pageSize": 20}
         if isinstance(value, DriveSearch):
             wire["query"] = value.query
-        if cursor and cursor.token is not None:
+        if cursor.token is not None:
             wire["pageToken"] = cursor.token
         operation = (
             "search_files" if isinstance(value, DriveSearch) else "list_recent_files"
@@ -1162,14 +1204,10 @@ class WorkspaceReads:
         entries = _rows(data, "files")
         if len(entries) > 20:
             raise ValueError("provider exceeded requested page size")
-        page_digest = _digest(data)
-        if (
-            cursor
-            and cursor.page_digest is not None
-            and cursor.page_digest != page_digest
-        ):
+        digest = _digest(data)
+        if cursor.page_digest is not None and cursor.page_digest != digest:
             raise WorkspaceError("source_changed")
-        seen = set(cursor.members if cursor else ())
+        seen = set(cursor.members)
         items: list[DriveEntry] = []
         keys: list[str] = []
         for entry in entries:
@@ -1180,52 +1218,17 @@ class WorkspaceReads:
             seen.add(key)
             keys.append(key)
             items.append(DriveEntry.project(file, subject))
-        start = cursor.offset if cursor else 0
-        if start > len(items):
-            raise WorkspaceError("invalid_cursor")
-        end = _fitting_page_end(items, start)
-        tokens = cursor.seen if cursor else []
         reason = "google_omissions" if data.get("omittedContent") else None
-        next_cursor = None
-        try:
-            if end < len(items):
-                if end == start:
-                    reason = "item_exceeds_result_limit"
-                else:
-                    next_cursor = DriveCursor(
-                        scope=scope,
-                        token=cursor.token if cursor else None,
-                        offset=end,
-                        page_digest=page_digest,
-                        seen=tokens,
-                        omitted=None,
-                        members=cursor.members if cursor else [],
-                    ).encode()
-            elif token := data.get("nextPageToken"):
-                if not isinstance(token, str):
-                    raise WorkspaceError("invalid_response")
-                if _digest(token) in tokens:
-                    reason = "repeated_page_token"
-                else:
-                    next_cursor = DriveCursor(
-                        scope=scope,
-                        token=token,
-                        seen=[*tokens, _digest(token)],
-                        omitted=None,
-                        members=[*(cursor.members if cursor else []), *keys],
-                    ).encode()
-        except ValueError:
-            reason = "continuation_size_limit"
+        end, advance, reason = cursor.window(items, data, reason, digest)
+        if end == len(items):
+            successor = cursor.model_copy(update={"members": [*cursor.members, *keys]})
+            advance, reason = successor.remote(data.get("nextPageToken"), reason)
         return DrivePage(
-            items=items[start:end],
-            next=Resume(cursor=next_cursor) if next_cursor else None,
+            items=items[cursor.offset : end],
+            next=advance,
             coverage=Coverage(
                 visibility=self.client.foreground_endpoint,
-                state="partial"
-                if reason
-                else "more"
-                if next_cursor
-                else "complete_visible",
+                state=_coverage_state(advance, reason),
                 reason=reason,
             ),
             observed_at=datetime.now(UTC),
@@ -1301,7 +1304,11 @@ class WorkspaceReads:
             args,
             self.client.foreground_endpoint,
         )
-        cursor = Token.open(value.cursor, scope) if value.cursor is not None else None
+        cursor = (
+            Token.open(value.cursor, scope)
+            if value.cursor
+            else Token(scope=scope, token=None, seen=[], omitted=None)
+        )
         wire: dict[str, object]
         if isinstance(value, Search):
             name, product, key = "search_threads", "gmail", "threads"
@@ -1327,7 +1334,7 @@ class WorkspaceReads:
         else:
             name, product, key = "list_calendars", "calendar", "calendars"
             wire = {"pageSize": 250}
-        if cursor and cursor.token is not None:
+        if cursor.token is not None:
             wire["pageToken"] = cursor.token
         data = await self._call(tool, args, product, name, wire)
         entries = _rows(data, key)
@@ -1363,7 +1370,7 @@ class WorkspaceReads:
                         time_zone=item.get("timeZone"),
                     )
                 )
-        omitted = cursor.omitted if cursor else None
+        omitted = cursor.omitted
         page_omissions: list[Omission] | None = None
         if data.get("omittedContent") is not None:
             counts = _rows(
@@ -1381,87 +1388,32 @@ class WorkspaceReads:
                 page_omissions.append(item)
             if page_omissions:
                 omitted = (omitted or 0) + sum(o.count for o in page_omissions)
-        token = data.get("nextPageToken")
-        advance = None
         reason = (
             "provider_policy_omissions"
             if omitted is not None or page_omissions is not None
             else None
         )
-        if token:
-            if not isinstance(token, str):
-                raise ValueError("malformed continuation")
-            seen = cursor.seen if cursor else []
-            if _digest(token) in seen:
-                reason = "repeated_page_token"
-            else:
-                try:
-                    advance = Resume(
-                        cursor=Token(
-                            scope=scope,
-                            token=token,
-                            seen=[*seen, _digest(token)],
-                            omitted=omitted,
-                        ).encode()
-                    )
-                except ValueError:
-                    reason = "continuation_size_limit"
-        # A Google page can fit the provider bound but exceed the tool frame.
-        # Reopen the same token for its local suffix only against the same full page.
-        start = cursor.offset if cursor else 0
-        if (
-            cursor
-            and cursor.page_digest is not None
-            and cursor.page_digest != _digest(data)
-        ):
+        successor = cursor.model_copy(update={"omitted": omitted})
+        advance, reason = successor.remote(data.get("nextPageToken"), reason)
+        if cursor.page_digest is not None and cursor.page_digest != _digest(data):
             raise WorkspaceError("source_changed")
-        if start > len(items):
-            raise WorkspaceError("invalid_cursor")
-        end = _fitting_page_end(items, start)
+        end, local, reason = cursor.window(items, data, reason, cursor.page_digest)
         if end < len(items):
-            if end == start:
-                return Page(
-                    items=[],
-                    coverage=Coverage(
-                        state="partial",
-                        reason="item_exceeds_result_limit",
-                        visibility=self.client.foreground_endpoint,
-                        omitted_lower_bound=omitted,
-                        page_omissions=page_omissions if start == 0 else None,
-                    ),
-                    observed_at=now,
-                    link=getattr(items[start], "link", None),
-                )
-            try:
-                local = Token(
-                    scope=scope,
-                    token=cursor.token if cursor else None,
-                    offset=end,
-                    page_digest=_digest(data),
-                    seen=cursor.seen if cursor else [],
-                    omitted=cursor.omitted if cursor else None,
-                )
-                advance = Resume(cursor=local.encode())
-            except ValueError:
-                advance = None
-                reason = "continuation_size_limit"
-        items = items[start:end]
+            advance = local
+        oversized = reason == "item_exceeds_result_limit"
         return Page(
-            items=items,
+            items=items[cursor.offset : end],
             next=advance,
             coverage=Coverage(
-                state="partial"
-                if reason
-                else "more"
-                if advance
-                else "complete_visible",
+                state=_coverage_state(advance, reason),
                 reason=reason,
                 omitted_lower_bound=omitted,
                 visibility=self.client.foreground_endpoint,
-                page_omissions=page_omissions if start == 0 else None,
+                page_omissions=page_omissions if cursor.offset == 0 else None,
             ),
             observed_at=now,
-            time_zone=data.get("timeZone"),
+            link=getattr(items[end], "link", None) if oversized else None,
+            time_zone=None if oversized else data.get("timeZone"),
         )
 
     async def _section(

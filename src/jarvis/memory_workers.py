@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from time import perf_counter
 from typing import cast
 from uuid import UUID, uuid4
@@ -64,6 +64,7 @@ from jarvis.kernel import DeferredRoute, EmptyToolDispatcher, RouteSelector
 from jarvis.memory_dispatch import MemoryToolDispatcher
 from jarvis.memory_service import MemoryService
 from jarvis.messages import latest_control
+from jarvis.work_schedule import resolve_civil
 
 LOGGER = logging.getLogger(__name__)
 
@@ -481,7 +482,8 @@ class DreamerWorker:
         self.definition, self.plan = definition, plan
         self.owner, self.provider, self.memory = owner, provider, memory
         self.routes = routes
-        self.timezone, self.nightly_time = ZoneInfo(owner_timezone), nightly_time
+        self.timezone = ZoneInfo(owner_timezone)
+        self.nightly_time = nightly_time.replace(fold=0)
 
     def request_interrupt(self, cancellation: CancellationToken) -> None:
         cancellation.cancel()
@@ -513,14 +515,13 @@ class DreamerWorker:
         )
         occurrence = None
         if nightly:
-            local = as_of.astimezone(self.timezone)
-            occurrence = datetime.combine(
-                local.date(), self.nightly_time, self.timezone
-            )
-            if occurrence > local:
-                occurrence = datetime.combine(
-                    local.date() - timedelta(days=1), self.nightly_time, self.timezone
-                )
+            # A UTC offset is less than a day. Start at the last possible
+            # nominal date and compare resolved instants across clock changes.
+            bound = as_of.astimezone(UTC)
+            day = date.fromordinal(min(bound.toordinal() + 1, date.max.toordinal()))
+            while datetime.combine(day, self.nightly_time, self.timezone) > bound:
+                day -= timedelta(days=1)
+            occurrence = resolve_civil(day, self.nightly_time, self.timezone)
         async with self.memory.database.connect() as connection:
             control = await connection.scalar(control_query)
             if occurrence is not None:

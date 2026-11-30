@@ -723,7 +723,7 @@ async def _serve(
                         workspace=workspace,
                     )
                     work_timer = WorkWakeTimer(
-                        work=work, paused=paused, on_event=lambda: runner.notify_work()
+                        work=work, on_event=lambda: runner.notify_work()
                     )
                     work.notify_changed = work_timer.notify_changed
                     service = JarvisService(

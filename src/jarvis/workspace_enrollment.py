@@ -23,6 +23,7 @@ from google.auth import jwt as google_jwt
 from google.auth.exceptions import GoogleAuthError
 
 from jarvis._atomic_json import read_private_json
+from jarvis._stream import read_body
 from jarvis.workspace_mcp import (
     DRIVE_SCOPE,
     GMAIL_ATTACHMENT_READ_SCOPE,
@@ -151,11 +152,11 @@ async def _json(
                 if url == GOOGLE_JWKS or response.status_code >= 500
                 else "oauth_code_exchange_rejected"
             )
-        body = bytearray()
-        async for chunk in response.aiter_bytes(chunk_size=16384):
-            if len(body) + len(chunk) > 131072:
-                raise ValueError("Google credential response exceeds limit")
-            body.extend(chunk)
+        body = await read_body(
+            response.aiter_bytes(chunk_size=16384),
+            131072,
+            ValueError("Google credential response exceeds limit"),
+        )
         return _object(json.loads(body))
 
 

@@ -320,7 +320,7 @@ def latest_control(scope: str):
         select(message.c.control_kind)
         .where(
             message.c.source_conversation_id == scope,
-            message.c.control_kind.is_not(None),
+            message.c.control_sequence.is_not(None),
         )
         .order_by(message.c.control_sequence.desc())
         .limit(1)

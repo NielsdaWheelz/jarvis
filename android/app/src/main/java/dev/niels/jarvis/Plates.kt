@@ -716,7 +716,9 @@ private fun FolderPlate(route: Route.DriveFile, item: JSONObject, meta: ReadStat
         }
         Title(name, route.copy(page = null))
         if (meta.error != null) meta.driveStatus(folder = true)
-        listing.rows.forEach { row -> key(row.getString("id")) { DriveRow(row, listing, nav) } }
+        listing.data?.let { files ->
+            files.rows.forEach { row -> key(row.getString("id")) { DriveRow(row, files, nav) } }
+        }
         ListingEnd(listing, "this folder is empty")
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -130,7 +131,9 @@ internal fun Shelf(nav: Nav, api: HomeApi, reload: Pair<Int, Int>, settled: Bool
             if (recent) Pressable("my drive, folder", { recent = false }, Modifier.fillMaxWidth()) { ItemLine("dir", "my drive", "›") }
             else Pressable("recent files", { recent = true }, Modifier.fillMaxWidth()) { ItemLine("", "recent", "›") }
         }
-        items(listing.rows, key = { "drive " + it.getString("id") }) { DriveRow(it, listing, nav) }
+        listing.data?.let { files ->
+            items(files.rows, key = { "drive " + it.getString("id") }) { DriveRow(it, files, nav) }
+        }
         item("end") {
             ListingEnd(listing, when {
                 search.isNotEmpty() -> "no file names contain “$search”"
@@ -235,9 +238,7 @@ private fun ItemLine(kind: String, name: String, end: String?, second: String? =
  * first when it opens and each next one when the end comes into view (spec §5.4).
  */
 internal class Listing(val find: Boolean) {
-    var rows by mutableStateOf<List<JSONObject>>(emptyList())
-    val duplicateNames by derivedStateOf { rows.groupBy { it.getString("name") }.filterValues { it.size > 1 } }
-    var subject by mutableStateOf<String?>(null)
+    var data by mutableStateOf<DriveRows?>(null)
     var next by mutableStateOf<String?>(null)
     var pages by mutableIntStateOf(0)
     var wanted by mutableIntStateOf(1)
@@ -246,9 +247,6 @@ internal class Listing(val find: Boolean) {
     var checked by mutableStateOf<Instant?>(null)
     var attempt by mutableIntStateOf(0)
     var reloaded: Pair<Int, Int>? = null
-
-    /** where a parent folder lives, as the second line says it, by parent id. */
-    var locations by mutableStateOf<Map<String, String>>(emptyMap())
 
     /** a stale cursor starts over with none; anything else asks for the failed page again. old rows stay meanwhile. */
     fun again() {
@@ -265,6 +263,13 @@ internal class Listing(val find: Boolean) {
         failure = null
         attempt++
     }
+}
+
+/** rows and parent paths from one accepted first page and its continuations. */
+internal class DriveRows(val subject: String, first: List<JSONObject>) {
+    var rows by mutableStateOf(first)
+    val duplicateNames by derivedStateOf { rows.groupBy { it.getString("name") }.filterValues { it.size > 1 } }
+    val locations = mutableStateMapOf<String, String>()
 
     /** the second line, for a name the listing shows more than once. */
     fun second(row: JSONObject): String? {
@@ -304,10 +309,13 @@ internal fun rememberListing(api: HomeApi, query: String, reload: Pair<Int, Int>
                 if (subject != null && owner != subject) throw DriveFailure("drive_inaccessible", null, 404)
                 val items = page.objects("items")
                 items.forEach { it.getString("id"); it.getString("name"); it.string("modified")?.let(Instant::parse) }
-                listing.subject = owner
-                listing.rows = if (listing.pages == 0) items else (listing.rows + items).distinctBy { it.getString("id") }
-                listing.partial = listing.partial || page.getString("coverage") == "partial"
-                listing.next = page.string("next")
+                val partial = page.getString("coverage") == "partial"
+                val next = page.string("next")
+                val previous = listing.data.takeIf { cursor != null }
+                if (previous == null) listing.data = DriveRows(owner, items)
+                else previous.rows = (previous.rows + items).distinctBy { it.getString("id") }
+                listing.partial = listing.partial || partial
+                listing.next = next
                 listing.checked = Instant.now()
                 listing.pages++
             } catch (refusal: SignInRequired) {
@@ -325,14 +333,13 @@ internal fun rememberListing(api: HomeApi, query: String, reload: Pair<Int, Int>
             }
         }
     }
-    val owner = listing.subject
-    val parents = listing.duplicateNames.values.flatten()
-        .mapNotNull { it.string("parent") }.distinct()
-    LaunchedEffect(listing, owner, parents) {
-        if (owner != null) for (parent in parents) {
-            if (parent in listing.locations) continue
+    val files = listing.data ?: return listing
+    val parents = files.duplicateNames.values.flatten().mapNotNull { it.string("parent") }.distinct()
+    LaunchedEffect(files, parents) {
+        for (parent in parents) {
+            if (parent in files.locations) continue
             val location = try {
-                val folder = api.drive("/api/drive/$owner/$parent")
+                val folder = api.drive("/api/drive/${files.subject}/$parent")
                 val path = folder.objects("trail").map { it.getString("name") } + folder.getString("name")
                 "in " + (if (folder.optBoolean("trail_partial")) "… / " else "") + path.joinToString(" / ")
             } catch (refusal: SignInRequired) {
@@ -346,7 +353,7 @@ internal fun rememberListing(api: HomeApi, query: String, reload: Pair<Int, Int>
             } catch (_: JSONException) {
                 "location unknown"
             }
-            listing.locations = listing.locations + (parent to location)
+            files.locations[parent] = location
         }
     }
     return listing
@@ -354,21 +361,20 @@ internal fun rememberListing(api: HomeApi, query: String, reload: Pair<Int, Int>
 
 /** a listing's row: a file or a folder, each opening its plate. */
 @Composable
-internal fun DriveRow(row: JSONObject, listing: Listing, nav: Nav) {
+internal fun DriveRow(row: JSONObject, files: DriveRows, nav: Nav) {
     val context = LocalContext.current
-    val subject = listing.subject ?: return
     val name = row.getString("name")
     val mime = row.string("mime")
     val folder = mime == folderMime
     val (kind, spoken) = kindOf(mime)
     val modified = row.string("modified")?.let(Instant::parse)
-    val second = listing.second(row)
+    val second = files.second(row)
     val said = when {
         folder -> "$name, folder"
         modified != null -> "$name, $spoken, changed ${stamp(modified, spoken = true)}"
         else -> "$name, $spoken"
     }
-    val route = Route.DriveFile(subject, row.getString("id"))
+    val route = Route.DriveFile(files.subject, row.getString("id"))
     Pressable(
         if (second == null) said else "$said, ${second.replace(" · ", ", ")}", { nav.follow(route, name) }, Modifier.fillMaxWidth(),
         copyLink = { copyLink(context, route) },
@@ -390,7 +396,7 @@ internal fun ListingEnd(listing: Listing, empty: String) {
             Note("asking drive", Modifier.onGloballyPositioned { shown = !it.boundsInWindow().isEmpty })
             if (shown) LaunchedEffect(listing.pages) { listing.wanted = maxOf(listing.wanted, listing.pages + 1) }
         }
-        listing.rows.isEmpty() -> Note(empty)
+        listing.data?.rows.isNullOrEmpty() -> Note(empty)
     }
     if (listing.partial) Note("drive did not search every location")
 }

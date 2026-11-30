@@ -50,10 +50,11 @@ order. [ownership](../src/jarvis/ownership.py) · [admission](../src/jarvis/admi
 | `action.id` | which write did jarvis accept, for which request, and what evidence settled it? |
 
 the journal commits the invocation before tool execution and the original
-callback reply before delivery to the provider. it can recover a sealed native
-terminal locally and publish the product outcome under current ownership.
-progress alone cannot complete a request. [schema](../src/jarvis/db.py)
-· [native journal](../src/jarvis/native_journal.py)
+callback reply before delivery to the provider. it reopens the recorded terminal
+locally. settlement checks current input authority and publishes the outcome in the
+same transaction. progress can enter the conversation while its request stays open.
+[schema](../src/jarvis/db.py) · [journal](../src/jarvis/native_journal.py)
+· [settlement](../src/jarvis/native_settlement.py) · [publication](../src/jarvis/native_publication.py)
 
 a lost reply and a failed effect are different outcomes. a read with an
 unknown charge can block another billed read. an interrupted workspace write

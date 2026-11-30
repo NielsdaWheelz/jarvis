@@ -91,9 +91,13 @@ from jarvis.messages import (
 from jarvis.native_diagnostics import log_native_failure
 from jarvis.native_journal import (
     NEON_REFILL_INTERVAL,
-    NativeContentDefect,
     NeonOpeningUnavailable,
     PostgresNativeJournal,
+    recover_sealed_turn,
+)
+from jarvis.native_protocol import render_terminal
+from jarvis.native_publication import NativeContentDefect, publish_progress
+from jarvis.native_settlement import (
     ProductSettlement,
     StaleNativeProduct,
     commit_product,
@@ -103,9 +107,7 @@ from jarvis.native_journal import (
     native_loss_product,
     never_submitted,
     park_unadmitted_input,
-    recover_sealed_turn,
 )
-from jarvis.native_protocol import render_terminal
 from jarvis.ownership import (
     DeploymentOwnershipDefect,
     lock_conversation,
@@ -307,7 +309,7 @@ class NativeRunner:
     async def record(self, attempt_id: str, message: AgentMessage) -> None:
         if self._journal is None:
             raise NativeDefect("public message has no active native journal")
-        await self._journal.record(attempt_id, message)
+        await publish_progress(self.owner, attempt_id, message, self.workspace)
         await self.memory.publish()
 
     async def recover_memory(self) -> None:
@@ -488,9 +490,6 @@ class NativeRunner:
                     memory=self.memory,
                     neon_control=self.neon_control,
                     on_armed=self.presence.arm,
-                    workspace_grant=(
-                        self.workspace.enrollment if self.workspace else None
-                    ),
                 )
                 self._journal = journal
                 native_inputs = NativeInputs(

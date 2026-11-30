@@ -153,13 +153,13 @@ internal fun Conversation(
     val fetchingAnchor = !restored && talk.goTo == null && !restoreSearchFailed &&
         anchor?.let { it !in indexes } == true && history.before != null
     LaunchedEffect(keys, history.placedVisit, history.crossing, talk.sent, talk.nextNew, talk.goTo, height,
-        fetchingAnchor, loaded, tail?.words, history.authorizationEpoch) {
+        fetchingAnchor, loaded, uncovered, tail?.words, history.authorizationEpoch) {
         if (!loaded) {
             restored = false
             return@LaunchedEffect
         }
         val destination = talk.goTo
-        if (destination != null && destination !in byId && destination != talk.bracketed) {
+        if (uncovered && destination != null && destination !in byId && destination != talk.bracketed) {
             talk.goTo = null
             nav.follow(Route.Message(destination))
             return@LaunchedEffect

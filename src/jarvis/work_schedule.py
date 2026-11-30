@@ -158,10 +158,12 @@ def resolve_occurrence(rule: CalendarRule, local_date: date) -> datetime:
     return resolve_civil(local_date, time.fromisoformat(rule.at), _zone(rule))
 
 
-def resolve_civil(local_date: date, at: time, zone: ZoneInfo) -> datetime:
-    """Choose the earlier fold and shift gaps forward by the offset change."""
+def resolve_civil(
+    local_date: date, at: time, zone: ZoneInfo, *, fold: Literal[0, 1] = 0
+) -> datetime:
+    """Resolve the chosen fold. The default shifts gaps forward by the offset change."""
     # ZoneInfo's first offset gives the earlier fold and the pre-gap offset.
-    instant = _utc(datetime.combine(local_date, at, zone).replace(fold=0))
+    instant = _utc(datetime.combine(local_date, at, zone).replace(fold=fold))
     if at.tzinfo is not None:
         raise TypeError("a civil clock time must be naive")
     return instant

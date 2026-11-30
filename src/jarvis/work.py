@@ -363,7 +363,11 @@ class WorkStore:
             return wake_at
         if until < as_of.astimezone(self._owner_zone).date():
             return as_of
-        expires = resolve_civil(until + timedelta(days=1), time.min, self._owner_zone)
+        midnight = until + timedelta(days=1)
+        expires = resolve_civil(midnight, time.min, self._owner_zone)
+        if expires < as_of:
+            # The clock crossed midnight, then rolled back into the allowed date.
+            expires = resolve_civil(midnight, time.min, self._owner_zone, fold=1)
         return min(wake_at, expires)
 
     async def recompute_calendar_wakes(self) -> None:

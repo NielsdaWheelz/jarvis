@@ -54,11 +54,20 @@ function quoting(text) {
   details.append(el("summary", "quoted text"), el("div", text, "mail-text"));
   return details;
 }
-function attachmentLink(label, source) {
-  const file = link(label, source);
-  file.target = "_blank";
-  file.rel = "noopener";
-  return file;
+function appendAttachment(row, file, files, source) {
+  const a = link(nameFile(file, files), source);
+  a.target = "_blank";
+  a.rel = "noopener";
+  row.append(a);
+  if (file.local) {
+    a.download = file.name;
+    return;
+  }
+  const status = el("output");
+  row.append(status);
+  a.addEventListener("click", () => {
+    status.value = " · requested " + (file.name ?? file.filename);
+  });
 }
 function review(value, historical = false, attachmentPath = null) {
   const box = el("div", undefined, "mail-review");
@@ -86,9 +95,9 @@ function review(value, historical = false, attachmentPath = null) {
   if (value.files?.length) {
     const files = el("ol");
     for (const file of value.files) {
-      const label = nameFile(file, value.files);
       const item = el("li");
-      item.append(attachmentPath ? attachmentLink(label, attachmentPath(file)) : label);
+      if (attachmentPath) appendAttachment(item, file, value.files, attachmentPath(file));
+      else item.append(nameFile(file, value.files));
       if (historical) item.append(" · historical file bytes unavailable");
       files.append(item);
     }
@@ -261,8 +270,7 @@ export function openEditor(panel, path, original, digest, request) {
         ? URL.createObjectURL(file.local)
         : filePath(file, live.version);
       if (file.local) objectUrls.push(source);
-      const a = attachmentLink(nameFile(file, files), source);
-      if (file.local) a.download = file.name;
+      appendAttachment(row, file, files, source);
       // A GET is opened by the owner. Do not prefetch provider data while rendering rows.
       const remove = button("remove", () => {
         const index = files.indexOf(file);
@@ -275,7 +283,7 @@ export function openEditor(panel, path, original, digest, request) {
         changed();
       });
       remove.setAttribute("aria-label", "remove " + file.name + " · attachment " + (i + 1));
-      row.append(a, " ", remove);
+      row.append(" ", remove);
       list.append(row);
     }
   }

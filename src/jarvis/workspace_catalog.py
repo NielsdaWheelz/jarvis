@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from jarvis.config import decode_config_json
 from jarvis.workspace_mcp import (
+    HUMAN_WAIT_SECONDS,
     Product,
     WorkspaceError,
     WorkspaceMcpClient,
@@ -81,7 +82,7 @@ class CatalogRead(NativeCall, _Window):
 
 
 class CatalogResult(_Closed):
-    visibility: Literal["google_self"] = "google_self"
+    visibility: Literal["v1", "v1self", "google_self"] = "google_self"
     json_text: str
     total_bytes: int
     offset: int
@@ -150,13 +151,15 @@ def catalog_reads(
                 summary + " Use the indicated Jarvis callback and its input contract. "
                 "A named lookup includes Google's input and output schemas. "
                 "Continue UTF-8 JSON with next_offset and digest. "
-                "Results describe Google's visible self-mode response."
+                "Visibility identifies the Google endpoint. Google can omit results."
             ),
             input_type=input_type,
             success_type=CatalogResult,
             error_type=CatalogFailure,
             effect=ToolEffect.Read,
-            limits=ToolLimits(WIRE_BYTES, 256 * 1024, CATALOG_RPC_LIMIT, 60.0),
+            limits=ToolLimits(
+                WIRE_BYTES, 256 * 1024, CATALOG_RPC_LIMIT, 60.0 + HUMAN_WAIT_SECONDS
+            ),
         )
 
         async def execute(
@@ -206,6 +209,7 @@ def catalog_reads(
                         raise WorkspaceError("invalid_offset") from None
                     end = value.offset + len(part)
                     result = CatalogResult(
+                        visibility=client.foreground_endpoint,
                         json_text=part.decode(),
                         total_bytes=len(encoded),
                         offset=value.offset,
@@ -240,8 +244,8 @@ def catalog_reads(
             spec=spec,
             execute=Available(execute),
             replay_policy=ReplayPolicy.BilledOnce,
-            implementation_revision="jarvis-google-catalog-read-v1",
-            policy_epoch=PolicyEpoch("jarvis-google-self-v1"),
+            implementation_revision="jarvis-google-catalog-read-v2",
+            policy_epoch=PolicyEpoch("jarvis-google-catalog-read-v2"),
             policy_inputs={"authority": "host-bound-workspace-read"},
         )
 

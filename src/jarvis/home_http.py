@@ -28,6 +28,7 @@ from jarvis.citation_sources import MAX_SOURCES, read_source, source_is_availabl
 from jarvis.connectors import GoogleCredentialDefect
 from jarvis.db import agy_chat_turn, message
 from jarvis.home_drive import DriveReader, mount_drive
+from jarvis.home_gmail import mount_gmail_files
 from jarvis.home_pages import (
     HOME_ORIGIN,
     PAGE_CSP,
@@ -69,6 +70,8 @@ from jarvis.phone import (
 from jarvis.presence import Presence
 from jarvis.work import WorkStore
 from jarvis.workspace_enrollment import WorkspaceEnrollment
+from jarvis.workspace_mcp import WorkspaceApprovals
+from jarvis.workspace_reads import WorkspaceReads
 
 _STATIC = Path(__file__).parent / "static" / "home"
 _PHONE_ROUTE = "/api/push/phone"
@@ -108,6 +111,12 @@ class _NativePermissionChoice(BaseModel):
     option_id: str
 
 
+class _WorkspaceChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    choice: str | None = Field(max_length=256)
+
+
 def create_home_app(
     *,
     database: Database,
@@ -122,8 +131,10 @@ def create_home_app(
     drive_reader: DriveReader | None = None,
     mail_editor: MailEditor | None = None,
     source_enrollment: Callable[[], WorkspaceEnrollment | None] | None = None,
+    gmail_reads: WorkspaceReads | None = None,
     observe_chat: Callable[[], Awaitable[None]] | None = None,
     permissions: Permissions | None = None,
+    workspace_approvals: WorkspaceApprovals | None = None,
 ) -> FastAPI:
     app = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
@@ -150,6 +161,7 @@ def create_home_app(
             or request.url.path
             in {
                 "/api/messages",
+                "/api/workspace/approvals",
                 "/api/home",
                 "/api/artifacts",
                 "/api/shown",
@@ -248,6 +260,20 @@ def create_home_app(
             raise HTTPException(409, str(exc)) from exc
         return {"option_id": body.option_id}
 
+    async def choose_workspace_approval(
+        identifier: UUID, body: _WorkspaceChoice
+    ) -> Response:
+        if workspace_approvals is None:
+            return Response(status_code=409)
+        status = await workspace_approvals.respond(identifier, body.choice, scope)
+        return Response(status_code=status)
+
+    async def workspace_approval(invocation_id: UUID) -> dict[str, object] | None:
+        if workspace_approvals is None:
+            return None
+        pending = workspace_approvals.pending(str(invocation_id))
+        return pending[0] if pending else None
+
     async def read_presence(request: Request) -> Response:
         if request.query_params:
             raise HTTPException(422, "presence takes no query")
@@ -309,6 +335,8 @@ def create_home_app(
                         .limit(1)
                     )
                 ) is not None
+            pending = workspace_approvals.pending() if workspace_approvals else []
+            result["workspace_approval"] = pending[0] if pending else None
         result["permission"] = None if permissions is None else permissions.view()
         return result
 
@@ -530,6 +558,12 @@ def create_home_app(
         methods=["POST"],
     )
     app.add_api_route("/api/messages", history, methods=["GET"])
+    app.add_api_route("/api/workspace/approvals", workspace_approval, methods=["GET"])
+    app.add_api_route(
+        "/api/workspace/approvals/{identifier}",
+        choose_workspace_approval,
+        methods=["POST"],
+    )
     app.add_api_route("/api/messages/{identifier}", one_message, methods=["GET"])
     app.add_api_route("/api/shown", shown, methods=["GET"])
     app.add_api_route("/api/shown", report_shown, methods=["POST"], status_code=204)
@@ -553,6 +587,7 @@ def create_home_app(
         "/api/drive/origin/{identifier}/content", file, methods=["GET", "HEAD"]
     )
     mount_drive(app, drive_reader, attachments.pending, attachments.inspect)
+    mount_gmail_files(app, gmail_reads, attachments, source_grant)
     app.add_api_route("/api/home", home, methods=["GET"])
     app.add_api_route(_PHONE_ROUTE, phone_registration, methods=["GET", "PUT"])
     app.add_api_route(

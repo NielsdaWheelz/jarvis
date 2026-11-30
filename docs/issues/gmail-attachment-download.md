@@ -1,0 +1,5 @@
+# gmail can list a file but refuse its bytes
+
+on november 29 three original-message reads failed on the enrolled agent. a body-only original succeeded. earlier reads identified a pdf in one failed message and an image in another. the historical failures do not contain google’s exact error text. a public report records google refusing original messages with attachments or other non-body parts. neither published gmail endpoint exposes a separate download tool. [google's message formats](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_message) · [public google issue](https://issuetracker.google.com/issues/590816637)
+
+check one received file through the installed agent. read the message, select the attachment, open the file in jarvis and download it from its private receipt. compare the bytes with the owner's copy. close when that works for a message google previously refused. a file supplied directly in chat has its own origin and proves only the upload path.

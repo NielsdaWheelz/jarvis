@@ -27,6 +27,7 @@ from jarvis.workspace_reads import (
     Envelope,
     EventHit,
     message_projection,
+    observed_download,
 )
 
 if TYPE_CHECKING:
@@ -177,8 +178,10 @@ def project(
     preview_fields: dict[str, set[str]] = defaultdict(set)
     header_fields: dict[str, set[str]] = defaultdict(set)
     filenames: list[tuple[str, ...]] = []
+    downloads: dict[str, Data] = {}
     groups: dict[
-        tuple[str, str | None, str | None, str, int], list[tuple[int, bytes, str]]
+        tuple[str, str | None, str | None, str, int, str | None],
+        list[tuple[int, bytes, str]],
     ] = defaultdict(list)
     types: dict[str, str] = {}
     omissions: list[str] = []
@@ -238,10 +241,31 @@ def project(
                 workspace_link(page.get("link"), "gmail", item, account=grant.account)
                 or url
             )
+            if args.get("section") == "attachment":
+                _, file = observed_download(
+                    UUID(str(row["id"])), args, page, account=grant.account
+                )
+                downloads[file.part_id] = dict(
+                    name=file.name,
+                    size=file.size,
+                    sha256=file.sha256,
+                    url=file.download_url,
+                )
+                continue
             if page.get("envelope") is not None:
                 if args.get("section", "text") not in {"text", *NATIVE_MESSAGE_FORMATS}:
                     raise ValueError("different envelope representation")
                 envelope = Envelope.model_validate(page["envelope"])
+                if envelope.more_attachment_metadata is not None:
+                    omissions.append(
+                        "only the first eight attachment descriptors were shown"
+                    )
+                if envelope.attachments:
+                    for detail in envelope.attachments:
+                        label = detail.name or "unnamed file"
+                        if detail.mime:
+                            label += f" ({detail.mime})"
+                        preview_fields["file metadata"].add(label)
                 for label, observed in (
                     ("from", envelope.sender),
                     ("to", envelope.to),
@@ -281,6 +305,7 @@ def project(
                 args.get("text_view"),
                 chunk.digest,
                 chunk.total_bytes,
+                coverage.visibility,
             )
             groups[key].append((chunk.offset, data, at))
         else:
@@ -296,7 +321,7 @@ def project(
             bool,
         ]
     ] = []
-    for (section, part, view, digest, total), pieces in groups.items():
+    for (section, part, view, digest, total, visibility), pieces in groups.items():
         ranges = _ranges(pieces, total)
         complete = len(ranges) == 1 and ranges[0][0] == 0 and len(ranges[0][1]) == total
         if complete:
@@ -309,6 +334,8 @@ def project(
                 part_id=part,
                 text_view=view,
             )
+            if visibility == "v1":
+                source["endpoint"] = visibility
             if (
                 projection_digest(
                     source,
@@ -379,6 +406,10 @@ def project(
         omissions.append("conflicting filenames")
     elif filenames:
         output_fields.extend(dict(label="file", value=f) for f in filenames[0])
+    output_fields.extend(
+        dict(label="file metadata", value=name)
+        for name in sorted(preview_fields["file metadata"])
+    )
     output_fields.extend(raw_ranges)
 
     segments: list[Data] = []
@@ -453,6 +484,7 @@ def project(
             else "unrequested",
         ),
         fields=output_fields,
+        downloads=list(downloads.values()),
         segments=segments,
         focus=focus,
         original_url=url,

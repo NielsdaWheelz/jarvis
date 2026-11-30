@@ -37,9 +37,14 @@ from jarvis.db import (
 )
 from jarvis.ownership import Database, lock_conversation
 from jarvis.read_tools import ATTACHMENT_MAX_BYTES, ReadResponse, display_descriptor
-from jarvis.workspace_history import workspace_read_receipts
+from jarvis.workspace_history import original_workspace_reads, workspace_read_receipts
 from jarvis.workspace_mcp import WorkspaceError
-from jarvis.workspace_reads import observed_workspace_file
+from jarvis.workspace_reads import (
+    DownloadedMail,
+    MailObservation,
+    observed_download,
+    observed_workspace_file,
+)
 
 SPOOL_MAX_BYTES = 1024 * 1024 * 1024
 SCRATCH_MAX_BYTES = 1024 * 1024 * 1024
@@ -566,6 +571,31 @@ class AttachmentStore:
             logging.getLogger(__name__).warning(
                 "settled submission %s awaits spool cleanup", identifier
             )
+
+    async def workspace_download(
+        self, invocation_id: UUID, *, account: str, grant_id: UUID
+    ) -> tuple[MailObservation, DownloadedMail] | None:
+        """Resolve a private download from its successful, owner-scoped file read."""
+        query = (
+            original_workspace_reads(str(grant_id))
+            .join(native_attempt, native_attempt.c.id == native_invocation.c.attempt_id)
+            .where(
+                native_attempt.c.conversation_id == self._scope,
+                native_invocation.c.id == invocation_id,
+                native_invocation.c.tool_id == "gmail.get_message",
+                read_position.c.result["type"].as_string() == "Success",
+            )
+        )
+        async with self._database.connect() as connection:
+            receipt = (await connection.execute(query)).mappings().one_or_none()
+        if receipt is None:
+            return None
+        try:
+            return observed_download(
+                invocation_id, receipt["arguments"], receipt["value"], account=account
+            )
+        except ValueError:
+            return None
 
     async def workspace_source_observed(
         self, source: Mapping[str, object], *, account: str, grant_id: UUID

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -43,6 +44,7 @@ from jarvis.drive_connector import (
     permissions,
 )
 from jarvis.google_content import GoogleProjection
+from jarvis.home_pages import HOME_ORIGIN
 from jarvis.read_tools import (
     ATTACHMENT_MAX_BYTES,
     ATTACHMENT_MESSAGE_JSON_BYTES,
@@ -53,9 +55,11 @@ from jarvis.read_tools import (
     GOOGLE_PAGE_SECONDS,
     Digest,
     GoogleId,
+    display_descriptor,
 )
 from jarvis.workspace_links import workspace_link
 from jarvis.workspace_mcp import (
+    HUMAN_WAIT_SECONDS,
     Fence,
     Product,
     WorkspaceError,
@@ -95,7 +99,7 @@ NATIVE_MESSAGE_FORMATS = {
 def message_format(section: str) -> str:
     if section == "text":
         return "PLAIN_TEXT"
-    if section in {"raw", "message", "body_part"}:
+    if section in {"raw", "message", "body_part", "attachment"}:
         return "RAW"
     return NATIVE_MESSAGE_FORMATS[section]
 
@@ -189,6 +193,18 @@ class Section[S: str](LocalPage):
 
     @model_validator(mode="after")
     def selected(self) -> Self:
+        if self.section == "attachment":
+            if (
+                self.part_id is None
+                or self.text_view is not None
+                or self.offset
+                or self.digest is not None
+                or self.limit != 16384
+            ):
+                raise ValueError(
+                    "attachment requires its file selector and returns a whole file"
+                )
+            return self
         if self.section != "body_part" and (
             self.part_id is not None or self.text_view is not None
         ):
@@ -205,6 +221,7 @@ MessageSection = Literal[
     "raw",
     "message",
     "body_part",
+    "attachment",
     "minimal",
     "metadata_only",
     "full_content",
@@ -241,9 +258,21 @@ def _mime_section(
             "headers": mail.headers,
             "parts": [part.describe() for part in mail.parts],
         }, mail
-    selected = next((p for p in mail.parts if p.selector == value.part_id), None)
+    selected = next(
+        (
+            p
+            for p in mail.parts
+            if p.selector == value.part_id
+            or (value.section == "attachment" and p.provider_part_id == value.part_id)
+        ),
+        None,
+    )
     if selected is None:
         raise WorkspaceError("source_changed")
+    if value.section == "attachment":
+        if not selected.is_file or selected.content is None:
+            raise WorkspaceError("unsupported_part")
+        return selected, mail
     try:
         return selected.text(value.text_view == "readable"), mail
     except (ValueError, LookupError):
@@ -275,7 +304,7 @@ class Coverage(Closed):
     state: Literal["more", "complete_visible", "partial"]
     reason: str | None = None
     omitted_lower_bound: int | None = None
-    visibility: Literal["v1self"] | None = None
+    visibility: Literal["v1", "v1self"] | None = None
     page_omissions: list[Omission] | None = None
 
 
@@ -361,6 +390,51 @@ class Chunk(Closed):
     text: str
 
 
+class AttachmentMetadata(Closed):
+    part_id: GoogleId | None
+    name: str | None
+    name_truncated: bool
+    mime: str | None
+
+
+class DownloadedMail(Closed):
+    part_id: GoogleId
+    provider_part_id: GoogleId
+    name: str
+    mime: str
+    size: Annotated[int, Field(ge=0, le=ATTACHMENT_MAX_BYTES)]
+    sha256: Digest
+    path: str
+    download_url: str
+
+
+def mail_download_url(invocation_id: UUID) -> str:
+    return f"{HOME_ORIGIN}/gmail/attachments/{invocation_id}"
+
+
+def observed_download(
+    invocation_id: UUID,
+    arguments: Mapping[str, object],
+    value: Mapping[str, object],
+    *,
+    account: str,
+) -> tuple[MailObservation, DownloadedMail]:
+    """Bind a selected file to the original read, selector and enrolled mailbox."""
+    mail = MailObservation.model_validate(value.get("mail"))
+    file = DownloadedMail.model_validate(value.get("attachment"))
+    if (
+        arguments.get("section") != "attachment"
+        or mail.draft_id is not None
+        or mail.account != account
+        or mail.message_id != arguments.get("message_id")
+        or arguments.get("part_id") not in (file.part_id, file.provider_part_id)
+        or file.part_id not in mail.file_selectors
+        or file.download_url != mail_download_url(invocation_id)
+    ):
+        raise ValueError("different file observation")
+    return mail, file
+
+
 class Envelope(Closed):
     subject: str | None = None
     sender: str | None = None
@@ -371,6 +445,60 @@ class Envelope(Closed):
     internal_date_ms: str | None = None
     thread_id: GoogleId | None = None
     labels: list[str] | None = None
+    attachments: list[AttachmentMetadata] | None = None
+    attachment_count: int | None = None
+    more_attachment_metadata: Literal["full_content"] | None = None
+
+    @classmethod
+    def from_wire(cls, wire: dict[str, Any]) -> Self:
+        attachment_rows = (
+            _rows(wire, "attachments") if wire.get("attachments") is not None else None
+        )
+        attachment_ids = (
+            provider_array(wire["attachmentIds"], "attachmentIds")
+            if wire.get("attachmentIds") is not None
+            else None
+        )
+        attachment_count = (
+            None
+            if attachment_rows is None and attachment_ids is None
+            else max(len(attachment_rows or ()), len(attachment_ids or ()))
+        )
+        details: list[AttachmentMetadata] | None = None
+        if attachment_rows is not None:
+            details = []
+            for item in attachment_rows[:8]:
+                desc = display_descriptor(
+                    item.get("filename"), item.get("mimeType"), None
+                )
+                details.append(
+                    AttachmentMetadata.model_validate(
+                        {
+                            "part_id": item.get("partId") or None,
+                            "name": desc["name"],
+                            "name_truncated": desc["name_truncated"],
+                            "mime": desc["media_type"],
+                        }
+                    )
+                )
+        return cls(
+            attachments=details,
+            attachment_count=attachment_count,
+            more_attachment_metadata="full_content"
+            if attachment_rows is not None
+            and details is not None
+            and len(attachment_rows) > len(details)
+            else None,
+            subject=wire.get("subject"),
+            sender=wire.get("sender"),
+            to=wire.get("toRecipients"),
+            cc=wire.get("ccRecipients"),
+            bcc=wire.get("bccRecipients"),
+            date=wire.get("date"),
+            internal_date_ms=wire.get("internalDate"),
+            thread_id=wire.get("threadId"),
+            labels=wire.get("labelIds"),
+        )
 
 
 class Page(Closed):
@@ -378,6 +506,7 @@ class Page(Closed):
     chunk: Chunk | None = None
     mail: MailObservation | None = None
     envelope: Envelope | None = None
+    attachment: DownloadedMail | None = None
     next: Resume | None = None
     coverage: Coverage
     observed_at: AwareDatetime
@@ -598,10 +727,18 @@ class DriveCursor(Token):
 
 
 def workspace_cursor_scope(
-    identity: str, grant_id: UUID, tool: str, arguments: Mapping[str, object]
+    identity: str,
+    grant_id: UUID,
+    tool: str,
+    arguments: Mapping[str, object],
+    foreground_endpoint: Literal["v1", "v1self"] = "v1self",
 ) -> str:
     args = {key: value for key, value in arguments.items() if key != "cursor"}
-    return _digest([identity, str(grant_id), tool, args])
+    key: list[object] = [identity, str(grant_id), tool, args]
+    # Cursors issued before approval support belonged to the self endpoint.
+    if foreground_endpoint != "v1self":
+        key.append(foreground_endpoint)
+    return _digest(key)
 
 
 def _fitting_page_end(items: Sequence[BaseModel], first: int) -> int:
@@ -632,7 +769,7 @@ class WorkspaceReads:
             access,
         )
         self.subject = subject
-        self._drive_materialize = drive_materialize
+        self._materialize = drive_materialize
 
     async def _call(
         self,
@@ -692,15 +829,16 @@ class WorkspaceReads:
                 members = [
                     Member(message_id=_field(m, "id")) for m in _rows(wire, "messages")
                 ]
-                digest = _digest(
-                    [
-                        str(self.grant_id),
-                        self.account,
-                        tool,
-                        request.thread_id,
-                        [m.message_id for m in members],
-                    ]
-                )
+                membership: list[object] = [
+                    str(self.grant_id),
+                    self.account,
+                    tool,
+                    request.thread_id,
+                    [m.message_id for m in members],
+                ]
+                if self.client.foreground_endpoint == "v1":
+                    membership.append("v1")
+                digest = _digest(membership)
                 if request.digest and digest != request.digest:
                     raise WorkspaceError("source_changed")
                 if request.offset > len(members):
@@ -717,7 +855,7 @@ class WorkspaceReads:
                     items=list(members[request.offset : end]),
                     next=more,
                     coverage=Coverage(
-                        visibility="v1self",
+                        visibility=self.client.foreground_endpoint,
                         state="partial"
                         if omitted
                         else "more"
@@ -751,7 +889,10 @@ class WorkspaceReads:
                 link = entry.link
                 result = Page(
                     items=[entry],
-                    coverage=Coverage(state="complete_visible"),
+                    coverage=Coverage(
+                        state="complete_visible",
+                        visibility=self.client.foreground_endpoint,
+                    ),
                     observed_at=now,
                     link=link,
                 )
@@ -778,9 +919,7 @@ class WorkspaceReads:
             coverage=Coverage(
                 state="partial",
                 reason=reason,
-                visibility="v1self"
-                if isinstance(request, Collection | Thread)
-                else None,
+                visibility=self.client.foreground_endpoint,
             ),
             observed_at=datetime.now(UTC),
             link=link,
@@ -795,7 +934,9 @@ class WorkspaceReads:
             raise WorkspaceError("grant_unavailable")
         selectors = value.model_dump(mode="json")
         now = datetime.now(UTC)
-        complete = Coverage(state="complete_visible")
+        complete = Coverage(
+            state="complete_visible", visibility=self.client.foreground_endpoint
+        )
 
         async def call(
             product: Product, name: str, args: dict[str, object]
@@ -806,7 +947,7 @@ class WorkspaceReads:
             if isinstance(value, Collection):
                 return await self._drive_collection(tool, value, subject, grant_id)
             if isinstance(value, DriveDownload):
-                materialize = self._drive_materialize
+                materialize = self._materialize
                 if materialize is None:
                     raise WorkspaceError("drive_scratch_unavailable")
 
@@ -853,6 +994,7 @@ class WorkspaceReads:
                         permissions=permissions(raw, value.id),
                         coverage=Coverage(
                             state="partial",
+                            visibility=self.client.foreground_endpoint,
                             reason="permission_page_unavailable"
                             if raw.get("nextPageToken")
                             else "inherited_access_unverified",
@@ -885,9 +1027,16 @@ class WorkspaceReads:
                 if raw.get("textFormattingNotSupported") is True
                 else ()
             )
+            source: JsonObject = {
+                "subject": subject,
+                "id": value.id,
+                "grant_id": str(grant_id),
+            }
+            if self.client.foreground_endpoint == "v1":
+                source["endpoint"] = "v1"
             projection = await joined_thread(
                 GoogleProjection.create,
-                {"subject": subject, "id": value.id, "grant_id": str(grant_id)},
+                source,
                 tool,
                 now,
                 body,
@@ -914,7 +1063,11 @@ class WorkspaceReads:
                 chunk=Chunk.model_validate({k: chunk[k] for k in Chunk.model_fields}),
                 limitations=limits,
                 next=advance,
-                coverage=Coverage(state="more") if advance else complete,
+                coverage=Coverage(
+                    state="more", visibility=self.client.foreground_endpoint
+                )
+                if advance
+                else complete,
                 observed_at=datetime.now(UTC),
                 link=file_href(subject, value.id),
             )
@@ -925,7 +1078,7 @@ class WorkspaceReads:
                 coverage=Coverage(
                     state="partial",
                     reason="provider_or_result_size_limit",
-                    visibility="v1self" if isinstance(value, Collection) else None,
+                    visibility=self.client.foreground_endpoint,
                 ),
                 observed_at=datetime.now(UTC),
             )
@@ -936,7 +1089,9 @@ class WorkspaceReads:
         self, tool: str, value: Collection, subject: str, grant_id: UUID
     ) -> DrivePage:
         args = value.model_dump(mode="json")
-        scope = workspace_cursor_scope(subject, grant_id, tool, args)
+        scope = workspace_cursor_scope(
+            subject, grant_id, tool, args, self.client.foreground_endpoint
+        )
         cursor = DriveCursor.open(value.cursor, scope) if value.cursor else None
         wire: dict[str, object] = {"excludeContentSnippets": True, "pageSize": 20}
         if isinstance(value, DriveSearch):
@@ -1008,7 +1163,7 @@ class WorkspaceReads:
             items=items[start:end],
             next=Resume(cursor=next_cursor) if next_cursor else None,
             coverage=Coverage(
-                visibility="v1self",
+                visibility=self.client.foreground_endpoint,
                 state="partial"
                 if reason
                 else "more"
@@ -1083,7 +1238,11 @@ class WorkspaceReads:
     async def _collection(self, tool: str, value: Collection, now: datetime) -> Page:
         args = value.model_dump(mode="json")
         scope = workspace_cursor_scope(
-            str(self.account), cast(UUID, self.grant_id), tool, args
+            str(self.account),
+            cast(UUID, self.grant_id),
+            tool,
+            args,
+            self.client.foreground_endpoint,
         )
         cursor = Token.open(value.cursor, scope) if value.cursor is not None else None
         wire: dict[str, object]
@@ -1209,7 +1368,7 @@ class WorkspaceReads:
                     coverage=Coverage(
                         state="partial",
                         reason="item_exceeds_result_limit",
-                        visibility="v1self",
+                        visibility=self.client.foreground_endpoint,
                         omitted_lower_bound=omitted,
                         page_omissions=page_omissions if start == 0 else None,
                     ),
@@ -1241,7 +1400,7 @@ class WorkspaceReads:
                 else "complete_visible",
                 reason=reason,
                 omitted_lower_bound=omitted,
-                visibility="v1self",
+                visibility=self.client.foreground_endpoint,
                 page_omissions=page_omissions if start == 0 else None,
             ),
             observed_at=now,
@@ -1284,22 +1443,14 @@ class WorkspaceReads:
             "part_id": value.part_id,
             "text_view": value.text_view,
         }
+        if self.client.foreground_endpoint == "v1":
+            source["endpoint"] = "v1"
         envelope = None
         mail = None
         missing_body = False
         body: object
         if format_name != "RAW":
-            envelope = Envelope(
-                subject=wire.get("subject"),
-                sender=wire.get("sender"),
-                to=wire.get("toRecipients"),
-                cc=wire.get("ccRecipients"),
-                bcc=wire.get("bccRecipients"),
-                date=wire.get("date"),
-                internal_date_ms=wire.get("internalDate"),
-                thread_id=wire.get("threadId"),
-                labels=wire.get("labelIds"),
-            )
+            envelope = Envelope.from_wire(wire)
             body = wire.get("plaintextBody") if value.section == "text" else wire
             if body is None:
                 return Page(
@@ -1307,7 +1458,11 @@ class WorkspaceReads:
                     envelope=envelope,
                     observed_at=now,
                     link=link,
-                    coverage=Coverage(state="partial", reason="plain_text_unavailable"),
+                    coverage=Coverage(
+                        state="partial",
+                        reason="plain_text_unavailable",
+                        visibility=self.client.foreground_endpoint,
+                    ),
                 )
             if value.section in NATIVE_MESSAGE_FORMATS:
                 # RAW is a separately selected opaque representation.
@@ -1330,6 +1485,40 @@ class WorkspaceReads:
                 raise WorkspaceError("partial") from None
             except (ValueError, LookupError, RecursionError, OverflowError):
                 raise WorkspaceError("raw_unavailable") from None
+            if isinstance(body, MailPart):
+                if self._materialize is None:
+                    raise WorkspaceError("scratch_unavailable")
+                assert body.content is not None and body.sha256 is not None
+                with io.BytesIO(body.content) as stream:
+                    try:
+                        path = await self._materialize(
+                            stream, len(body.content), body.sha256
+                        )
+                    except (OSError, ValueError):
+                        raise WorkspaceError("scratch_unavailable") from None
+                return Page(
+                    mail=observed.model_copy(
+                        update={"file_selectors": [body.selector]}
+                    ),
+                    attachment=DownloadedMail(
+                        part_id=body.selector,
+                        provider_part_id=body.provider_part_id,
+                        name=str(body.describe()["filename"] or "attachment"),
+                        mime=body.media_type,
+                        size=len(body.content),
+                        sha256=body.sha256,
+                        path=str(path),
+                        download_url=mail_download_url(
+                            UUID(self.access().invocation_id)
+                        ),
+                    ),
+                    coverage=Coverage(
+                        state="complete_visible",
+                        visibility=self.client.foreground_endpoint,
+                    ),
+                    observed_at=now,
+                    link=link,
+                )
         projection = await joined_thread(
             GoogleProjection.create,
             source,
@@ -1343,10 +1532,14 @@ class WorkspaceReads:
                 raise WorkspaceError("source_changed")
             if value.offset > projection.total_bytes:
                 raise WorkspaceError("invalid_cursor")
+            envelope_bytes = (
+                len(canonical_json_bytes(envelope.model_dump())) if envelope else 0
+            )
+            output_budget = GOOGLE_OUTPUT_BYTES - 2048 - envelope_bytes
+            if output_budget <= 0:
+                raise WorkspaceError("partial")
             chunk = projection.chunk(
-                value.offset,
-                value.limit,
-                max_output_bytes=GOOGLE_OUTPUT_BYTES - 2048,
+                value.offset, value.limit, max_output_bytes=output_budget
             )
         finally:
             projection.file.close()
@@ -1390,6 +1583,7 @@ class WorkspaceReads:
                 if advance
                 else "complete_visible",
                 reason=reason,
+                visibility=self.client.foreground_endpoint,
             ),
             observed_at=now,
             link=link,
@@ -1509,9 +1703,14 @@ _READS: tuple[tuple[str, type[Closed], str], ...] = (
         "Read Google's plain-text body and envelope. Google may convert HTML. "
         "section=raw returns the exact MIME bytes as base64. section=message returns "
         "original headers and file manifest. section=body_part selects an observed "
-        "MIME part and decoded or readable text_view. minimal, metadata_only, "
-        "full_content and unspecified return Google's selected fields as JSON. "
-        "Continue with offset and digest.",
+        "MIME part and decoded or readable text_view. The envelope lists up to eight "
+        "attachment names, types and part_ids. section=attachment takes a file part_id "
+        "from the envelope or MIME manifest. If Google supplies its bytes, it returns "
+        "an attempt-local file and a private owner download link. When Google "
+        "cannot produce RAW, the owner can attach their own file to the chat for "
+        "submission.open. minimal, metadata_only, full_content and unspecified return "
+        "Google's selected fields as JSON. full_content includes all returned file "
+        "metadata. Continue paged sections with offset and digest.",
     ),
     (
         "gmail.list_drafts",
@@ -1611,7 +1810,7 @@ def workspace_read_families(
                 GOOGLE_INPUT_BYTES,
                 GOOGLE_OUTPUT_BYTES,
                 WORKSPACE_READ_ATTEMPTS,
-                provider_seconds,
+                provider_seconds + HUMAN_WAIT_SECONDS,
             ),
         )
 

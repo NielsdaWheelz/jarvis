@@ -482,6 +482,13 @@ a {
   font-size: .875rem;
 }
 .approval-form > p { margin-block: 0 .3rem; }
+#workspace-approval {
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding-inline: var(--gutter) var(--end);
+}
+#workspace-approval .approval-form > p:first-child { white-space: pre-wrap; }
 .approval-form > small { color: var(--muted); font: italic 1.06rem/1.25 var(--display); }
 .approval-actions { display: flex; flex-wrap: wrap; gap: .3rem .75rem; }
 .approval-form > .mail-review { font-size: 1rem; }
@@ -1249,3 +1256,7 @@ a {
 
 /* ── the composer: what you type starts on the axis where it will stand ── */
 #writing { margin-inline-start: var(--dateline); }
+
+body#gmail-download { display: block; height: auto; overflow: auto; }
+#gmail-download main { max-width: 40rem; padding: 1.5rem; margin-inline: auto; overflow-wrap: anywhere; }
+#gmail-download #workspace-approval { margin-block: 1rem; padding: 0; max-height: none; }

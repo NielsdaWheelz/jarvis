@@ -233,7 +233,6 @@ def create_home_app(
                     message.c.source_conversation_id == scope,
                     message.c.role == "owner",
                     message.c.source == "web",
-                    message.c.role == "owner",
                     message.c.source_message_id == str(submission_id),
                 )
             )

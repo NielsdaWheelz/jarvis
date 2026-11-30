@@ -199,7 +199,7 @@ sudo -n -u "$builder_user" /home/niels/.local/bin/uv python install \
   --directory "$release" --install-dir "$release/.python" --no-bin "$python_version"
 sudo -n -u "$builder_user" env UV_PYTHON_INSTALL_DIR="$release/.python" \
   /home/niels/.local/bin/uv sync \
-  --directory "$release" --frozen --no-dev --no-editable \
+  --directory "$release" --frozen --no-dev --no-editable --compile-bytecode \
   --python "$python_version" --managed-python --no-python-downloads --link-mode copy
 sudo -n chown -R root:root "$release"
 sudo -n chmod -R a+rX,go-w "$release"

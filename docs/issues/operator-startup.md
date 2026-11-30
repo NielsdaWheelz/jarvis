@@ -2,18 +2,18 @@
 
 ## parked inventory
 
-the parked inspector now opens postgres directly through the application's connection factory. it loads its query, settings and database driver without initializing the service. the result is its first output.
+a release's runtime account cannot cache bytecode. compiling it once during installation lowers startup cost. the first inventory still exceeds 400 ms in a fresh mac wheel and can exceed it in a verified release under load.
 
-four fresh installed-wheel processes per entry point read an empty local postgres fixture on the macbook. times include process startup through exit. the first console invocation followed installation in each run.
+schema 0033 rehearsals timed process launch through the first stdout byte. both entry points returned identical inventories for six parked inputs in one owner scope. release measurements started after the installer’s dependency verification and help command.
 
-| command | median at `0da2d95` | median at `8e3b8e4` | range at `8e3b8e4` |
-| --- | ---: | ---: | ---: |
-| `jarvis list-parked` | 7,128 ms | 668 ms | 558–2,159 ms |
-| `python -m jarvis list-parked` | 6,140 ms | 537 ms | 443–642 ms |
+| environment | first output with bytecode | following outputs with bytecode |
+| --- | ---: | ---: |
+| immutable mac layout, initial paired runs | 238 ms console, 312 ms module | 215–337 ms |
+| immutable mac layout, separate serial repeat on a busy macbook | 266 ms console, 533 ms module | 250–544 ms, 7 of 22 over budget |
+| mac-hosted linux, unprivileged runtime, concurrent mac rehearsal | 435 ms module | 438 ms median, 519 ms p95/max, 13 of 17 over budget |
+| fresh mac wheel before release verification | 1,064 ms console, 938 ms module | 186–311 ms |
 
-both entry points returned identical inventories. the parked operator retains the application's url parsing, error handling and read-only snapshot. importing the driver and establishing the connection still take time. a delayed postgres handshake can also delay the only result.
-
-to reproduce, install the wheel in a fresh environment, supply the paused settings and time both commands against a local database at the application schema. profile imports and connection establishment separately. resolve when an ordinary read returns its inventory within 400 ms on the macbook, or the owner revises the target.
+the uncompiled linux release took 978 ms on first use and 1,027 ms median thereafter. linux clocks ran inside the container. repeat both installed commands against the same local postgres data, with separate installations for each first call. close when fresh wheels and ordinary verified releases return the inventory within 400 ms under their supported operating conditions.
 
 ## archive status and repair
 

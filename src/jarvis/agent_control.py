@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Never, cast
 from uuid import UUID
@@ -16,6 +15,7 @@ from llm_tools import (
 )
 from pydantic import BaseModel
 
+from jarvis._json import decode_json
 from jarvis.agent_tools import (
     AGENT_CALL_SECONDS,
     AGENT_CONTROL_LIMIT_BYTES,
@@ -164,22 +164,11 @@ async def _read(stream: asyncio.StreamReader, limit: int) -> bytes:
 
 
 def _closed_json(raw: bytes) -> object:
-    def object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        value: dict[str, object] = {}
-        for name, item in pairs:
-            if name in value:
-                raise ValueError("duplicate envelope field")
-            value[name] = item
-        return value
-
-    def invalid_constant(value: str) -> object:
-        raise ValueError("non-json constant")
-
     try:
-        return json.loads(
+        return decode_json(
             raw.decode("utf-8"),
-            object_pairs_hook=object_pairs,
-            parse_constant=invalid_constant,
+            duplicate="duplicate envelope field",
+            constant="non-json constant",
         )
     except RecursionError as exc:
         raise ValueError("skid reply exceeds JSON nesting limit") from exc

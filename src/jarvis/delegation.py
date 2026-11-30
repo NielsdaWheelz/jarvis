@@ -154,60 +154,62 @@ class Delegations:
             return
         request = AgentDelegateInput.model_validate(stored.payload)
         address = [str(stored.id), "--machine", machine_id]
-        submit = state.submission == "unentered"
+        # An entered request may already own a reservation on this machine.
+        # Only submit compares its brief; result and pending identify just the UUID.
+        possibly_sent = state.submission == "entered"
+        delay = 1.0
+        while state.submission != "confirmed" and not cancellation.cancelled:
+            admitted = await self._actions.enter_delegation_submission(
+                stored.id, source_conversation_id=self._scope
+            )
+            if not admitted or cancellation.cancelled:
+                return
+            try:
+                receipt = await _until_stopped(
+                    self._skid.call(
+                        ["job", "submit", *address, "--stdin"],
+                        WireJobSubmission,
+                        text=json.dumps(
+                            request.model_dump(
+                                mode="json", exclude_none=True, exclude={"machine"}
+                            ),
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
+                        write=True,
+                    ),
+                    cancellation,
+                )
+            except AgentOutcomeUnknown:
+                receipt = WireFailure(code="unavailable", dispatch="unknown")
+            if receipt is None:
+                return
+            if isinstance(receipt, WireJobSubmission) and receipt.job_id == stored.id:
+                state = await self._actions.confirm_delegation_submission(receipt)
+                break
+            if isinstance(receipt, WireFailure):
+                if receipt.code == "JobConflict" or (
+                    not possibly_sent
+                    and receipt.dispatch == "not_sent"
+                    and receipt.code not in {"unavailable", "machine_unknown"}
+                ):
+                    await self._actions.finish_delegation(
+                        stored.id,
+                        JobOutcome(state="failed", reason=receipt.code),
+                        terminal=None,
+                        acknowledge=False,
+                        source_conversation_id=self._scope,
+                    )
+                    on_event()
+                    return
+                possibly_sent |= receipt.dispatch == "unknown"
+            else:
+                possibly_sent = True
+            await _until_stopped(asyncio.sleep(delay), cancellation)
+            delay = min(delay * 2, 30.0)
+
         delay = 1.0
         while not cancellation.cancelled:
-            if submit:
-                admitted = await self._actions.enter_delegation_submission(
-                    stored.id,
-                    source_conversation_id=self._scope,
-                )
-                if admitted is None or cancellation.cancelled:
-                    return
-                state = admitted
-                try:
-                    receipt = await _until_stopped(
-                        self._skid.call(
-                            ["job", "submit", *address, "--stdin"],
-                            WireJobSubmission,
-                            text=json.dumps(
-                                request.model_dump(
-                                    mode="json", exclude_none=True, exclude={"machine"}
-                                ),
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                            ),
-                            write=True,
-                        ),
-                        cancellation,
-                    )
-                except AgentOutcomeUnknown:
-                    receipt = WireFailure(code="unavailable", dispatch="unknown")
-                if receipt is None:
-                    return
-                submit = False
-                if (
-                    isinstance(receipt, WireJobSubmission)
-                    and receipt.job_id == stored.id
-                ):
-                    state = await self._actions.confirm_delegation_submission(
-                        stored.id, terminal=receipt.job_terminal
-                    )
-                    delay = 1.0
-                elif isinstance(receipt, WireFailure):
-                    if receipt.code == "JobConflict" or (
-                        receipt.dispatch == "not_sent"
-                        and receipt.code not in {"unavailable", "machine_unknown"}
-                    ):
-                        await self._actions.finish_delegation(
-                            stored.id,
-                            JobOutcome(state="failed", reason=receipt.code),
-                            terminal=None,
-                            acknowledge=False,
-                            source_conversation_id=self._scope,
-                        )
-                        on_event()
-                        return
             started = monotonic()
             page = await _until_stopped(
                 self._skid.call(
@@ -220,27 +222,19 @@ class Delegations:
             if page is None:
                 return
             if isinstance(page, WireFailure):
-                if page.code == "JobPending":
-                    if state.submission != "confirmed":
-                        state = await self._actions.confirm_delegation_submission(
-                            stored.id, terminal=None
-                        )
-                    if monotonic() - started >= delay:
-                        delay = 1.0
-                        continue
+                if page.code == "JobPending" and monotonic() - started >= delay:
+                    delay = 1.0
+                    continue
                 if page.code in {"JobNotFound", "JobAcknowledged"}:
-                    if page.code == "JobNotFound" and state.submission != "confirmed":
-                        submit = True
-                    else:
-                        await self._actions.finish_delegation(
-                            stored.id,
-                            JobOutcome(state="unknown", reason="result_lost"),
-                            terminal=None,
-                            acknowledge=False,
-                            source_conversation_id=self._scope,
-                        )
-                        on_event()
-                        return
+                    await self._actions.finish_delegation(
+                        stored.id,
+                        JobOutcome(state="unknown", reason="result_lost"),
+                        terminal=None,
+                        acknowledge=False,
+                        source_conversation_id=self._scope,
+                    )
+                    on_event()
+                    return
             elif page.job_id == stored.id and state.terminal in (
                 None,
                 page.job_terminal,

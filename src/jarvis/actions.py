@@ -64,6 +64,7 @@ from jarvis.agent_tools import (
     JobOutcome,
     JobTerminal,
     WireFailure,
+    WireJobSubmission,
     WireStartResult,
     validate_agent_failure,
     validate_agent_success,
@@ -734,14 +735,14 @@ class ActionStore:
 
     async def enter_delegation_submission(
         self, job_id: UUID, *, source_conversation_id: str
-    ) -> DelegationState | None:
+    ) -> bool:
         async with self.engine.begin() as connection:
             await lock_conversation(connection, source_conversation_id)
             if (
                 await connection.scalar(latest_control(source_conversation_id))
                 == "pause"
             ):
-                return None
+                return False
             stored = await require_locked_action(connection, job_id)
             state = delegation_state(stored)
             if state.outcome is not None or state.submission == "confirmed":
@@ -753,18 +754,18 @@ class ActionStore:
                 await _update_action(
                     connection, stored, result=state.model_dump(mode="json")
                 )
-            return state
+            return True
 
     async def confirm_delegation_submission(
-        self, job_id: UUID, *, terminal: JobTerminal | None
+        self, receipt: WireJobSubmission
     ) -> DelegationState:
         async with self.engine.begin() as connection:
-            stored = await require_locked_action(connection, job_id)
+            stored = await require_locked_action(connection, receipt.job_id)
             state = delegation_state(stored)
             if state.outcome is not None or state.submission != "entered":
                 raise ActionPersistenceDefect("delegation submission was not entered")
             state = state.model_copy(
-                update={"submission": "confirmed", "terminal": terminal}
+                update={"submission": "confirmed", "terminal": receipt.job_terminal}
             )
             await _update_action(
                 connection, stored, result=state.model_dump(mode="json")
@@ -784,7 +785,14 @@ class ActionStore:
             await lock_conversation(connection, source_conversation_id)
             stored = await require_locked_action(connection, job_id)
             state = delegation_state(stored)
-            if state.outcome is not None or state.submission == "unentered":
+            if (
+                state.outcome is not None
+                or state.submission == "unentered"
+                or (
+                    state.submission == "entered"
+                    and (acknowledge or outcome.state != "failed")
+                )
+            ):
                 raise ActionPersistenceDefect("delegation cannot accept an outcome")
             if terminal is not None and state.terminal not in (None, terminal):
                 raise ActionPersistenceDefect(

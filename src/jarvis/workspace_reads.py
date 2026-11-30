@@ -624,9 +624,13 @@ class DrivePage(Closed):
     link: str | None = None
 
 
-def _bounded_page[R: Page | DrivePage](page: R) -> R:
+def _page_size(page: Page | DrivePage) -> int:
     envelope: JsonObject = {"type": "Success", "value": page.model_dump(mode="json")}
-    if len(canonical_json_bytes(envelope)) > GOOGLE_OUTPUT_BYTES:
+    return len(canonical_json_bytes(envelope))
+
+
+def _bounded_page[R: Page | DrivePage](page: R) -> R:
+    if _page_size(page) > GOOGLE_OUTPUT_BYTES:
         raise WorkspaceError("partial")
     return page
 
@@ -865,29 +869,42 @@ class Token(Closed):
         except ValueError:
             return None, "continuation_size_limit"
 
-    def window(
+    def window[R: Page | DrivePage](
         self,
         items: Sequence[BaseModel],
         data: dict[str, object],
         reason: str | None,
         digest: str | None,
-    ) -> tuple[int, Resume | None, str | None]:
+        frame: Callable[[int, Resume | None, str | None], R],
+    ) -> R:
         if self.offset > len(items):
             raise WorkspaceError("invalid_cursor")
-        used = 0
-        for index, item in enumerate(items[self.offset :], self.offset):
-            used += len(canonical_json_bytes(item.model_dump(mode="json"))) + 1
-            if used > GOOGLE_OUTPUT_BYTES - GOOGLE_CURSOR_BYTES - 2048:
-                if index == self.offset:
-                    return index, None, "item_exceeds_result_limit"
+        # The frame has items=[]. Each canonical row adds its bytes and one
+        # comma after its predecessor. No frame could hold a larger prefix.
+        sizes = [0]
+        for item in items[self.offset :]:
+            size = sizes[-1] + (len(sizes) > 1)
+            size += len(canonical_json_bytes(item.model_dump(mode="json")))
+            if size > GOOGLE_OUTPUT_BYTES:
+                break
+            sizes.append(size)
+        for count in reversed(range(1, len(sizes))):
+            end = self.offset + count
+            advance, why = None, reason
+            if end < len(items):
+                if digest is None:
+                    digest = _digest(data)
+                suffix = self.model_copy(update={"offset": end, "page_digest": digest})
                 try:
-                    suffix = self.model_copy(
-                        update={"offset": index, "page_digest": digest or _digest(data)}
-                    )
-                    return index, Resume(cursor=suffix.encode()), reason
+                    advance = Resume(cursor=suffix.encode())
                 except ValueError:
-                    return index, None, "continuation_size_limit"
-        return len(items), None, reason
+                    why = "continuation_size_limit"
+            page = frame(end, advance, why)
+            if _page_size(page) + sizes[count] <= GOOGLE_OUTPUT_BYTES:
+                return page.model_copy(update={"items": items[self.offset : end]})
+        if self.offset < len(items):
+            reason = "item_exceeds_result_limit"
+        return _bounded_page(frame(self.offset, None, reason))
 
 
 class DriveCursor(Token):
@@ -979,7 +996,7 @@ class WorkspaceReads:
             )
         try:
             if isinstance(request, Collection):
-                result = await self._collection(tool, request, now)
+                return await self._collection(tool, request)
             elif isinstance(request, Thread):
                 wire = await self._call(
                     tool,
@@ -1246,20 +1263,24 @@ class WorkspaceReads:
             keys.append(key)
             items.append(DriveEntry.project(file, subject))
         reason = "google_omissions" if data.get("omittedContent") else None
-        end, advance, reason = cursor.window(items, data, reason, digest)
-        if end == len(items):
-            successor = cursor.model_copy(update={"members": [*cursor.members, *keys]})
-            advance, reason = successor.remote(data.get("nextPageToken"), reason)
-        return DrivePage(
-            items=items[cursor.offset : end],
-            next=advance,
-            coverage=Coverage(
-                visibility=self.client.foreground_endpoint,
-                state=_coverage_state(advance, reason),
-                reason=reason,
-            ),
-            observed_at=datetime.now(UTC),
-        )
+        observed = datetime.now(UTC)
+
+        def frame(end: int, advance: Resume | None, reason: str | None) -> DrivePage:
+            if end == len(items):
+                successor = cursor.model_copy(update={"members": [*cursor.members, *keys]})
+                advance, reason = successor.remote(data.get("nextPageToken"), reason)
+            return DrivePage(
+                items=[],
+                next=advance,
+                coverage=Coverage(
+                    visibility=self.client.foreground_endpoint,
+                    state=_coverage_state(advance, reason),
+                    reason=reason,
+                ),
+                observed_at=observed,
+            )
+
+        return cursor.window(items, data, reason, digest, frame)
 
     async def drive_file(
         self,
@@ -1296,7 +1317,7 @@ class WorkspaceReads:
                 destination.unlink(missing_ok=True)
                 raise
 
-    async def _collection(self, tool: str, value: Collection, now: datetime) -> Page:
+    async def _collection(self, tool: str, value: Collection) -> Page:
         args = value.model_dump(mode="json")
         scope = workspace_cursor_scope(
             str(self.account),
@@ -1398,24 +1419,27 @@ class WorkspaceReads:
         advance, reason = successor.remote(data.get("nextPageToken"), reason)
         if cursor.page_digest is not None and cursor.page_digest != _digest(data):
             raise WorkspaceError("source_changed")
-        end, local, reason = cursor.window(items, data, reason, cursor.page_digest)
-        if end < len(items):
-            advance = local
-        oversized = reason == "item_exceeds_result_limit"
-        return Page(
-            items=items[cursor.offset : end],
-            next=advance,
-            coverage=Coverage(
-                state=_coverage_state(advance, reason),
-                reason=reason,
-                omitted_lower_bound=omitted,
-                visibility=self.client.foreground_endpoint,
-                page_omissions=page_omissions if cursor.offset == 0 else None,
-            ),
-            observed_at=now,
-            link=getattr(items[end], "link", None) if oversized else None,
-            time_zone=None if oversized else data.get("timeZone"),
-        )
+        observed = datetime.now(UTC)
+
+        def frame(end: int, local: Resume | None, reason: str | None) -> Page:
+            next_page = advance if end == len(items) else local
+            oversized = reason == "item_exceeds_result_limit"
+            return Page(
+                items=[],
+                next=next_page,
+                coverage=Coverage(
+                    state=_coverage_state(next_page, reason),
+                    reason=reason,
+                    omitted_lower_bound=omitted,
+                    visibility=self.client.foreground_endpoint,
+                    page_omissions=page_omissions if cursor.offset == 0 else None,
+                ),
+                observed_at=observed,
+                link=getattr(items[end], "link", None) if oversized else None,
+                time_zone=None if oversized else data.get("timeZone"),
+            )
+
+        return cursor.window(items, data, reason, cursor.page_digest, frame)
 
     async def _section(
         self, tool: str, value: Draft | Message, now: datetime, link: str | None

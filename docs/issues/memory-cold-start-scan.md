@@ -43,6 +43,14 @@ observation bounds, not exact commit clocks or a sub-minute end-to-end guarantee
 all old cuts/originals are preserved. see the
 installed evidence.
 
+on 2026-11-30, a macbook loopback rehearsal on postgres 16 timed the public
+capture endpoint from http request to complete acknowledgement. of two concurrent
+one-conversation inventories, the slower acknowledged after 483 ms. a separate
+run took 555 ms to activate one synthetic conversation. these timings exclude
+native enumeration and ui presentation. the 400 ms response bound is open for
+both operations. repeat both on the installed service under ordinary load to
+locate time spent waiting for the writer, processing the request and committing.
+
 remaining: measure a fresh initial inventory when another approved lane is
 activated, and inspect any concretely observed long single operation. no new
 whole-fleet benchmark, reset, backfill, second collector or weakened validation

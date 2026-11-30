@@ -10,7 +10,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +21,7 @@ from llm_tools import ToolResult, canonical_json_bytes
 from sqlalchemy import RowMapping, Select, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from jarvis._thread_io import finish_entered, joined_thread
+from jarvis._thread_io import joined_thread
 from jarvis.actions import (
     action_replay_result,
     complete_local_action,
@@ -264,10 +264,9 @@ class AttachmentStore:
             )
             return tuple(_record(row) for row in rows.mappings())
 
-    async def open_pending(self, identifier: UUID) -> tuple[AttachmentRecord, BinaryIO]:
-        """Return the verified open fd while serialized with custody transitions."""
-        stream: BinaryIO | None = None
-        try:
+    async def _pin_pending(self, identifier: UUID) -> tuple[AttachmentRecord, BinaryIO]:
+        """Open the immutable spool inode under its custody lock."""
+        with ExitStack() as opened:
             async with self._database.connect() as connection:
                 row = await self._row(connection, identifier, lock=True)
                 if row is None:
@@ -277,36 +276,29 @@ class AttachmentStore:
                     raise CustodyConflict(
                         "Filed" if record.state == "filed" else "Unavailable"
                     )
-                size, digest = record.size_bytes, record.sha256
-                if size is None or digest is None:
+                if record.size_bytes is None or record.sha256 is None:
                     raise CustodyConflict("Unavailable")
+                path = self._spool / upload_spool_name(identifier, record.sha256)
 
-                def open_verified() -> BinaryIO:
-                    stream = (self._spool / upload_spool_name(identifier, digest)).open(
-                        "rb"
-                    )
-                    try:
-                        copy_verified(stream, None, size, digest)
-                        return stream
-                    except BaseException:
-                        stream.close()
-                        raise
+                def pin() -> BinaryIO:
+                    return opened.enter_context(path.open("rb"))
 
-                entered = asyncio.create_task(asyncio.to_thread(open_verified))
-                try:
-                    stream = await asyncio.shield(entered)
-                except asyncio.CancelledError as cancellation:
-                    try:
-                        late = await finish_entered(entered)
-                        late.close()
-                    finally:
-                        raise cancellation
+                stream = await joined_thread(pin)
+            opened.pop_all()
+            return record, stream
+
+    async def open_pending(self, identifier: UUID) -> tuple[AttachmentRecord, BinaryIO]:
+        """Return a verified, rewound descriptor owned by the caller."""
+        record, stream = await self._pin_pending(identifier)
+        try:
+            assert record.size_bytes is not None and record.sha256 is not None
+            await joined_thread(
+                copy_verified, stream, None, record.size_bytes, record.sha256
+            )
+            return record, stream
         except BaseException:
-            if stream is not None:
-                stream.close()
+            stream.close()
             raise
-        assert stream is not None
-        return record, stream
 
     def _scratch_available(self, size: int) -> bool:
         named = sum(
@@ -334,26 +326,36 @@ class AttachmentStore:
         async with self._scratch_lock:
             if not self._scratch_available(size):
                 raise CustodyConflict("ScratchFull")
-            return await joined_thread(self._materialize, source, size, digest)
+            with ExitStack() as incomplete:
 
-    def _materialize(self, source: BinaryIO, size: int, digest: str) -> Path:
-        with tempfile.NamedTemporaryFile(dir=self._scratch, delete=False) as output:
-            path = Path(output.name)
-            try:
-                copy_verified(source, output.write, size, digest)
-                os.fchown(output.fileno(), -1, self._scratch.stat().st_gid)
-                os.fchmod(output.fileno(), 0o640)
-            except BaseException:
-                path.unlink()
-                raise
-        return path
+                def copy() -> Path:
+                    with tempfile.NamedTemporaryFile(
+                        dir=self._scratch, delete=False
+                    ) as output:
+                        path = Path(output.name)
+                        incomplete.callback(path.unlink)
+                        copy_verified(source, output.write, size, digest)
+                        os.fchown(output.fileno(), -1, self._scratch.stat().st_gid)
+                        os.fchmod(output.fileno(), 0o640)
+                    return path
+
+                path = await joined_thread(copy)
+                incomplete.pop_all()
+                return path
 
     async def open(self, identifier: UUID) -> ReadResponse[ToolResult]:
         try:
-            row, stream = await self.open_pending(identifier)
+            row, stream = await self._pin_pending(identifier)
             assert row.sha256 is not None and row.size_bytes is not None
             with stream:
-                path = await self.materialize(stream, row.size_bytes, row.sha256)
+                try:
+                    path = await self.materialize(stream, row.size_bytes, row.sha256)
+                except CustodyConflict:
+                    # A damaged original takes precedence over scratch exhaustion.
+                    await joined_thread(
+                        copy_verified, stream, None, row.size_bytes, row.sha256
+                    )
+                    raise
         except OSError:
             return ReadResponse(_failure("Unavailable", identifier), 0)
         except CustodyConflict as exc:

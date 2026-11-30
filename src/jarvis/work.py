@@ -352,6 +352,7 @@ class WorkStore:
             wake_at, until = (
                 await connection.execute(
                     select(func.min(work.c.wake_at), func.min(work.c.wake_until)).where(
+                        work.c.wake_at.is_not(None),
                         latest_control(self._conversation_id)
                         .scalar_subquery()
                         .is_distinct_from("pause")

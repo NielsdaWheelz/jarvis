@@ -68,10 +68,8 @@ from jarvis.workspace_mcp import (
     workspace_attempts,
 )
 from jarvis.workspace_mime import (
-    Mail,
     MailPart,
     mime_bytes,
-    parse_mail,
     parse_mime_bytes,
 )
 from jarvis.workspace_write_models import (
@@ -270,10 +268,10 @@ def _mime_section(
     value: Message | Draft,
     identity: tuple[str, str, str],
     draft_id: str | None,
-) -> tuple[object, Mail | None]:
+) -> tuple[object, bool]:
     raw = mime_bytes(wire.get("raw"))
     if value.section == "raw":
-        return base64.b64encode(raw).decode("ascii"), None
+        return base64.b64encode(raw).decode("ascii"), False
     mail = parse_mime_bytes(raw, identity, draft_id)
     if value.section == "message":
         return {
@@ -283,7 +281,7 @@ def _mime_section(
             "labels": wire.get("labelIds"),
             "headers": mail.headers,
             "parts": [part.describe() for part in mail.parts],
-        }, mail
+        }, mail.partial
     selected = next(
         (
             p
@@ -298,9 +296,9 @@ def _mime_section(
     if value.section == "attachment":
         if not selected.is_file or selected.content is None:
             raise WorkspaceError("unsupported_part")
-        return selected, mail
+        return selected, mail.partial
     try:
-        return selected.text(value.text_view == "readable"), mail
+        return selected.text(value.text_view == "readable"), mail.partial
     except (ValueError, LookupError):
         raise WorkspaceError("unsupported_part") from None
 
@@ -1442,7 +1440,7 @@ class WorkspaceReads:
         if self.client.foreground_endpoint == "v1":
             source["endpoint"] = "v1"
         envelope = None
-        mail = None
+        partial_mime = False
         missing_body = False
         body: object
         if direct:
@@ -1515,7 +1513,7 @@ class WorkspaceReads:
                 )
         else:
             try:
-                body, mail = await joined_thread(
+                body, partial_mime = await joined_thread(
                     _mime_section,
                     wire,
                     value,
@@ -1570,28 +1568,25 @@ class WorkspaceReads:
             envelope=envelope,
         )
         advance = chunk.resume
-        if mail is not None and value.section == "message":
-            # Only attest to file descriptors actually visible in this chunk.
-            visible = chunk.text
+        if value.section == "message":
+            manifest = cast(dict[str, Any], body)
+            # Only attest to complete, usable file descriptors visible in this chunk.
             observed = observed.model_copy(
                 update={
                     "file_selectors": [
-                        part.selector
-                        for part in mail.parts
-                        if part.is_file
-                        and part.content is not None
-                        and canonical_json_bytes(part.describe()).decode() in visible
+                        part["part_id"]
+                        for part in manifest["parts"]
+                        if part["is_file"]
+                        and part["issue"] is None
+                        and part["part_id"] in chunk.text
+                        and canonical_json_bytes(part).decode() in chunk.text
                     ],
                 }
             )
         reason = (
             "message_body_unavailable"
             if missing_body
-            else (
-                "unsupported_or_malformed_part"
-                if mail is not None and mail.partial
-                else None
-            )
+            else ("unsupported_or_malformed_part" if partial_mime else None)
         )
         return Page(
             mail=observed,
@@ -1599,11 +1594,7 @@ class WorkspaceReads:
             chunk=chunk,
             next=advance,
             coverage=Coverage(
-                state="partial"
-                if reason
-                else "more"
-                if advance
-                else "complete_visible",
+                state=_coverage_state(advance, reason),
                 reason=reason,
                 visibility=self.client.foreground_endpoint,
             ),
@@ -1662,68 +1653,60 @@ class WorkspaceReads:
         )
 
     async def original(
-        self, source: dict[str, object], *, invocation_id: str, before_send: Fence
+        self,
+        mail: MailObservation,
+        file: DownloadedMail,
+        *,
+        invocation_id: str,
+        before_send: Fence,
     ) -> MailPart:
         grant = self.grant_id
-        if (
-            grant is None
-            or self.account is None
-            or source.get("account") != self.account
-        ):
+        if grant is None or mail.account != self.account:
             raise WorkspaceError("source_changed")
-        selector = str(source["part_id"])
-        message_id = str(source["message_id"])
-        if selector.startswith("gmail1."):
-            if not self.gmail_attachments:
-                raise WorkspaceError("scope_missing")
-            wire = await self.client.call(
-                "gmail",
-                "get_message",
-                {"messageId": message_id, "messageFormat": "PLAIN_TEXT"},
-                grant_id=grant,
-                invocation_id=invocation_id,
-                before_send=before_send,
-            )
-            return await self._attachment_part(wire, message_id, selector, before_send)
-        segments = selector.split(".")
-        draft_id = None
-        if len(segments) > 3 and segments[1].startswith("d"):
-            tag = segments[1][1:]
-            try:
-                draft_id = base64.b64decode(
-                    tag + "=" * (-len(tag) % 4), altchars=b"-_", validate=True
-                ).decode()
-            except ValueError:
-                raise WorkspaceError("source_changed") from None
-        wire = await self.client.call(
+        direct = file.source == "gmail_attachment_api"
+        if not file.part_id.startswith("gmail1." if direct else "mime1.0."):
+            raise WorkspaceError("source_changed")
+        get_message = partial(
+            self.client.call,
             "gmail",
-            "get_message" if draft_id is None else "get_draft",
-            {"messageId": message_id, "messageFormat": "RAW"}
-            if draft_id is None
-            else {"draftId": draft_id, "messageFormat": "RAW"},
+            "get_message",
             grant_id=grant,
             invocation_id=invocation_id,
             before_send=before_send,
+        )
+        if direct:
+            if not self.gmail_attachments:
+                raise WorkspaceError("scope_missing")
+            wire = await get_message(
+                {"messageId": mail.message_id, "messageFormat": "PLAIN_TEXT"}
+            )
+            return await self._attachment_part(
+                wire, mail.message_id, file.part_id, before_send
+            )
+        wire = await get_message(
+            {"messageId": mail.message_id, "messageFormat": "RAW"},
             max_response_bytes=ATTACHMENT_MESSAGE_JSON_BYTES,
         )
-        if wire.get("id") != (draft_id or message_id) or (
-            draft_id is not None and wire.get("messageId") != message_id
-        ):
+        if wire.get("id") != mail.message_id:
             raise WorkspaceError("source_changed")
+        selection = Message(
+            message_id=mail.message_id, section="attachment", part_id=file.part_id
+        )
         try:
-            mail = await joined_thread(
-                parse_mail,
-                wire.get("raw"),
-                (str(grant), self.account, message_id),
-                draft_id,
+            part, _ = await joined_thread(
+                _mime_section,
+                wire,
+                selection,
+                (str(grant), mail.account, mail.message_id),
+                None,
             )
         except OriginalTooLarge:
             raise WorkspaceError("too_large") from None
+        except WorkspaceError:
+            raise WorkspaceError("source_changed") from None
         except (ValueError, LookupError, RecursionError, OverflowError):
             raise WorkspaceError("raw_unavailable") from None
-        part = next((p for p in mail.parts if p.selector == source["part_id"]), None)
-        if part is None or not part.is_file or part.content is None:
-            raise WorkspaceError("source_changed")
+        assert isinstance(part, MailPart)
         return part
 
 

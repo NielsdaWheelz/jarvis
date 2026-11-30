@@ -29,11 +29,11 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
-    ConfigDict,
     Field,
     model_validator,
 )
 
+from jarvis._model import ClosedModel
 from jarvis.google_content import ATTACHMENT_MAX_BYTES, bounded_utf8
 
 PLACES_API_BASE_URL = "https://places.googleapis.com/v1"
@@ -66,11 +66,7 @@ ROUTES_FIELD_MASK = ",".join(
 )
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class Preview(_StrictModel):
+class Preview(ClosedModel):
     text: str
     truncated: bool
 
@@ -160,7 +156,7 @@ ROUTE_TEXT_BYTES = 1_000
 ROUTE_WARNING_COUNT = 10
 
 
-class Coordinates(_StrictModel):
+class Coordinates(ClosedModel):
     latitude: Annotated[float, Field(ge=-90.0, le=90.0)]
     longitude: Annotated[float, Field(ge=-180.0, le=180.0)]
 
@@ -182,7 +178,7 @@ _PlaceId = Annotated[
 _ObservedAt = Annotated[AwareDatetime, AfterValidator(_utc)]
 
 
-class Place(_StrictModel):
+class Place(ClosedModel):
     place_id: _PlaceId
     display_name: Annotated[
         str,
@@ -213,7 +209,7 @@ class Place(_StrictModel):
     ]
 
 
-class MapsSearchPlacesInput(_StrictModel):
+class MapsSearchPlacesInput(ClosedModel):
     query: Annotated[
         str, Field(min_length=1, max_length=400), _utf8(400, "place query")
     ]
@@ -221,33 +217,33 @@ class MapsSearchPlacesInput(_StrictModel):
     max_results: Annotated[int, Field(ge=1, le=10)]
 
 
-class MapsSearchPlacesSuccess(_StrictModel):
+class MapsSearchPlacesSuccess(ClosedModel):
     places: Annotated[tuple[Place, ...], Field(max_length=10)]
     observed_at: _ObservedAt
 
 
-class MapsGetPlaceInput(_StrictModel):
+class MapsGetPlaceInput(ClosedModel):
     place_id: _PlaceId
 
 
-class MapsGetPlaceSuccess(_StrictModel):
+class MapsGetPlaceSuccess(ClosedModel):
     place: Place
     observed_at: _ObservedAt
 
 
-class AddressLocation(_StrictModel):
+class AddressLocation(ClosedModel):
     type: Literal["address"] = "address"
     address: Annotated[
         str, Field(min_length=1, max_length=1_024), _utf8(1_024, "route address")
     ]
 
 
-class PlaceLocation(_StrictModel):
+class PlaceLocation(ClosedModel):
     type: Literal["place"] = "place"
     place_id: _PlaceId
 
 
-class CoordinateLocation(_StrictModel):
+class CoordinateLocation(ClosedModel):
     type: Literal["coordinates"] = "coordinates"
     coordinates: Coordinates
 
@@ -258,14 +254,14 @@ type LocationRef = Annotated[
 ]
 
 
-class MapsDirectionsInput(_StrictModel):
+class MapsDirectionsInput(ClosedModel):
     origin: LocationRef
     destination: LocationRef
     travel_mode: Literal["driving", "walking", "bicycling", "transit"]
     departure_at: AwareDatetime | None
 
 
-class Route(_StrictModel):
+class Route(ClosedModel):
     distance_meters: Annotated[int, Field(ge=0, le=2_147_483_647)]
     duration_seconds: Annotated[int, Field(ge=0, le=2_147_483_647)]
     description: Annotated[
@@ -286,48 +282,48 @@ class Route(_StrictModel):
     ]
 
 
-class MapsDirectionsSuccess(_StrictModel):
+class MapsDirectionsSuccess(ClosedModel):
     routes: Annotated[tuple[Route, ...], Field(min_length=1, max_length=1)]
     observed_at: _ObservedAt
 
 
-class InvalidQuery(_StrictModel):
+class InvalidQuery(ClosedModel):
     type: Literal["InvalidQuery"] = "InvalidQuery"
 
 
-class SourceChanged(_StrictModel):
+class SourceChanged(ClosedModel):
     type: Literal["SourceChanged"] = "SourceChanged"
 
 
-class PlaceNotFound(_StrictModel):
+class PlaceNotFound(ClosedModel):
     type: Literal["PlaceNotFound"] = "PlaceNotFound"
 
 
-class NoRoute(_StrictModel):
+class NoRoute(ClosedModel):
     type: Literal["NoRoute"] = "NoRoute"
 
 
-class InvalidLocation(_StrictModel):
+class InvalidLocation(ClosedModel):
     type: Literal["InvalidLocation"] = "InvalidLocation"
 
 
-class InvalidDepartureTime(_StrictModel):
+class InvalidDepartureTime(ClosedModel):
     type: Literal["InvalidDepartureTime"] = "InvalidDepartureTime"
 
 
-class RateLimited(_StrictModel):
+class RateLimited(ClosedModel):
     type: Literal["RateLimited"] = "RateLimited"
 
 
-class ProviderUnavailable(_StrictModel):
+class ProviderUnavailable(ClosedModel):
     type: Literal["ProviderUnavailable"] = "ProviderUnavailable"
 
 
-class ProviderResponseTooLarge(_StrictModel):
+class ProviderResponseTooLarge(ClosedModel):
     type: Literal["ProviderResponseTooLarge"] = "ProviderResponseTooLarge"
 
 
-class InvalidCursor(_StrictModel):
+class InvalidCursor(ClosedModel):
     type: Literal["InvalidCursor"] = "InvalidCursor"
 
 
@@ -429,8 +425,11 @@ MAPS_DIRECTIONS_SPEC = ToolSpec[
 )
 
 
-def _declared_error(code: str) -> _StrictModel:
-    errors: dict[str, type[_StrictModel]] = {
+type _ReadError = MapsSearchPlacesError | MapsGetPlaceError | MapsDirectionsError
+
+
+def _declared_error(code: str) -> _ReadError:
+    errors: dict[str, type[_ReadError]] = {
         "invalid_query": InvalidQuery,
         "place_not_found": PlaceNotFound,
         "no_route": NoRoute,

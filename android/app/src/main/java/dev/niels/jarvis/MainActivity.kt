@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            Shell(trail, incoming, api, chat, notices, visits.todos,
+            Shell(this@MainActivity, trail, incoming, api, chat, notices, visits.todos,
                 drafts, authRevision, presence, { readPage(it, null) }, confirmReceipt)
         }
     }

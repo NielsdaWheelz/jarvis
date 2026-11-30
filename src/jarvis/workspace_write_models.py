@@ -14,7 +14,6 @@ from llm_tools.content import utf8_slice
 from pydantic import (
     AfterValidator,
     AwareDatetime,
-    BaseModel,
     ConfigDict,
     Field,
     JsonValue,
@@ -26,6 +25,7 @@ from pydantic import (
     model_validator,
 )
 
+from jarvis._model import ClosedModel
 from jarvis.home_refs import DRIVE_MIME_PATTERN
 from jarvis.home_refs import DriveId as DriveId
 from jarvis.mail_files import (
@@ -36,10 +36,6 @@ from jarvis.mail_files import (
 )
 from jarvis.read_tools import GoogleId
 from jarvis.workspace_catalog import CHUNK_BYTES, NativeCall
-
-
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 def bounded_utf8(value: str, maximum: int, name: str) -> str:
@@ -58,7 +54,7 @@ def _timezone(value: str) -> str:
     return bounded_utf8(value, 255, "time zone")
 
 
-class Mailbox(_StrictModel):
+class Mailbox(ClosedModel):
     name: Annotated[str | None, Field(max_length=320)]
     address: Annotated[str, Field(min_length=3, max_length=320)]
 
@@ -91,7 +87,7 @@ class Mailbox(_StrictModel):
         return bounded_utf8(f"{local}@{normalized_domain}", 320, "mailbox address")
 
 
-class GmailReplyTo(_StrictModel):
+class GmailReplyTo(ClosedModel):
     thread_id: Annotated[str, Field(min_length=1, max_length=1_024)]
     parent_message_id: Annotated[str, Field(min_length=1, max_length=1_024)]
     parent_rfc822_message_id: Annotated[str, Field(min_length=1, max_length=998)]
@@ -109,7 +105,7 @@ class GmailReplyTo(_StrictModel):
         return bounded_utf8(value, 998, "RFC 822 message ID")
 
 
-class GmailEnvelope(_StrictModel):
+class GmailEnvelope(ClosedModel):
     to: Annotated[tuple[Mailbox, ...], Field(min_length=1, max_length=50)]
     cc: Annotated[tuple[Mailbox, ...], Field(max_length=50)]
     bcc: Annotated[tuple[Mailbox, ...], Field(max_length=50)]
@@ -135,7 +131,7 @@ class GmailContent(GmailEnvelope):
     reply_to: GmailReplyTo | None
 
 
-class TimedEventTime(_StrictModel):
+class TimedEventTime(ClosedModel):
     type: Literal["timed"] = "timed"
     date_time: AwareDatetime
     time_zone: Annotated[str, Field(min_length=1, max_length=255)]
@@ -143,7 +139,7 @@ class TimedEventTime(_StrictModel):
     _valid_timezone = field_validator("time_zone")(_timezone)
 
 
-class AllDayEventTime(_StrictModel):
+class AllDayEventTime(ClosedModel):
     type: Literal["all_day"] = "all_day"
     date: date
 
@@ -154,7 +150,7 @@ type EventTime = Annotated[
 ]
 
 
-class Reminder(_StrictModel):
+class Reminder(ClosedModel):
     method: Literal["email", "popup"]
     minutes: Annotated[int, Field(ge=0, le=40_320)]
 
@@ -166,7 +162,7 @@ type Scope = Literal["single", "occurrence", "series"]
 type FileList = Annotated[tuple[NewMailFile, ...], Field(max_length=MAIL_MAX_FILES)]
 
 
-class _Changes(_StrictModel):
+class _Changes(ClosedModel):
     # Missing fields are semantically absent across both action persistence and replay.
     @model_serializer(mode="wrap")
     def _supplied(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
@@ -174,12 +170,12 @@ class _Changes(_StrictModel):
         return {key: result[key] for key in self.model_fields_set}
 
 
-class DraftRef(_StrictModel):
+class DraftRef(ClosedModel):
     draft_id: ResourceId
     message_id: ResourceId
 
 
-class CreateDraft(_StrictModel):
+class CreateDraft(ClosedModel):
     content: GmailContent
     files: FileList
 
@@ -220,12 +216,12 @@ class DraftSnapshot(GmailEnvelope):
     files: Annotated[tuple[MailFile, ...], Field(max_length=MAIL_MAX_FILES)]
 
 
-class DraftEditorStamp(_StrictModel):
+class DraftEditorStamp(ClosedModel):
     epoch: UUID
     google_sub: Annotated[str, Field(min_length=1, max_length=255)]
 
 
-class FrozenCompose(_StrictModel):
+class FrozenCompose(ClosedModel):
     tool: Literal["gmail.create_draft", "gmail.prepare_replacement"]
     old: DraftObservation | None
     content: GmailContent
@@ -265,20 +261,20 @@ class FrozenCompose(_StrictModel):
         )
 
 
-class FrozenDiscard(_StrictModel):
+class FrozenDiscard(ClosedModel):
     tool: Literal["gmail.discard_draft"] = "gmail.discard_draft"
     old: DraftObservation
     replacement: DraftObservation | None
     verified_replacement_action_id: UUID | None
 
 
-class EventObservation(_StrictModel):
+class EventObservation(ClosedModel):
     digest: Sha256
     fields: CalendarChanges
     observed_at: AwareDatetime
 
 
-class CalendarMutation(_StrictModel):
+class CalendarMutation(ClosedModel):
     summary: str | None = None
     description: str | None = None
     location: str | None = None
@@ -291,7 +287,7 @@ class CalendarMutation(_StrictModel):
     useDefaultReminders: StrictBool | None = None
 
 
-class FrozenCalendar(_StrictModel):
+class FrozenCalendar(ClosedModel):
     tool: Literal[
         "calendar.create_event", "calendar.update_event", "calendar.delete_event"
     ]
@@ -320,7 +316,7 @@ type DriveName = Annotated[
 type DriveMime = Annotated[str, Field(pattern=DRIVE_MIME_PATTERN)]
 
 
-class MailObservation(_StrictModel):
+class MailObservation(ClosedModel):
     model_config = ConfigDict(strict=True)
     account: str
     message_id: GoogleId
@@ -337,7 +333,7 @@ class DriveSourceFile:
     sha256: str
 
 
-class DriveCreateSource(_StrictModel):
+class DriveCreateSource(ClosedModel):
     """Closed source objects are portable through the tool-schema compiler."""
 
     submission_id: UUID | None = None
@@ -371,19 +367,19 @@ class DriveCreateSource(_StrictModel):
         return self
 
 
-class DriveCreate(_StrictModel):
+class DriveCreate(ClosedModel):
     parent: DriveId
     name: DriveName
     source: DriveCreateSource
 
 
-class DriveCopy(_StrictModel):
+class DriveCopy(ClosedModel):
     id: DriveId
     parent: DriveId
     name: DriveName
 
 
-class DriveRevise(_StrictModel):
+class DriveRevise(ClosedModel):
     id: DriveId
     etag: DriveToken
     source: DriveCreateSource
@@ -399,7 +395,7 @@ class DriveRevise(_StrictModel):
         return self
 
 
-class DrivePermission(_StrictModel):
+class DrivePermission(ClosedModel):
     source: DriveId
     id: DriveToken | None
     role: DriveToken | None
@@ -412,7 +408,7 @@ class DrivePermission(_StrictModel):
     pending_owner: bool | None
 
 
-class DriveExpected(_StrictModel):
+class DriveExpected(ClosedModel):
     name: DriveName
     parent: DriveId | None
     media_type: DriveMime
@@ -439,7 +435,7 @@ class FrozenDriveRevise(DriveRevise):
     expected: DriveExpected
 
 
-class FrozenDocsUpdate(_StrictModel):
+class FrozenDocsUpdate(ClosedModel):
     """Retain the ordered operands admitted by the historical document editor."""
 
     id: DriveId
@@ -461,7 +457,7 @@ class FrozenCatalogWrite(NativeCall):
     tool: Literal["workspace.write"] = "workspace.write"
 
 
-class FrozenWorkspaceWrite(_StrictModel):
+class FrozenWorkspaceWrite(ClosedModel):
     action_id: UUID
     grant_id: UUID
     account: str
@@ -479,7 +475,7 @@ class FrozenWorkspaceWrite(_StrictModel):
         return self.effect.tool
 
 
-class _Receipt(_StrictModel):
+class _Receipt(ClosedModel):
     action_id: UUID
     grant_id: UUID
     account: str

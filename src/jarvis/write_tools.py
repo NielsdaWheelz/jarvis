@@ -29,6 +29,7 @@ from pydantic import (
     field_validator,
 )
 
+from jarvis._model import ClosedModel
 from jarvis.mail_files import (
     MAIL_MAX_FILES,
     FileUnavailable,
@@ -70,10 +71,6 @@ class GmailWritePolicy:
 GMAIL_WRITE_POLICY = GmailWritePolicy()
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
 def _utc(value: datetime) -> datetime:
     if value.utcoffset() != UTC.utcoffset(value):
         raise ValueError("timestamp must use UTC offset")
@@ -85,7 +82,7 @@ type MailPartNumber = Annotated[int, Field(strict=True, ge=1)]
 type RfcMessageId = Annotated[str, Field(min_length=3, max_length=998)]
 
 
-class GmailDraftIdentity(_StrictModel):
+class GmailDraftIdentity(ClosedModel):
     draft_id: GmailId
     thread_id: GmailId
     message_id: GmailId
@@ -114,17 +111,17 @@ class GmailSnapshot(GmailEnvelope):
     files: Annotated[tuple[MailFile, ...], Field(max_length=MAIL_MAX_FILES)]
 
 
-class GmailStagedPart(_StrictModel):
+class GmailStagedPart(ClosedModel):
     slot: MailPartNumber
     file: MailFile
 
 
-class GmailRetainedPart(_StrictModel):
+class GmailRetainedPart(ClosedModel):
     existing_part: MailPartNumber
     file: MailFile
 
 
-class GmailComposeContract(_StrictModel):
+class GmailComposeContract(ClosedModel):
     kind: Literal["compose"] = "compose"
     creation_id: UUID
     base_revision: GmailRevision | None
@@ -134,7 +131,7 @@ class GmailComposeContract(_StrictModel):
     ]
 
 
-class GmailCurrentDraft(_StrictModel):
+class GmailCurrentDraft(ClosedModel):
     state: Literal["draft"] = "draft"
     draft_ref: UUID
     revision: GmailRevision
@@ -146,7 +143,7 @@ class GmailCurrentDraft(_StrictModel):
     _utc_observed_at = field_validator("observed_at")(_utc)
 
 
-class CalendarWritableEvent(_StrictModel):
+class CalendarWritableEvent(ClosedModel):
     summary: Annotated[str, Field(max_length=1_024)]
     description: Annotated[str | None, Field(max_length=16_384)]
     location: Annotated[str | None, Field(max_length=4_096)]
@@ -181,7 +178,7 @@ class CalendarWritableEvent(_StrictModel):
         return tuple(bounded_utf8(item, 1_024, "recurrence") for item in value)
 
 
-class CalendarEventSnapshot(_StrictModel):
+class CalendarEventSnapshot(ClosedModel):
     calendar_id: Annotated[str, Field(min_length=1, max_length=1_024)]
     event_id: Annotated[str, Field(min_length=1, max_length=1_024)]
     etag: Annotated[str, Field(min_length=1, max_length=1_024)]
@@ -196,7 +193,7 @@ class CalendarEventSnapshot(_StrictModel):
         return bounded_utf8(value, 1_024, "Calendar identity")
 
 
-class CalendarCreateEventSuccess(_StrictModel):
+class CalendarCreateEventSuccess(ClosedModel):
     account: Annotated[str | None, Field(min_length=1, max_length=1_024)]
     event: CalendarEventSnapshot
     created_at: AwareDatetime
@@ -204,7 +201,7 @@ class CalendarCreateEventSuccess(_StrictModel):
     _utc_created_at = field_validator("created_at")(_utc)
 
 
-class CalendarUpdateEventSuccess(_StrictModel):
+class CalendarUpdateEventSuccess(ClosedModel):
     account: Annotated[str | None, Field(min_length=1, max_length=1_024)]
     event: CalendarEventSnapshot
     updated_at: AwareDatetime

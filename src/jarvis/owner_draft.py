@@ -14,8 +14,9 @@ from typing import Annotated, Literal, cast
 from uuid import UUID
 
 from llm_tools import canonical_json_bytes
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
+from jarvis._model import ClosedModel
 from jarvis.gmail_drafts import (
     EditorSnapshot,
     decode_raw,
@@ -31,20 +32,16 @@ from jarvis.write_tools import GMAIL_WRITE_POLICY
 _MIME_ERRORS = (ValueError, TypeError, UnicodeError, MessageError, LookupError)
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class Keep(_Closed):
+class Keep(ClosedModel):
     keep: Annotated[int, Field(strict=True, ge=1, le=MAIL_MAX_FILES)]
     sha256: Sha256
 
 
-class Upload(_Closed):
+class Upload(ClosedModel):
     upload: Annotated[int, Field(strict=True, ge=0, lt=MAIL_MAX_FILES)]
 
 
-class EditCommand(_Closed):
+class EditCommand(ClosedModel):
     kind: Literal["save"]
     base: Sha256
     to: Annotated[tuple[Mailbox, ...], Field(max_length=50)]

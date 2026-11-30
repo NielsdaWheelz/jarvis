@@ -11,13 +11,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AwareDatetime,
-    BaseModel,
     BeforeValidator,
-    ConfigDict,
     Field,
     field_validator,
     model_validator,
 )
+
+from jarvis._model import ClosedModel
 
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _INSTANT = re.compile(
@@ -26,11 +26,7 @@ _INSTANT = re.compile(
 )
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class _CalendarRule(_Closed):
+class _CalendarRule(ClosedModel):
     at: Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
     zone: str
 
@@ -66,7 +62,7 @@ class MonthlyRule(_CalendarRule):
     day: Annotated[int, Field(strict=True, ge=1, le=31)]
 
 
-class IntervalRule(_Closed):
+class IntervalRule(ClosedModel):
     type: Literal["interval"]
     seconds: Annotated[int, Field(strict=True, ge=60)]
 
@@ -92,7 +88,7 @@ def _calendar_date(value: object) -> object:
 CalendarDate = Annotated[date, BeforeValidator(_calendar_date)]
 
 
-class Wake(_Closed):
+class Wake(ClosedModel):
     at: AwareDatetime
     repeat: RepeatRule | None
     until: CalendarDate | None = None

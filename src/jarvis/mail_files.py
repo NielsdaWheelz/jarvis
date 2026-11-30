@@ -22,9 +22,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, BinaryIO, Literal, Protocol, cast
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator
 from pydantic_core import SchemaValidator, core_schema
 
+from jarvis._model import ClosedModel
 from jarvis._secrets import SECRET_MARKER, contains_secret
 from jarvis._thread_io import finish_entered, joined_thread
 from jarvis.home_refs import DriveId
@@ -50,10 +51,6 @@ _MEDIA_TYPE = re.compile(
 )
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
 def _basename(name: str) -> str:
     if (
         not name
@@ -75,7 +72,7 @@ def canonical_media_type(media_type: str | None) -> str:
     return value if _MEDIA_TYPE.fullmatch(value) else "application/octet-stream"
 
 
-class MailFile(_Closed):
+class MailFile(ClosedModel):
     filename: str
     media_type: str
     size_bytes: Annotated[int, Field(strict=True, ge=0)]
@@ -94,7 +91,7 @@ class MailFile(_Closed):
         return value
 
 
-class DriveMailFileRef(_Closed):
+class DriveMailFileRef(ClosedModel):
     kind: Literal["drive_file"]
     subject: DriveId
     id: DriveId
@@ -104,7 +101,7 @@ class DriveMailFileRef(_Closed):
     ) = None
 
 
-class NativeFileRef(_Closed):
+class NativeFileRef(ClosedModel):
     kind: Literal["native"]
     id: UUID
     manifest_sha256: Sha256
@@ -117,18 +114,18 @@ class _NativeManifest(MailFile):
     id: UUID
 
 
-class NativePublication(_Closed):
+class NativePublication(ClosedModel):
     ref: NativeFileRef
     file: MailFile
 
 
-class FileUnavailable(_Closed):
+class FileUnavailable(ClosedModel):
     type: Literal["FileUnavailable"] = "FileUnavailable"
     slot: Annotated[int, Field(ge=1)]
     reason: Annotated[str, Field(min_length=1, max_length=96)]
 
 
-class MailLimit(_Closed):
+class MailLimit(ClosedModel):
     type: Literal["MailLimit"] = "MailLimit"
     measure: Literal["files", "decoded_bytes", "mime_bytes", "multipart_bytes"]
     actual: Annotated[int, Field(ge=0)]

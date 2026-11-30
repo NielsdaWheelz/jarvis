@@ -1312,7 +1312,7 @@ async def lock_native_attempt(
     *evidence_columns: ColumnElement[Any],
     live: bool = True,
 ) -> RowMapping:
-    """Lock the conversation before its attempt. Live callbacks require current authority."""
+    """Lock the conversation, then its attempt. Check authority for live callbacks."""
     await lock_conversation(connection, owner.scope_id)
     row = (
         (

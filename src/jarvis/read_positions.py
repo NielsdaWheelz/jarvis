@@ -37,6 +37,7 @@ from llm_tools.schema import JsonObject
 from sqlalchemy import RowMapping, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from jarvis.admission import lock_tool_attempt
 from jarvis.attachment_tools import SUBMISSION_READ_IDS
 from jarvis.db import (
     message,
@@ -575,28 +576,8 @@ class PostgresReadRecorder:
                 .one()
             )
             await lock_conversation(connection, attempt["conversation_id"])
-            current = (
-                (
-                    await connection.execute(
-                        select(
-                            native_attempt.c.fenced_at,
-                            native_attempt.c.terminal_at,
-                            native_attempt.c.product_outcome.is_not(None).label(
-                                "settled"
-                            ),
-                        )
-                        .where(native_attempt.c.id == attempt["id"])
-                        .with_for_update()
-                    )
-                )
-                .mappings()
-                .one()
-            )
-            if (
-                current["fenced_at"] is not None
-                or current["terminal_at"] is not None
-                or current["settled"]
-            ):
+            _, admission_open = await lock_tool_attempt(connection, attempt["id"])
+            if not admission_open:
                 raise ReadPositionClosed("native read authority is no longer live")
             row = (
                 (

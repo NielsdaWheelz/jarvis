@@ -185,6 +185,10 @@ native_attempt = Table(
 active_native_attempt = native_attempt.c.fenced_at.is_(
     None
 ) & native_attempt.c.product_outcome.is_(None)
+# A published product requires a terminal, and a terminal has a seal time.
+native_tool_admission_open = native_attempt.c.fenced_at.is_(
+    None
+) & native_attempt.c.terminal_at.is_(None)
 
 
 native_invocation = Table(

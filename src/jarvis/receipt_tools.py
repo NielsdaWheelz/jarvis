@@ -50,7 +50,12 @@ from jarvis.actions import (
 from jarvis.admission import JarvisOwner
 from jarvis.agent_tools import AGENT_DELEGATE_ID
 from jarvis.connectors import gmail_headers
-from jarvis.db import native_attempt, native_invocation, read_position
+from jarvis.db import (
+    native_attempt,
+    native_invocation,
+    native_tool_admission_open,
+    read_position,
+)
 from jarvis.delegation import delegation_evidence
 from jarvis.messages import causal_component_ids
 from jarvis.ownership import lock_conversation
@@ -507,9 +512,7 @@ async def _read(
                     invocation.proposal["input_ids"].op("?")(value.request_ref),
                     attempt.conversation_id == owner.scope_id,
                     attempt.owner_epoch == str(owner.token),
-                    attempt.fenced_at.is_(None),
-                    attempt.terminal_at.is_(None),
-                    attempt.product_outcome.is_(None),
+                    native_tool_admission_open,
                 )
             )
         ).one_or_none()

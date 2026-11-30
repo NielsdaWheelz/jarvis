@@ -42,7 +42,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis import action_contracts
-from jarvis.admission import AdmissionClosed
+from jarvis.admission import AdmissionClosed, lock_tool_attempt
 from jarvis.agent_control import classify_agent_receipt
 from jarvis.agent_tools import (
     AGENT_DELEGATE_ID,
@@ -77,6 +77,7 @@ from jarvis.db import (
     native_attempt,
     native_input_delivery,
     native_invocation,
+    native_tool_admission_open,
     proven_native_delivery,
 )
 from jarvis.delegation import delegation_evidence
@@ -1285,9 +1286,7 @@ async def workspace_invocation_live(
                     native_attempt.c.id == UUID(lineage.attempt_id),
                     native_attempt.c.conversation_id == scope,
                     native_attempt.c.owner_epoch == str(lineage.permit.owner_token),
-                    native_attempt.c.fenced_at.is_(None),
-                    native_attempt.c.terminal_at.is_(None),
-                    native_attempt.c.product_outcome.is_(None),
+                    native_tool_admission_open,
                     message.c.source_conversation_id == scope,
                     live_waking_input,
                     proven_native_delivery,
@@ -1555,25 +1554,11 @@ async def _lock_new_action(
         row["source_conversation_id"] != scope for row in inputs
     ):
         raise ActionPersistenceDefect("action input scope changed")
-    attempt_id = await connection.scalar(
-        select(native_invocation.c.attempt_id).where(
-            native_invocation.c.id == invocation_id
-        )
-    )
-    attempt = (
-        (
-            await connection.execute(
-                select(
-                    native_attempt.c.fenced_at,
-                    native_attempt.c.terminal_at,
-                    native_attempt.c.product_outcome.is_not(None).label("settled"),
-                )
-                .where(native_attempt.c.id == attempt_id)
-                .with_for_update()
-            )
-        )
-        .mappings()
-        .one()
+    attempt_id, admission_open = await lock_tool_attempt(
+        connection,
+        select(native_invocation.c.attempt_id)
+        .where(native_invocation.c.id == invocation_id)
+        .scalar_subquery(),
     )
     invocation = (
         (
@@ -1608,12 +1593,7 @@ async def _lock_new_action(
         raise ActionPersistenceDefect(
             "action origin was not delivered to its native attempt"
         )
-    if (
-        attempt["fenced_at"] is not None
-        or attempt["terminal_at"] is not None
-        or attempt["settled"]
-        or await connection.scalar(latest_control(scope)) == "pause"
-    ):
+    if not admission_open or await connection.scalar(latest_control(scope)) == "pause":
         raise AdmissionClosed("native callback no longer admits actions")
     if not origin["live_waking_input"]:
         raise ActionPersistenceDefect(

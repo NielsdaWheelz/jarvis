@@ -6,14 +6,27 @@ from uuid import UUID, uuid4
 
 from llm_agent_kernel import NativeDefect, OwnerPermit, OwnerToken
 from llm_tools import BudgetState, FrozenToolPlan, RunBudgetState
-from sqlalchemy import select, text
+from sqlalchemy import ScalarSelect, select, text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from jarvis.db import native_attempt, native_invocation
+from jarvis.db import native_attempt, native_invocation, native_tool_admission_open
 from jarvis.ownership import Database, DeploymentOwnershipDefect
 
 
 class AdmissionClosed(NativeDefect):
     """The owner stopped admission or the original native attempt has ended."""
+
+
+async def lock_tool_attempt(
+    connection: AsyncConnection, attempt_id: UUID | ScalarSelect[UUID]
+) -> tuple[UUID, bool]:
+    """Read tool eligibility under the attempt lock, after the conversation lock."""
+    result = await connection.execute(
+        select(native_attempt.c.id, native_tool_admission_open)
+        .where(native_attempt.c.id == attempt_id)
+        .with_for_update()
+    )
+    return result.tuples().one()
 
 
 class JarvisOwner:
@@ -50,9 +63,7 @@ class JarvisOwner:
                     .where(
                         native_invocation.c.id == UUID(permit.parent_invocation_id),
                         native_attempt.c.owner_epoch == str(self.token),
-                        native_attempt.c.fenced_at.is_(None),
-                        native_attempt.c.terminal.is_(None),
-                        native_attempt.c.product_outcome.is_(None),
+                        native_tool_admission_open,
                     )
                 )
                 if current is None:
@@ -63,11 +74,7 @@ class JarvisOwner:
                         await connection.execute(
                             select(
                                 native_attempt.c.owner_epoch,
-                                native_attempt.c.fenced_at,
-                                native_attempt.c.terminal_at,
-                                native_attempt.c.product_outcome.is_not(None).label(
-                                    "settled"
-                                ),
+                                native_tool_admission_open.label("open"),
                             ).where(
                                 native_attempt.c.id
                                 == UUID(
@@ -81,11 +88,7 @@ class JarvisOwner:
                 )
                 if attempt is not None and attempt["owner_epoch"] != str(self.token):
                     raise NativeDefect("native attempt authority is no longer current")
-                if attempt is not None and (
-                    attempt["fenced_at"] is not None
-                    or attempt["terminal_at"] is not None
-                    or attempt["settled"]
-                ):
+                if attempt is not None and not attempt["open"]:
                     raise AdmissionClosed(
                         "native attempt authority is no longer current"
                     )

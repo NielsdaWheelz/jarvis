@@ -1,7 +1,6 @@
 """Grant and verify backup-only PostgreSQL access under both stopped writer locks."""
 
 import asyncio
-import grp
 import os
 import pwd
 import re
@@ -12,7 +11,7 @@ import sys
 
 from memory_backup_hba import scope_backup_hba
 from memory_backup_storage import MANIFEST_LIMIT, producer_settings
-from memory_credentials import ETC, publish, require_initialized_schema
+from memory_credentials import ETC, publish, require_initialized_schema, service_account
 from memory_snapshot import (
     LO_GRANTS_SQL,
     POSTGRES_BIN,
@@ -57,30 +56,7 @@ def role_psql(statement):
 
 
 def os_identity():
-    try:
-        group = grp.getgrnam(USER)
-    except KeyError:
-        subprocess.run(["groupadd", "--system", USER], check=True)
-        group = grp.getgrnam(USER)
-    try:
-        user = pwd.getpwnam(USER)
-    except KeyError:
-        subprocess.run(
-            [
-                "useradd",
-                "--system",
-                "--gid",
-                USER,
-                "--home-dir",
-                "/nonexistent",
-                "--no-create-home",
-                "--shell",
-                "/usr/sbin/nologin",
-                USER,
-            ],
-            check=True,
-        )
-        user = pwd.getpwnam(USER)
+    group, user = service_account(USER)
     members = {
         entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == group.gr_gid
     }

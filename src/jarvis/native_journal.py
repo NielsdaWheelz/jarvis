@@ -1744,7 +1744,6 @@ async def commit_product(
     workspace: WorkspaceHost | None = None,
 ) -> ProductSettlement:
     await owner.require_current(owner.permit("jarvis-product:" + turn.attempt_id))
-    conclusion_id = uuid5(UUID(turn.attempt_id), "product-conclusion")
     async with database.begin() as connection:
         attempt, inputs = await _product_inputs(connection, owner, turn.attempt_id)
         if attempt is None or attempt["terminal_at"] is None:
@@ -1769,7 +1768,7 @@ async def commit_product(
         ):
             # Fencing ends live authority. Recovery can still settle this seal.
             return ProductSettlement()
-        completed, settled_outcomes = await publish_product(
+        completed, settled_outcomes, response_id = await publish_product(
             connection,
             owner,
             turn.attempt_id,
@@ -1785,9 +1784,7 @@ async def commit_product(
                 recovery_pending=False,
                 product_outcome={
                     "status": "committed",
-                    "response_id": str(conclusion_id)
-                    if rendered.content is not None
-                    else None,
+                    "response_id": response_id,
                     "input_outcomes": settled_outcomes,
                 },
             )
@@ -1822,7 +1819,7 @@ async def publish_product(
     *,
     workspace: WorkspaceHost | None,
     interactive: bool = False,
-) -> tuple[list[UUID], list[dict[str, object]]]:
+) -> tuple[list[UUID], list[dict[str, object]], str | None]:
     """Publish carrier-independent Jarvis results in the caller's transaction."""
     statuses = {UUID(item.input_id): item for item in final.input_outcomes}
     if not set(statuses).issubset(inputs):
@@ -1839,7 +1836,8 @@ async def publish_product(
             action_refs=[],
         )
     timestamp = datetime.now(UTC)
-    conclusion_id = uuid5(UUID(attempt_id), "product-conclusion")
+    conclusion_id = uuid4() if rendered.content is not None else None
+    response_id = str(conclusion_id) if conclusion_id is not None else None
     completed: list[UUID] = []
     stopping = tuple(
         key for key, item in statuses.items() if item.disposition == "stop"
@@ -1978,9 +1976,7 @@ async def publish_product(
             trace["settlement"] = {
                 "run_id": attempt_id,
                 "through_checkpoint": str(identifier),
-                "conclusion_message_id": str(conclusion_id)
-                if rendered.content is not None
-                else None,
+                "conclusion_message_id": response_id,
                 "conclusion_kind": rendered.conclusion_kind,
                 "outcome": rendered.outcome,
             }
@@ -2012,7 +2008,7 @@ async def publish_product(
                 "action_refs": sorted(map(str, refs)) if state == "waiting" else [],
             }
         )
-    if rendered.content is not None:
+    if conclusion_id is not None:
         await connection.execute(
             insert(message).values(
                 id=conclusion_id,
@@ -2035,7 +2031,7 @@ async def publish_product(
             or "send_request" in home
             else "reply",
         )
-    return completed, settled_outcomes
+    return completed, settled_outcomes, response_id
 
 
 async def _product_inputs(

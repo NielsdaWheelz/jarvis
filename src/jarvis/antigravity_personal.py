@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid4
 
 from fastapi.encoders import jsonable_encoder
 from llm_agent_kernel import (
@@ -547,7 +547,7 @@ async def settle(
         # A prompt blocked before issuance has no native attempt or tool evidence.
         product_attempt = str(claim or turn_id)
         rendered = render_terminal(final)
-        _, outcomes = await publish_product(
+        _, outcomes, response_id = await publish_product(
             connection,
             owner,
             product_attempt,
@@ -559,9 +559,7 @@ async def settle(
         )
         result_record = {
             "status": result.status,
-            "response_id": str(uuid5(UUID(product_attempt), "product-conclusion"))
-            if rendered.content is not None
-            else None,
+            "response_id": response_id,
             "failure": result.failure,
             "input_outcomes": outcomes,
         }

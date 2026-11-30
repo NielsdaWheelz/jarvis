@@ -529,11 +529,9 @@ async def execute_recorded_action(
         implementation_revision=binding.implementation_revision,
         max_external_attempts=grant.limits.max_attempts,
         source_conversation_id=source_conversation_id,
+        on_entry=presence.enter_effect,
         workspace_entry=workspace_entry,
     )
-    approved = stored.decided_at is not None
-    if approved:
-        presence.enter_effect(stored)
     try:
         result = await ToolExecutor.execute(
             binding,
@@ -555,8 +553,7 @@ async def execute_recorded_action(
     except RecoveryRequired:
         return DispatchSuspended(HostRef(str(action_id)), WaitingFor.system)
     finally:
-        if approved:
-            presence.leave_effect(action_id)
+        presence.leave_effect()
     return completed_tool_result(result, HostRef(str(action_id)))
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -26,6 +26,10 @@ if TYPE_CHECKING:
     from jarvis.actions import StoredAction
     from jarvis.kernel import DeferredRoute
     from jarvis.ownership import Database
+
+type _ActivityKey = (
+    tuple[Literal["stock", "child"], str] | tuple[Literal["tool"], str, str]
+)
 
 _TRIGGERS = {
     ("owner", "web"): "you",
@@ -52,58 +56,59 @@ class Presence:
         self._attempt: UUID | None = None
         # The service's dispatch lane admits one recorded write at a time.
         self._effect: tuple[UUID, datetime, str, str | None] | None = None
-        self._stock: dict[str, str] = {}
+        self._activities: dict[_ActivityKey, str] = {}
         self.deferral: DeferredRoute | None = None
 
     def arm(self, attempt: UUID) -> None:
         self._attempt = attempt
-        self._stock.clear()
+        self._activities.clear()
         self.deferral = None
 
     def clear_attempt(self) -> None:
         self._attempt = None
-        self._stock.clear()
+        self._activities.clear()
 
     def stock(self, event: AgentToolUse) -> None:
+        key = ("stock", event.tool_call_id)
         if event.phase == "completed":
-            self._stock.pop(event.tool_call_id, None)
+            self._activities.pop(key, None)
         elif event.phase == "started":
             activity = "other"
             if event.name in {"commandExecution", "run_command"}:
                 activity = "shell"
             elif event.name == "webSearch":
                 activity = "web"
-            self._stock[event.tool_call_id] = activity
+            self._activities[key] = activity
 
     def interactive(self, session_id: str, update: dict[str, object]) -> None:
         kind = update.get("sessionUpdate")
         if kind == "subagent_update" and isinstance(
             child := update.get("sessionId"), str
         ):
-            key = "child:" + child
+            key = ("child", child)
             if update.get("state") in ("completed", "failed", "cancelled", "idle"):
-                self._stock.pop(key, None)
+                self._activities.pop(key, None)
             else:
-                self._stock[key] = "agent"
+                self._activities[key] = "agent"
             return
         tool_id = update.get("toolCallId")
         if kind not in ("tool_call", "tool_call_update") or not isinstance(
             tool_id, str
         ):
             return
-        key = session_id + ":" + tool_id
+        key = ("tool", session_id, tool_id)
         status = update.get("status")
         if status in ("completed", "failed"):
-            self._stock.pop(key, None)
+            self._activities.pop(key, None)
         elif status in ("pending", "in_progress"):
             activity = update.get("kind")
             match activity:
                 case "execute":
-                    self._stock[key] = "shell"
+                    self._activities[key] = "shell"
                 case "search" | "fetch":
-                    self._stock[key] = "web"
+                    self._activities[key] = "web"
                 case _:
-                    self._stock[key] = "other"
+                    self._activities[key] = "other"
 
     def enter_effect(self, stored: StoredAction, role: str, source: str) -> None:
         self._effect = (
@@ -121,7 +126,7 @@ class Presence:
         async with self._database.connect() as connection:
             attempt = self._attempt
             effect = self._effect
-            stock = self._stock[next(reversed(self._stock))] if self._stock else None
+            active = next(reversed(self._activities.values()), None)
             deferral = self.deferral
             as_of = datetime.now(UTC)
 
@@ -180,8 +185,8 @@ class Presence:
                     tool, tool_effect = invocation
                     activity = _activity(tool)
                     mode = "write" if tool_effect == "Write" else "read"
-                elif stock is not None:
-                    activity, mode = stock, "read"
+                elif active is not None:
+                    activity, mode = active, "read"
             if effect is not None:
                 origin, since, family, trigger = effect
                 delivered.add(origin)

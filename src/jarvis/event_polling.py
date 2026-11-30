@@ -53,13 +53,11 @@ class EventPoller:
         *,
         store: EventStore,
         source: GmailArrivalSource | None,
-        admitted: Callable[[], Awaitable[bool]],
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._store = store
         self._source = source
         self._store.account = source.account if source is not None else None
-        self._admitted = admitted
         self._now = now
         self._changed = asyncio.Event()
         self._stop: asyncio.Event | None = None
@@ -74,7 +72,7 @@ class EventPoller:
         while not stop.is_set():
             self._changed.clear()
             wait_seconds = float(POLL_SECONDS)
-            if self._source is not None and await self._admitted():
+            if self._source is not None:
                 cursor = await self._store.poll_cursor()
                 if cursor is not None and cursor.next_poll_at is not None:
                     delay = (cursor.next_poll_at - self._now()).total_seconds()
@@ -96,10 +94,8 @@ class EventPoller:
                 await asyncio.gather(changed, stopped, return_exceptions=True)
 
     async def _admit(self, cursor: Cursor) -> None:
-        if (
-            (self._stop is not None and self._stop.is_set())
-            or not await self._admitted()
-            or not await self._store.admission(cursor)
+        if not await self._store.admission(cursor) or (
+            self._stop is not None and self._stop.is_set()
         ):
             raise _NotAdmitted
 
@@ -132,7 +128,8 @@ class EventPoller:
         complete: bool = False,
         failure: Failure | None = None,
     ) -> Cursor:
-        await self._admit(cursor)
+        if self._stop is not None and self._stop.is_set():
+            raise _NotAdmitted
         if not await self._store.commit_progress(
             cursor,
             progress,

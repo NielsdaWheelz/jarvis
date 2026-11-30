@@ -442,7 +442,6 @@ async def _compose_main(
     actions: ActionStore,
     work: WorkStore,
     events: EventStore,
-    event_admitted: Callable[[], Awaitable[bool]],
     memory: MemoryService,
     tokens: GoogleTokenManager,
     google_api_http: httpx.AsyncClient,
@@ -477,7 +476,6 @@ async def _compose_main(
         agents=agents,
         work=work,
         events=events,
-        event_admitted=event_admitted,
         editor_stamp=editor_stamp,
     )
     definitions = build_definitions(
@@ -588,9 +586,6 @@ async def _serve(
                         settings.owner_scope,
                     )
 
-                    async def event_admitted() -> bool:
-                        return await service.events_admitted()
-
                     agent_runtime = build_agent_runtime(
                         provider_state_root=settings.runtime_state_directory,
                         codex_endpoints=host.endpoints,
@@ -605,7 +600,6 @@ async def _serve(
                         actions=actions,
                         work=work,
                         events=events,
-                        event_admitted=event_admitted,
                         memory=memory,
                         tokens=tokens,
                         google_api_http=google_api_http,
@@ -1087,9 +1081,6 @@ async def check_activation(
                         _memory_service(settings, config, database)
                     )
 
-                    async def event_admitted() -> bool:
-                        return False
-
                     _, definitions, _ = await _compose_main(
                         owner=JarvisOwner(database, scope),
                         settings=settings,
@@ -1098,7 +1089,6 @@ async def check_activation(
                         actions=actions,
                         work=WorkStore(database, scope),
                         events=EventStore(database, scope),
-                        event_admitted=event_admitted,
                         memory=memory,
                         tokens=google_tokens(settings, http),
                         google_api_http=http,

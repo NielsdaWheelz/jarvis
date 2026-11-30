@@ -167,12 +167,6 @@ class JarvisService:
     def events_publication_allowed(self) -> bool:
         return self._startup_ready and not self._shutdown.is_set()
 
-    async def events_admitted(self) -> bool:
-        """Provider work requires startup recovery and current unpaused ownership."""
-        if not self.events_publication_allowed():
-            return False
-        return not await self._paused.is_paused()
-
     async def run_worker(self) -> None:
         """Run until shutdown, draining serial work and pending delivery."""
 

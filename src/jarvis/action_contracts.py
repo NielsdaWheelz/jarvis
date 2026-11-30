@@ -244,7 +244,7 @@ def retired_worker_revision(tool: str, revision: str) -> bool:
     return bool(separator) and revision in RETIRED_WORKER_REVISIONS.get(family, ())
 
 
-def read_contract(value: object, tool: str, status: str) -> ActionContract:
+def read_contract(value: object, tool: str) -> ActionContract:
     if not isinstance(value, dict):
         raise ValueError("stored execution contract must be an object")
     fields = cast(dict[str, object], value)
@@ -260,8 +260,6 @@ def read_contract(value: object, tool: str, status: str) -> ActionContract:
         or revision in _RETIRED_WORKSPACE_REVISIONS.get(tool, ())
         or revision == _RETIRED_WORK_REVISIONS.get(tool)
     ):
-        if status not in {"succeeded", "failed", "uncertain", "cancelled"}:
-            raise ValueError("retired action must drain before activation")
         return _ArchivedExecutionContract.model_validate(fields)
     return ExecutionContract.model_validate(fields)
 

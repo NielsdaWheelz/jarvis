@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import cache
 from typing import Literal, cast
@@ -167,6 +167,14 @@ class StoredAction:
     completed_at: datetime | None
     result: dict[str, object] | None
     supersedes_action_id: UUID | None
+
+    @property
+    def has_action_request(self) -> bool:
+        return self.arguments.keys() == {
+            "request_ref",
+            "existing_action_ref",
+            "arguments",
+        }
 
     @property
     def payload(self) -> dict[str, object]:
@@ -513,7 +521,7 @@ class ActionStore:
                 )
             staged = evidence.model_dump(mode="json", exclude_none=True)
             _agent_evidence(stored, staged)
-            return await _update_action(connection, action_id, result=staged)
+            return await _update_action(connection, stored, result=staged)
 
     async def requeue_local_action(self, action_id: UUID) -> None:
         """Retry a local mutation whose transaction left no receipt."""
@@ -528,7 +536,7 @@ class ActionStore:
                 or action_replay_result(stored) is not None
             ):
                 raise ActionPersistenceDefect("action has no remaining local retry")
-            await _update_action(connection, action_id, status="queued", result=None)
+            await _update_action(connection, stored, status="queued", result=None)
 
     async def fail_exhausted_local_action(self, action_id: UUID) -> None:
         """Close an interrupted local write that spent its final executor entry."""
@@ -572,14 +580,14 @@ class ActionStore:
             ):
                 return await _update_action(
                     connection,
-                    action_id,
+                    stored,
                     status="succeeded",
                     completed_at=datetime.now(UTC),
                     result={"type": "Success", "value": stored.result["value"]},
                 )
             return await _update_action(
                 connection,
-                action_id,
+                stored,
                 status="uncertain",
                 completed_at=datetime.now(UTC),
                 result=_workspace_uncertainty(),
@@ -601,7 +609,7 @@ class ActionStore:
             status, result = _agent_receipt_resolution(stored)
             return await _update_action(
                 connection,
-                action_id,
+                stored,
                 status=status,
                 completed_at=datetime.now(UTC),
                 result=result,
@@ -627,7 +635,7 @@ class ActionStore:
                 raise ActionPersistenceDefect("action is no longer cancellable")
             return await _update_action(
                 connection,
-                action_id,
+                stored,
                 status="cancelled",
                 decided_at=timestamp,
                 completed_at=timestamp,
@@ -689,7 +697,7 @@ class ActionStore:
             receipt = AgentDelegateReceipt(job_id=job_id)
             await _update_action(
                 connection,
-                job_id,
+                stored,
                 status="queued",
                 result=DelegationState(
                     registration_receipt=receipt, machine=stored.agent_placement.machine
@@ -735,7 +743,7 @@ class ActionStore:
             if state.submission == "unentered":
                 state = state.model_copy(update={"submission": "entered"})
                 await _update_action(
-                    connection, job_id, result=state.model_dump(mode="json")
+                    connection, stored, result=state.model_dump(mode="json")
                 )
             return state
 
@@ -751,7 +759,7 @@ class ActionStore:
                 update={"submission": "confirmed", "terminal": terminal}
             )
             await _update_action(
-                connection, job_id, result=state.model_dump(mode="json")
+                connection, stored, result=state.model_dump(mode="json")
             )
             return state
 
@@ -783,7 +791,7 @@ class ActionStore:
             )
             settled = await _update_action(
                 connection,
-                job_id,
+                stored,
                 status=_JOB_TERMINAL_STATUS[outcome.state],
                 completed_at=datetime.now(UTC),
                 result=state.model_dump(mode="json"),
@@ -797,7 +805,7 @@ class ActionStore:
             if state.ack_pending:
                 state = state.model_copy(update={"ack_pending": False})
                 await _update_action(
-                    connection, job_id, result=state.model_dump(mode="json")
+                    connection, stored, result=state.model_dump(mode="json")
                 )
 
 
@@ -945,7 +953,7 @@ class ActionPositionRecorder:
                     }
                     await _update_action(
                         connection,
-                        stored.id,
+                        stored,
                         status="failed",
                         completed_at=datetime.now(UTC),
                         result=failure,
@@ -955,7 +963,7 @@ class ActionPositionRecorder:
                 raise ValueError("action attempt ceiling is exhausted")
             await _update_action(
                 connection,
-                stored.id,
+                stored,
                 status="executing",
                 attempts=stored.attempts + 1,
             )
@@ -1102,7 +1110,7 @@ class ActionPositionRecorder:
             ):
                 await _update_action(
                     connection,
-                    stored.id,
+                    stored,
                     status="uncertain",
                     completed_at=datetime.now(UTC),
                     result=_workspace_uncertainty(error),
@@ -1111,7 +1119,7 @@ class ActionPositionRecorder:
                 status, receipt_result = _agent_receipt_resolution(stored)
                 await _update_action(
                     connection,
-                    stored.id,
+                    stored,
                     status=status,
                     completed_at=datetime.now(UTC),
                     result=receipt_result,
@@ -1133,7 +1141,7 @@ class ActionPositionRecorder:
                     )
                 await _update_action(
                     connection,
-                    stored.id,
+                    stored,
                     status=(
                         "succeeded"
                         if canonical_result["type"] == "Success"
@@ -1311,7 +1319,7 @@ async def _record_workspace_ack(
         }
         if stored.result is not None and stored.result != evidence:
             raise ActionPersistenceDefect("workspace acknowledgement changed")
-        return await _update_action(connection, stored.id, result=evidence)
+        return await _update_action(connection, stored, result=evidence)
     elif stored.status == "uncertain":
         scope = (
             await connection.execute(
@@ -1323,7 +1331,7 @@ async def _record_workspace_ack(
         await _publish_action_outcome(connection, stored, scope)
         settled = await _update_action(
             connection,
-            stored.id,
+            stored,
             status="succeeded",
             completed_at=datetime.now(UTC),
             result={"type": "Success", "value": value},
@@ -1659,93 +1667,114 @@ async def complete_local_action(
     canonical = _tool_result(dict(result))
     await _update_action(
         connection,
-        stored.id,
+        stored,
         status="succeeded" if canonical["type"] == "Success" else "failed",
         completed_at=completed_at,
         result=canonical,
     )
 
 
+# The runtime can change only these columns. PostgreSQL returns its actual values
+# after every transition, while the original stays locked in this transaction.
+_ACTION_PROGRESS = (
+    action.c.status,
+    action.c.attempts,
+    action.c.approval_message_id,
+    action.c.decided_at,
+    action.c.completed_at,
+    action.c.result,
+)
+
+
 async def _update_action(
-    connection: AsyncConnection,
-    action_id: UUID,
-    **values: object,
+    connection: AsyncConnection, stored: StoredAction, **values: object
 ) -> StoredAction:
-    row = (
-        (
-            await connection.execute(
-                update(action)
-                .where(action.c.id == action_id)
-                .values(**values)
-                .returning(*action.c)
-            )
-        )
-        .mappings()
-        .one()
+    rows = await connection.execute(
+        update(action)
+        .where(action.c.id == stored.id)
+        .values(**values)
+        .returning(*_ACTION_PROGRESS)
     )
-    return _stored_action(row)
+    return _stored_action(rows.mappings().one(), locked=stored)
 
 
-def _stored_action(row: RowMapping) -> StoredAction:
+def _stored_action(
+    row: RowMapping, *, locked: StoredAction | None = None
+) -> StoredAction:
     try:
-        status = cast(ActionStatus, row["status"])
-        if status not in {
-            "queued",
-            "awaiting_approval",
-            "executing",
-            "succeeded",
-            "failed",
-            "uncertain",
-            "cancelled",
-        }:
-            raise ValueError("action status is invalid")
-        contract = action_contracts.read_contract(
-            row["execution_contract"], row["tool_name"], status
-        )
-        attempts = cast(int, row["attempts"])
-        if type(attempts) is not int or not 0 <= attempts <= contract.max_attempts:
-            raise ValueError("action attempts violate the execution contract")
-        result = cast(dict[str, object] | None, row["result"])
-        if result is not None:
-            result = _json_object(result, "stored action result")
-        stored = StoredAction(
-            id=cast(UUID, row["id"]),
-            tool_name=ToolId(cast(str, row["tool_name"])),
-            arguments=_json_object(
-                cast(dict[str, object], row["arguments"]), "stored action arguments"
-            ),
-            execution_contract=contract,
-            status=status,
-            attempts=attempts,
-            execute_after=cast(datetime | None, row["execute_after"]),
-            origin_message_id=cast(UUID, row["origin_message_id"]),
-            approval_message_id=cast(UUID | None, row["approval_message_id"]),
-            created_at=cast(datetime, row["created_at"]),
-            decided_at=cast(datetime | None, row["decided_at"]),
-            completed_at=cast(datetime | None, row["completed_at"]),
-            result=result,
-            supersedes_action_id=row["supersedes_action_id"],
-        )
-        _validate_stored_action(stored)
+        progress = {column.name: row[column] for column in _ACTION_PROGRESS}
+        if (result := progress["result"]) is not None:
+            progress["result"] = _json_object(result, "stored action result")
+        if locked is None:
+            stored = StoredAction(
+                id=row["id"],
+                tool_name=ToolId(row["tool_name"]),
+                arguments=_json_object(row["arguments"], "stored action arguments"),
+                execution_contract=action_contracts.read_contract(
+                    row["execution_contract"], row["tool_name"]
+                ),
+                execute_after=row["execute_after"],
+                origin_message_id=row["origin_message_id"],
+                created_at=row["created_at"],
+                supersedes_action_id=row["supersedes_action_id"],
+                **progress,
+            )
+            _check_action_original(stored)
+        else:
+            stored = replace(locked, **progress)
+        _check_action_progress(stored)
         return stored
     except (TypeError, ValueError) as exc:
         raise ActionPersistenceDefect("stored action is invalid") from exc
 
 
-def _validate_stored_action(stored: StoredAction) -> None:
+def _check_action_original(stored: StoredAction) -> None:
     stored.execution_contract.check_action(
         stored.tool_name, stored.arguments, stored.origin_message_id, stored=True
     )
-    _aware(stored.created_at, "stored action creation time")
-    if stored.execute_after is not None:
-        _aware(stored.execute_after, "stored action execute_after")
+    if not isinstance(stored.execution_contract, action_contracts.ExecutionContract):
+        return
+    worker = str(stored.tool_name).startswith(("agent.", "codex."))
+    if worker and (
+        stored.tool_name not in AGENT_WRITE_IDS
+        or stored.execution_contract.implementation_revision
+        != AGENT_IMPLEMENTATION_REVISION
+        or not stored.has_action_request
+    ):
+        raise ValueError("current worker contract is invalid")
+    if not stored.has_action_request:
+        return
+    if (
+        (stored.tool_name in AGENT_WRITE_IDS and stored.tool_name != AGENT_DELEGATE_ID)
+        or stored.workspace_effect is not None
+    ) != (stored.execution_contract.replay_policy is ReplayPolicy.BilledOnce):
+        raise ValueError("write action replay policy differs from its tool family")
+    if (frozen := stored.workspace_effect) is not None:
+        if frozen.action_id != stored.id or stored.arguments["request_ref"] != str(
+            stored.origin_message_id
+        ):
+            raise ValueError("workspace action identity changed")
+    if (stored.tool_name in ("agent.start", AGENT_DELEGATE_ID)) != (
+        stored.current_execution_contract.agent_placement is not None
+    ):
+        raise ValueError("worker placement capture differs from its operation")
+    if worker:
+        verb = stored.tool_name.removeprefix("agent.")
+        request = AGENT_INPUT_TYPES[verb].model_validate(stored.payload)
+        if stored.payload.get("machine") is not None and (
+            stored.agent_placement.machine != stored.payload["machine"]
+        ):
+            raise ValueError("worker placement label differs from its request")
+        captured = stored.agent_target
+        requested = request.target if isinstance(request, AgentTargetInput) else None
+        if requested != (captured.target if captured is not None else None):
+            raise ValueError("worker target differs from its immutable capture")
+
+
+def _check_action_progress(stored: StoredAction) -> None:
+    if stored.attempts > stored.execution_contract.max_attempts:
+        raise ValueError("action attempts violate the execution contract")
     terminal = stored.status in {"succeeded", "failed", "uncertain", "cancelled"}
-    if terminal != (stored.completed_at is not None):
-        raise ValueError("stored action terminal timestamp is inconsistent")
-    if stored.decided_at is not None:
-        _aware(stored.decided_at, "stored action decision time")
-    if stored.completed_at is not None:
-        _aware(stored.completed_at, "stored action completion time")
     if stored.status == "awaiting_approval" and (
         stored.attempts != 0
         or stored.decided_at is not None
@@ -1760,82 +1789,30 @@ def _validate_stored_action(stored: StoredAction) -> None:
         raise ValueError("decided approval action is missing its decision time")
     if stored.status in {"succeeded", "failed", "uncertain"} and stored.result is None:
         raise ValueError("resolved action is missing its result")
-    if not isinstance(stored.execution_contract, action_contracts.ExecutionContract):
-        return
-    worker = str(stored.tool_name).startswith(("agent.", "codex."))
-    if worker and (
-        stored.tool_name not in AGENT_WRITE_IDS
-        or stored.execution_contract.implementation_revision
-        != AGENT_IMPLEMENTATION_REVISION
-        or set(stored.arguments) != {"request_ref", "existing_action_ref", "arguments"}
+    if (
+        not isinstance(stored.execution_contract, action_contracts.ExecutionContract)
+        or not stored.has_action_request
     ):
-        raise ValueError("current worker contract is invalid")
-    if set(stored.arguments) != {"request_ref", "existing_action_ref", "arguments"}:
         if not terminal:
             raise ValueError("unfinished historical action requires stopped cutover")
-        # Original bytes remain audit facts; no current tool interprets them.
         return
-    if (
-        (stored.tool_name in AGENT_WRITE_IDS and stored.tool_name != AGENT_DELEGATE_ID)
-        or stored.workspace_effect is not None
-    ) != (stored.execution_contract.replay_policy is ReplayPolicy.BilledOnce):
-        raise ValueError("write action replay policy differs from its tool family")
     result: ToolResult | None = None
-    if (frozen := stored.workspace_effect) is not None:
-        if frozen.action_id != stored.id or stored.arguments["request_ref"] != str(
-            stored.origin_message_id
-        ):
-            raise ValueError("workspace action identity changed")
-        if stored.status == "succeeded":
-            result = _tool_result_shape(_stored_result_fields(stored))
-            receipt = validate_workspace_receipt(stored, result["value"])
-            if (
-                isinstance(receipt, DraftWriteReceipt)
-                and receipt.verification == "verified"
-                and stored.execution_contract.implementation_revision
-                == WORKSPACE_MAIL_IMPLEMENTATION
-            ):
-                revision = DraftSnapshot.model_validate(
-                    (stored.result or {}).get("draft_revision")
-                )
-                compose = frozen.effect
-                assert isinstance(compose, FrozenCompose)
-                if not compose.matches_snapshot(revision, receipt):
-                    raise ValueError(
-                        "draft evidence differs from the verified revision"
-                    )
-    if (stored.tool_name in ("agent.start", AGENT_DELEGATE_ID)) != (
-        stored.current_execution_contract.agent_placement is not None
-    ):
-        raise ValueError("worker placement capture differs from its operation")
-    if str(stored.tool_name).startswith("agent."):
+    if (frozen := stored.workspace_effect) is not None and stored.status == "succeeded":
+        result = _tool_result_shape(_stored_result_fields(stored))
+        receipt = validate_workspace_receipt(stored, result["value"])
         if (
-            stored.tool_name not in AGENT_WRITE_IDS
-            or stored.execution_contract.implementation_revision
-            != AGENT_IMPLEMENTATION_REVISION
-            or stored.execution_contract.replay_policy
-            is not (
-                ReplayPolicy.ReDispatchable
-                if stored.tool_name == AGENT_DELEGATE_ID
-                else ReplayPolicy.BilledOnce
+            isinstance(receipt, DraftWriteReceipt)
+            and receipt.verification == "verified"
+            and stored.execution_contract.implementation_revision
+            == WORKSPACE_MAIL_IMPLEMENTATION
+        ):
+            revision = DraftSnapshot.model_validate(
+                (stored.result or {}).get("draft_revision")
             )
-        ):
-            raise ValueError("current worker contract is invalid")
-        AGENT_INPUT_TYPES[str(stored.tool_name).removeprefix("agent.")].model_validate(
-            stored.payload
-        )
-        if stored.payload.get("machine") is not None and (
-            stored.agent_placement.machine != stored.payload["machine"]
-        ):
-            raise ValueError("worker placement label differs from its request")
-        addressed = stored.payload.get("target")
-        captured = stored.agent_target
-        if addressed is not None:
-            requested = AgentTargetInput.model_validate({"target": addressed})
-            if captured is None or captured.target != requested.target:
-                raise ValueError("addressed action lacks matching immutable capture")
-        elif captured is not None:
-            raise ValueError("unaddressed action has captured worker authority")
+            compose = frozen.effect
+            assert isinstance(compose, FrozenCompose)
+            if not compose.matches_snapshot(revision, receipt):
+                raise ValueError("draft evidence differs from the verified revision")
     if stored.result is not None:
         if (
             stored.tool_name == AGENT_DELEGATE_ID
@@ -2057,7 +2034,8 @@ def action_replay_result(stored: StoredAction) -> ToolResult | None:
     if stored.status == "uncertain" and stored.workspace_effect is not None:
         return _workspace_uncertainty_callback(stored.result or {})
     if stored.status == "succeeded" and stored.tool_name == "workspace.write":
-        full = CatalogWriteReceipt.model_validate(_stored_tool_result(stored)["value"])
+        original = _tool_result_shape(_stored_result_fields(stored))
+        full = CatalogWriteReceipt.model_validate(original["value"])
         return {"type": "Success", "value": full.for_callback().model_dump(mode="json")}
     if stored.status in {"succeeded", "failed"} and stored.result is not None:
         return _stored_tool_result(stored)

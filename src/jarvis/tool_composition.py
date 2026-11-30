@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from uuid import UUID
@@ -88,7 +88,6 @@ def build_tool_composition(
     agents: AgentController,
     work: WorkStore,
     events: EventStore,
-    event_admitted: Callable[[], Awaitable[bool]],
     editor_stamp: DraftEditorStamp | None = None,
 ) -> ToolComposition:
     enrollment = tokens.enrollment()
@@ -218,7 +217,6 @@ def build_tool_composition(
             if enrollment is not None and enrollment.pending_label_id is not None
             else None
         ),
-        admitted=event_admitted,
     )
     events.notify_changed = event_poller.notify_changed
     return ToolComposition(

@@ -118,7 +118,7 @@ class EventStore:
         self.account: str | None = None
         self.notify_changed: Callable[[], None] = lambda: None
         self.notify_input: Callable[[], None] = lambda: None
-        self.publication_allowed: Callable[[], bool] = lambda: True
+        self.publication_allowed: Callable[[], bool] = lambda: False
 
     async def enroll(
         self,
@@ -211,16 +211,18 @@ class EventStore:
         )
 
     async def poll_cursor(self) -> Cursor | None:
+        if not self.publication_allowed():
+            return None
         async with self._database.begin() as connection:
             if await self._paused(connection):
                 return None
             cursor = await self._load_cursor(connection)
-            if cursor is None or not cursor.enabled:
-                return None
-            return cursor
+        if cursor is None or not cursor.enabled or not self.publication_allowed():
+            return None
+        return cursor
 
     async def admission(self, cursor: Cursor) -> bool:
-        if not self.publication_allowed() or cursor.account_id != self.account:
+        if cursor.account_id != self.account:
             return False
         current = await self.poll_cursor()
         return (

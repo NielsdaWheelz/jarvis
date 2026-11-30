@@ -8,6 +8,8 @@ from typing import Annotated, Any
 
 from llm_tools import (
     Available,
+    ExecutionContext,
+    HandlerSuccess,
     PolicyEpoch,
     PromptDocument,
     ReplayPolicy,
@@ -72,7 +74,7 @@ def request_spec[I: BaseModel, S, E](
 def request_binding[I, S, E](
     *,
     spec: ToolSpec[I, S, E],
-    handler: Callable[..., Awaitable[Any]],
+    handler: Callable[[Any, ExecutionContext], Awaitable[HandlerSuccess[S]]],
     replay_policy: ReplayPolicy,
     implementation_revision: str,
     policy_epoch: PolicyEpoch,
@@ -81,7 +83,9 @@ def request_binding[I, S, E](
     """Dispatch a bound operation under its declared request authority."""
     if spec.effect is ToolEffect.Write:
 
-        async def execute(value: ActionRequest[Any], context: Any) -> Any:
+        async def execute(
+            value: ActionRequest[Any], context: ExecutionContext
+        ) -> HandlerSuccess[S]:
             return await handler(value.arguments, context)
 
         callback = execute

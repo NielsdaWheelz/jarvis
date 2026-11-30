@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Self
@@ -36,6 +36,16 @@ AbsolutePath = Annotated[Path, AfterValidator(_absolute)]
 OwnerScope = Annotated[str, AfterValidator(_owner_scope)]
 
 
+def environment_fields(
+    source: Mapping[str, str], fields: Iterable[str]
+) -> dict[str, str]:
+    return {
+        field: source[key]
+        for field in fields
+        if (key := "JARVIS_" + field.upper()) in source
+    }
+
+
 class DatabaseSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     database_url: SecretStr = Field(repr=False)
@@ -53,13 +63,7 @@ class DatabaseSettings(BaseModel):
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Self:
         source = os.environ if environ is None else environ
-        return cls.model_validate(
-            {
-                field: source[name]
-                for field in cls.model_fields
-                if (name := "JARVIS_" + field.upper()) in source
-            }
-        )
+        return cls.model_validate(environment_fields(source, cls.model_fields))
 
     @field_validator("database_url")
     @classmethod

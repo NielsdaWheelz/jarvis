@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from llm_tools import canonical_json_bytes
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -172,9 +172,7 @@ def _abandon_entered():
         update(operation)
         .where(operation.c.state == "entered")
         .values(
-            state=case(
-                (operation.c.kind == "save", "save_unknown"), else_="send_unknown"
-            ),
+            state=operation.c.kind + "_unknown",
             updated_at=func.now(),
         )
     )
@@ -279,7 +277,7 @@ class MailEditor:
                 row["state"] == "entered"
                 and row["operation_id"] not in self._tasks.values()
             ):
-                # The exclusive deployment owns every writer. A receipt may have rolled back.
+                # Only this deployment can own a writer for a committed claim.
                 row["state"] = (
                     await conn.execute(
                         _abandon_entered()

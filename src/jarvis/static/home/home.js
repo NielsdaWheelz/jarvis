@@ -51,7 +51,7 @@ let draft = JSON.parse(sessionStorage.getItem(draftKey) || "null") || newDraft()
 let armed = null,
   activeSend = null,
   receiptMissing = false,
-  staging = 0,
+  additions = null,
   reselect = null,
   lastRead = null;
 let displayed = "", routeVersion = 0;
@@ -201,8 +201,9 @@ function fitMessage() {
   field.style.height = field.scrollHeight + "px";
   field.scrollTop = scroll;
 }
-function updateComposer() {
+function updateComposer(filesChanged = false) {
   preservePage(() => {
+    if (filesChanged) $("file-list").replaceChildren(...draft.files.map(fileRow));
     const field = $("message");
     if (field.value !== draft.text) field.value = draft.text;
     const editable = !activeSend && !draft.uncertain;
@@ -216,15 +217,15 @@ function updateComposer() {
     for (const control of $("file-list").querySelectorAll("button")) {
       const restore = control.dataset.reselect !== undefined;
       control.hidden = !editable && !(restore && canStage());
-      control.disabled = Boolean(staging);
+      control.disabled = Boolean(additions);
     }
     const missing = draft.files.some((entry) => !entry.file);
     $("attach").hidden = $("send").hidden = !editable;
     $("retry-send").hidden = Boolean(activeSend) || !draft.uncertain;
-    $("send").disabled = !editable || Boolean(staging) || missing || (!draft.text.trim() && !draft.files.length);
-    $("retry-send").disabled = Boolean(staging) || missing;
+    $("send").disabled = !editable || Boolean(additions) || missing || (!draft.text.trim() && !draft.files.length);
+    $("retry-send").disabled = Boolean(additions) || missing;
     $("discard").hidden = $("retry-send").hidden;
-    $("discard").disabled = Boolean(staging);
+    $("discard").disabled = Boolean(additions);
     fitMessage();
   });
 }
@@ -234,42 +235,38 @@ $("remove-ref").onclick = () => {
   save();
   updateComposer();
 };
-function showFiles() {
-  const rows = draft.files.map((entry, index) => {
-    const row = el("div", undefined, "draft-file");
-    const thumbnail = el("span", undefined, "draft-thumbnail");
-    thumbnail.setAttribute("aria-hidden", "true");
-    if (entry.preview) thumbnail.append(entry.preview);
-    else thumbnail.textContent = entry.name.includes(".") ? entry.name.split(".").at(-1).slice(0, 5) : "file";
-    const name = el("span", entry.name, "draft-name");
-    name.title = entry.name;
-    row.append(thumbnail, name, el("small", entry.size < 1024 ? entry.size + " b"
-      : entry.size < 1024 ** 2 ? (entry.size / 1024).toFixed(1) + " kib"
-      : (entry.size / 1024 ** 2).toFixed(1) + " mib"));
-    if (!entry.file) {
-      const choose = button("reselect", () => {
-        reselect = entry;
-        $("files").multiple = false;
-        $("files").click();
-      });
-      choose.dataset.reselect = "";
-      choose.setAttribute("aria-label", "reselect " + entry.name);
-      row.append(choose);
-    }
-    const remove = button("×", () => {
-      draft.files.splice(index, 1);
-      $("file-problem").textContent = "";
-      save();
-      showFiles();
-      const next = $("file-list").children[index] || $("file-list").lastChild;
-      (next?.lastChild || $("files")).focus({ preventScroll: true });
+function fileRow(entry, index) {
+  const row = el("div", undefined, "draft-file");
+  const thumbnail = el("span", undefined, "draft-thumbnail");
+  thumbnail.setAttribute("aria-hidden", "true");
+  if (entry.preview) thumbnail.append(entry.preview);
+  else thumbnail.textContent = entry.name.includes(".") ? entry.name.split(".").at(-1).slice(0, 5) : "file";
+  const name = el("span", entry.name, "draft-name");
+  name.title = entry.name;
+  row.append(thumbnail, name, el("small", entry.size < 1024 ? entry.size + " b"
+    : entry.size < 1024 ** 2 ? (entry.size / 1024).toFixed(1) + " kib"
+    : (entry.size / 1024 ** 2).toFixed(1) + " mib"));
+  if (!entry.file) {
+    const choose = button("reselect", () => {
+      reselect = entry;
+      $("files").multiple = false;
+      $("files").click();
     });
-    remove.setAttribute("aria-label", "remove " + entry.name);
-    row.append(remove);
-    return row;
+    choose.dataset.reselect = "";
+    choose.setAttribute("aria-label", "reselect " + entry.name);
+    row.append(choose);
+  }
+  const remove = button("×", () => {
+    draft.files.splice(index, 1);
+    $("file-problem").textContent = "";
+    save();
+    updateComposer(true);
+    const next = $("file-list").children[index] || $("file-list").lastChild;
+    (next?.lastChild || $("files")).focus({ preventScroll: true });
   });
-  preservePage(() => { $("file-list").replaceChildren(...rows); });
-  updateComposer();
+  remove.setAttribute("aria-label", "remove " + entry.name);
+  row.append(remove);
+  return row;
 }
 const rasterType = /^image\/(png|jpeg|gif|webp|bmp|avif)$/i;
 async function attachBytes(entry, file) {
@@ -307,56 +304,54 @@ async function digest(file) {
     throw new Error("couldn’t read " + fileName(file) + ". choose its original again.");
   }
 }
-async function restoreFiles(files, missing) {
-  const matches = [];
-  for (const file of files) {
-    const candidates = missing.filter((entry) => entry.size === file.size);
-    const hash = await digest(file);
-    const match = candidates.find((entry) =>
-      entry.sha256 === hash || (!draft.uncertain && !entry.sha256 && entry.name === fileName(file)));
-
-    if (!match) throw new Error(fileName(file) + " does not match a missing original file.");
-    missing.splice(missing.indexOf(match), 1);
-    matches.push({ entry: match, hash, file });
-  }
-  for (const {entry, hash, file} of matches) {
-    entry.sha256 = hash;
-    attachBytes(entry, file);
-  }
-  save();
-}
-let additions = Promise.resolve();
 function stage(files, target = null) {
   if (!files.length || !canStage()) return;
-  staging++;
-  updateComposer();
-  // A later gesture must see the slots filled by an earlier digest check.
-  additions = additions.then(async () => {
+  const owner = draft;
+  const work = (additions || Promise.resolve()).then(async () => {
+    if (draft !== owner) return;
+    let changed = false;
     try {
       $("file-problem").textContent = "";
-      if (draft.uncertain || target) {
-        await restoreFiles(files, target ? [target] : draft.files.filter((entry) => !entry.file));
-      } else {
-        if (draft.files.length + files.length > 10)
+      const missing = target ? [target] : owner.uncertain ? owner.files.filter(entry => !entry.file) : null;
+      if (!missing) {
+        if (owner.files.length + files.length > 10)
           throw new Error("a message can have at most 10 files.");
-        const bytes = [...draft.files, ...files].reduce((total, file) => total + file.size, 0);
-        if (bytes + new TextEncoder().encode(draft.text).length > 90 * 1024 * 1024)
+        const bytes = [...owner.files, ...files].reduce((total, file) => total + file.size, 0);
+        if (bytes + new TextEncoder().encode(owner.text).length > 90 * 1024 * 1024)
           throw new Error("the message and files exceed 90 mib.");
-        const entries = [];
-        for (const file of files)
-          entries.push({ name: fileName(file), size: file.size, sha256: await digest(file) });
-        draft.files.push(...entries);
-        for (const [i, entry] of entries.entries()) attachBytes(entry, files[i]);
-        save();
       }
-      showFiles();
+      const selected = [];
+      for (const file of files) {
+        const sha256 = await digest(file);
+        if (draft !== owner) return;
+        const name = fileName(file);
+        let entry;
+        if (missing) {
+          const index = missing.findIndex(e => e.size === file.size &&
+            (e.sha256 === sha256 || (!owner.uncertain && !e.sha256 && e.name === name)));
+          if (index < 0) throw new Error(name + " does not match a missing original file.");
+          entry = missing.splice(index, 1)[0];
+        } else entry = { name, size: file.size };
+        selected.push({ entry, sha256, file });
+      }
+      for (const { entry, sha256, file } of selected) {
+        if (!missing) owner.files.push(entry);
+        entry.sha256 = sha256;
+        attachBytes(entry, file);
+      }
+      save();
+      changed = true;
     } catch (error) {
-      $("file-problem").textContent = error.message;
+      if (draft === owner) $("file-problem").textContent = error.message;
     } finally {
-      staging--;
-      updateComposer();
+      if (draft === owner) {
+        if (additions === work) additions = null;
+        updateComposer(changed);
+      }
     }
   });
+  additions = work;
+  updateComposer();
 }
 $("message").oninput = () => {
   draft.text = $("message").value;
@@ -522,6 +517,7 @@ function caption(text) {
 }
 function resetDraft() {
   draft = newDraft();
+  additions = null;
   receiptMissing = false;
   save();
   resetPicker();
@@ -529,7 +525,7 @@ function resetDraft() {
   $("receipt").textContent = "";
   $("discard-choice").hidden = $("draft-choice").hidden = true;
   $("compose-actions").hidden = false;
-  showFiles();
+  updateComposer(true);
 }
 $("discard").onclick = () => {
   preservePage(() => {
@@ -1706,7 +1702,7 @@ function refresh() {
     todos.refreshOpen();
   poll("detail", detailRead);
   refreshChat(routeVersion);
-  if (!activeSend && !staging && draft.uncertain) poll("receipt", reconcile);
+  if (!activeSend && !additions && draft.uncertain) poll("receipt", reconcile);
 }
 
 let fieldWidth = 0;
@@ -1746,7 +1742,7 @@ Promise.allSettled([
   if (applyOpening()) attention.update();
 });
 if (draft.uncertain) $("receipt").textContent = "checking whether your message arrived…";
-showFiles();
+updateComposer(true);
 startRoute();
 window.addEventListener("pagehide", () => {
   inspection.close();

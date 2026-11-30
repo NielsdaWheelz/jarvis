@@ -189,7 +189,7 @@ class MemoryWorker:
             message.c.control_sequence
         )
         prepare_requested = perf_counter()
-        async with self.memory.database.begin() as connection:
+        async with self.owner.database.begin() as connection:
             prepare_started = perf_counter()
             batch = await self.memory.library.next_compaction(connection, cutoff=cutoff)
             control = await connection.scalar(control_sequence)
@@ -220,8 +220,8 @@ class MemoryWorker:
         permit = self.owner.permit("jarvis-compaction:" + str(uuid4()))
         as_of = datetime.now(UTC)
         if batch.copies:
-            await self.owner.require_current(permit)
-            async with self.memory.database.begin() as connection:
+            self.owner.require_issuer(permit)
+            async with self.owner.database.begin() as connection:
                 latest = await connection.scalar(control_sequence)
                 if cancellation.cancelled or latest != control:
                     return False
@@ -289,8 +289,8 @@ class MemoryWorker:
             while True:
                 if cancellation.cancelled:
                     return False
-                await self.owner.require_current(permit)
-                async with self.memory.database.connect() as connection:
+                self.owner.require_issuer(permit)
+                async with self.owner.database.connect() as connection:
                     latest = await connection.scalar(control_sequence)
                 if cancellation.cancelled or latest != control:
                     return False
@@ -405,9 +405,9 @@ class MemoryWorker:
                     return False
                 except TimeoutError:
                     pass
-        await self.owner.require_current(permit)
+        self.owner.require_issuer(permit)
         commit_requested = perf_counter()
-        async with self.memory.database.begin() as connection:
+        async with self.owner.database.begin() as connection:
             commit_started = perf_counter()
             latest = await connection.scalar(control_sequence)
             if cancellation.cancelled or latest != control:

@@ -489,7 +489,7 @@ internal fun MessagePlate(
     val read = remember(route) { ReadState<ChatMessage>() }
     val path = "/api/messages/${route.id}"
     val polling = history.attending && !sending
-    read.load(route, reload, poll = polling) {
+    read.load(route to sending, reload, poll = if (polling) true else null) {
         val epoch = history.authorizationEpoch
         val row = api.read(path)?.let {
             if (it.optString("id") != route.id) throw org.json.JSONException("invalid message response")

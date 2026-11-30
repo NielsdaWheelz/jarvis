@@ -29,9 +29,10 @@ from pydantic import (
     model_validator,
 )
 
+from jarvis._model import ClosedModel
+
 if TYPE_CHECKING:
-    from jarvis._model import ClosedModel
-from jarvis.agent_control import AgentController
+    from jarvis.agent_control import AgentController
 
 AGENT_READ_IDS = tuple(ToolId("agent." + verb) for verb in ("list", "info", "read"))
 AGENT_WRITE_IDS = tuple(

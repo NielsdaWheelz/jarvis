@@ -11,9 +11,7 @@ import httpx
 from llm_tools import (
     BraveSearchProvider,
     SafeWebReader,
-    ToolBinding,
     ToolCatalog,
-    ToolEffect,
     ToolFamily,
     Unavailable,
     WebSearchInput,
@@ -180,9 +178,9 @@ def build_tool_composition(
     )
     catalog = ToolCatalog.compose(
         (
-            _bind_write_policy(agent_family(agents)),
+            bind_action_requests(agent_family(agents)),
             *(
-                _bind_write_policy(
+                bind_action_requests(
                     ToolFamily(
                         reads.namespace,
                         reads.declarations + writes.declarations,
@@ -207,9 +205,9 @@ def build_tool_composition(
             ),
             memory_family(memory),
             receipt_family(owner),
-            _bind_write_policy(work_family(work)),
-            _bind_write_policy(events_family(events)),
-            _bind_write_policy(submission_family(attachments)),
+            bind_action_requests(work_family(work)),
+            bind_action_requests(events_family(events)),
+            bind_action_requests(submission_family(attachments)),
         )
     )
     if any(
@@ -252,31 +250,6 @@ def google_tokens(settings: Settings, http: httpx.AsyncClient) -> GoogleTokenMan
         active_key_version=settings.connector_encryption_key_version,
         single_secret=settings.connector_encryption_secret.get_secret_value(),
         project_id=settings.workspace_project_id,
-    )
-
-
-def _bind_write_policy(family: ToolFamily) -> ToolFamily:
-    bindings: list[ToolBinding[object, object, object]] = []
-    for binding in family.bindings:
-        if binding.spec.effect is not ToolEffect.Write:
-            bindings.append(binding)
-            continue
-        inputs = {
-            **binding.policy_inputs,
-            "action_authority": "jarvis.action.v2",
-        }
-        bindings.append(
-            ToolBinding(
-                spec=binding.spec,
-                execute=binding.execute,
-                replay_policy=binding.replay_policy,
-                implementation_revision=binding.implementation_revision,
-                policy_epoch=binding.policy_epoch,
-                policy_inputs=inputs,
-            )
-        )
-    return bind_action_requests(
-        ToolFamily(family.namespace, family.declarations, tuple(bindings))
     )
 
 

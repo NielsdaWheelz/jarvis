@@ -772,6 +772,7 @@ async def read_original_source(
                 "end",
             }:
                 return unavailable
+            focus = cast(Data, focus)
             begin, end = focus["start"], focus["end"]
             through = begin
             if type(begin) is not int or type(end) is not int or begin >= end:

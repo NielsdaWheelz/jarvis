@@ -49,6 +49,7 @@ async def _identify(
     originals: dict[str, WorkspaceEnrollment | FrozenWorkspaceWrite] = {}
     witnesses: set[str] = set()
     count = 0
+    scoped_action = False
     if current is not None:
         originals[current.account] = current
         witnesses.add(current.subject)
@@ -65,8 +66,9 @@ async def _identify(
             or frozen.tool != stored.tool_name
         ):
             raise WorkspaceError("workspace_grant_evidence_invalid")
-        if scope == row["source_conversation_id"] and stored.status in _OPEN:
-            count += 1
+        if scope == row["source_conversation_id"]:
+            scoped_action = True
+            count += stored.status in _OPEN
         originals[frozen.account] = frozen
         if (
             frozen.tool == "gmail.create_draft"
@@ -76,7 +78,7 @@ async def _identify(
             and frozen.effect.editor is not None
         ):
             witnesses.add(frozen.effect.editor.google_sub)
-    if scope is not None and not count:
+    if scope is not None and not (count or (scoped_action and existing is not None)):
         raise WorkspaceError("unresolved_workspace_grant_not_found")
 
     # Only the original writer's available slot, reverified against its named reads,

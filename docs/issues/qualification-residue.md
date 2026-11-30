@@ -14,32 +14,20 @@ and [slice 6](https://github.com/NielsdaWheelz/jarvis/blob/42f1fa21c3d2f687a3f3f
 reports name the exact resources. later deployment housekeeping does not record
 disposal of these inventories.
 
-on 2026-11-29, docker desktop held two macbook rehearsal checkouts after
-fixture teardown. the named receipts are under
-`~/.local/state/jarvis/verified-slices/`.
-
-| checkout | source | check | cleanup |
-|---|---|---|---|
-| `rehearsal-_pi2sp9x/checkout` | `2042f5a` | initial fixture failed | removed after the open handle cleared. see `artifact-catalog/baseline/cleanup-retry.json`. |
-| `rehearsal-jmx6kkgj/checkout` | `00318f3` | local schema check passed | docker desktop still held the checkout. see `bootstrap/local-00318f3/receipt.json`. |
-
-the second checkout's four preliminary commits are preserved in
-`rehearsal-disposition/bootstrap-00318f3.bundle`, based on `a6760f6`.
-record disposal when the rehearsal wrapper's open-user check clears.
-
-two receipt-list checkouts at `49c01fa` also remain on macbook.
-`rehearsal-_1kz5flr/checkout` was the failed trial and
-`rehearsal-pz01jawe/checkout` was the passing trial. both disposable
-containers were removed. at 05:44 utc on 2026-11-30, the rehearsal wrapper
-still found open handles from the docker desktop vm on both checkouts.
-retry scoped removal when the handles clear. the receipts are under
-`~/.local/state/jarvis/simplification/1085a37/receipt-list/` in
-`scratch-cleanup.json` and `coordinator-cleanup.json`.
-
 resolved when a read-only inventory establishes each named resource's current
 status, any remaining disposable resources are removed through scoped operational
 cleanup, and disposition is recorded. preserve canonical application state and
 native histories.
+
+on november 30, the macbook's remaining 11 detached jarvis rehearsal checkouts
+were removed under their scratch locks after checking for mounts, open files and
+local changes. these included bootstrap, both receipt-list runs and all three
+owner-reference runs. five original checks passed and six failed. four failed
+runs never produced every promised output. original receipts and available
+evidence were reopened and hashed. all eight distinct revisions were recovered
+in a fresh repository. the per-checkout results, original receipt paths and
+recovery bundle are under
+`~/.local/state/jarvis/simplification/old-workspace-cleanup/rehearsals/`.
 
 the drive download custody check at `0c87679` passed on the macbook. its
 container and synthetic files were removed. on november 30, docker desktop
@@ -48,14 +36,6 @@ found no open users or container mounts. the checkout and its registration
 were removed. the original check, verified source bundle and cleanup hashes
 are recorded in
 `~/Documents/code/.rehearsal-evidence/jarvis-drive-download-custody/linux-custody/cleanup-final.json`.
-
-three owner-reference checkouts remain registered after their disposable databases
-were removed. the macos virtualization process still holds directories from
-the earlier sql bind mounts. the final rehearsal streamed the sql and removed
-its checkout. see `owner-reference/cleanup-status.json` and the three earlier
-receipts under `owner-reference/{baseline,baseline-matrix,candidate}/`. the
-first candidate commit is retained in `owner-reference/first-candidate.bundle`.
-remove the three checkouts when the wrapper finds no open users or mounts.
 
 the two service-account trials passed. on 2026-11-30 the docker desktop
 handles cleared and the macbook checkouts `rehearsal-qyir7rsq` and

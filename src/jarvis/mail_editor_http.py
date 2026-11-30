@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable, Coroutine
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Request
+from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException
@@ -16,7 +18,6 @@ from jarvis.home_file_content import download_headers, media_type
 from jarvis.home_reads import eligible_draft
 from jarvis.home_uploads import CompleteMultipartParser
 from jarvis.mail_editor import (
-    EditCommand,
     EditorFailure,
     FileParts,
     MailEditor,
@@ -32,7 +33,7 @@ from jarvis.mail_files import (
     canonical_media_type,
 )
 from jarvis.mail_revisions import EditableDraft
-from jarvis.owner_gmail import MailError
+from jarvis.owner_draft import EditCommand, MailError
 from jarvis.ownership import Database
 
 # Includes the escaped JSON envelope. MIME limits apply separately after construction.
@@ -114,10 +115,27 @@ async def _command(request: Request) -> tuple[EditCommand, FileParts]:
         await form.close()
 
 
+class _EditorRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def respond(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except (EditorFailure, MailError) as exc:
+                failure = mail_failure(exc) if isinstance(exc, MailError) else exc
+                return JSONResponse(failure.body, status_code=failure.status)
+
+        return respond
+
+
 def build_mail_editor_router(
     editor: MailEditor, database: Database, scope: str
 ) -> APIRouter:
-    router = APIRouter(prefix="/api/mail/{message_id}/draft/{create_action_id}")
+    router = APIRouter(
+        prefix="/api/mail/{message_id}/draft/{create_action_id}",
+        route_class=_EditorRoute,
+    )
 
     async def target(message_id: UUID, create_action_id: UUID) -> EditableDraft:
         async with database.connect() as conn:
@@ -126,101 +144,71 @@ def build_mail_editor_router(
             raise EditorFailure(404, "unknown_draft")
         return value
 
-    def failure(exc: EditorFailure | MailError) -> JSONResponse:
-        error = mail_failure(exc) if isinstance(exc, MailError) else exc
-        return JSONResponse(error.body, status_code=error.status)
-
     async def get(message_id: UUID, create_action_id: UUID) -> Response:
-        try:
-            body = await editor.current(await target(message_id, create_action_id))
-            status = (
-                202
-                if body["state"] in ("entered", "send_unknown", "save_unknown")
-                else 200
-            )
-            return JSONResponse(body, status_code=status)
-        except (EditorFailure, MailError) as exc:
-            return failure(exc)
+        body = await editor.current(await target(message_id, create_action_id))
+        status = (
+            202 if body["state"] in ("entered", "send_unknown", "save_unknown") else 200
+        )
+        return JSONResponse(body, status_code=status)
 
     async def file(
         message_id: UUID, create_action_id: UUID, slot: int, version: str
     ) -> Response:
-        try:
-            item, body = await editor.file(
-                await target(message_id, create_action_id), version, slot
-            )
-            media = media_type(body[:16])
-            return Response(
-                body,
-                media_type=media,
-                headers=download_headers(item.filename, media, len(body)),
-            )
-        except (EditorFailure, MailError) as exc:
-            return failure(exc)
+        item, body = await editor.file(
+            await target(message_id, create_action_id), version, slot
+        )
+        media = media_type(body[:16])
+        return Response(
+            body,
+            media_type=media,
+            headers=download_headers(item.filename, media, len(body)),
+        )
 
     async def put(
         message_id: UUID, create_action_id: UUID, identifier: UUID, request: Request
     ) -> Response:
-        try:
-            owned = await target(message_id, create_action_id)
-            command, files = await _command(request)
-            status, body = await editor.submit(owned, identifier, command, files)
-            return JSONResponse(body, status_code=status)
-        except (EditorFailure, MailError) as exc:
-            return failure(exc)
+        owned = await target(message_id, create_action_id)
+        command, files = await _command(request)
+        status, body = await editor.submit(owned, identifier, command, files)
+        return JSONResponse(body, status_code=status)
 
     async def lookup(
         message_id: UUID, create_action_id: UUID, identifier: UUID
     ) -> Response:
-        try:
-            status, body = await editor.status(
-                await target(message_id, create_action_id), identifier
-            )
-            return JSONResponse(body, status_code=status)
-        except (EditorFailure, MailError) as exc:
-            return failure(exc)
+        status, body = await editor.status(
+            await target(message_id, create_action_id), identifier
+        )
+        return JSONResponse(body, status_code=status)
 
     async def resolve_save(
         message_id: UUID, create_action_id: UUID, request: Request
     ) -> Response:
+        owned = await target(message_id, create_action_id)
+        body = bytearray()
+        async for piece in request.stream():
+            if len(body) + len(piece) > 2048:
+                raise EditorFailure(413, "too_large")
+            body.extend(piece)
         try:
-            owned = await target(message_id, create_action_id)
-            body = bytearray()
-            async for piece in request.stream():
-                if len(body) + len(piece) > 2048:
-                    raise EditorFailure(413, "too_large")
-                body.extend(piece)
             decision = ResolveSave.model_validate_json(body)
-            return JSONResponse(await editor.resolve_save(owned, decision))
         except ValidationError:
-            return JSONResponse(
-                {"state": "failed", "reason": "invalid_decision"}, status_code=422
-            )
-        except (EditorFailure, MailError) as exc:
-            return failure(exc)
+            raise EditorFailure(422, "invalid_decision") from None
+        return JSONResponse(await editor.resolve_save(owned, decision))
 
     async def send_review(
         message_id: UUID, create_action_id: UUID, review: SendReview
     ) -> Response:
-        try:
-            return JSONResponse(
-                await editor.review_send(
-                    await target(message_id, create_action_id), review
-                )
-            )
-        except (EditorFailure, MailError) as exc:
-            return failure(exc)
+        return JSONResponse(
+            await editor.review_send(await target(message_id, create_action_id), review)
+        )
 
     async def approve_send(
         message_id: UUID, create_action_id: UUID, approval_id: str, _choice: SendChoice
     ) -> Response:
-        try:
-            status, body = await editor.approve_send(
-                await target(message_id, create_action_id), approval_id
-            )
-            return JSONResponse(body, status_code=status)
-        except (EditorFailure, MailError) as exc:
-            return failure(exc)
+        status, body = await editor.approve_send(
+            await target(message_id, create_action_id), approval_id
+        )
+        return JSONResponse(body, status_code=status)
 
     router.add_api_route("", get, methods=["GET"])
     router.add_api_route("/files/{slot}", file, methods=["GET"])

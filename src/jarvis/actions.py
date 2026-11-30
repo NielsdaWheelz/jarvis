@@ -34,6 +34,7 @@ from sqlalchemy import (
     RowMapping,
     Text,
     and_,
+    case,
     func,
     literal,
     or_,
@@ -2438,6 +2439,7 @@ async def _delivered_archived_actions(
     # checks host settlement metadata, never retired worker payloads.
     origin = message.alias("origin")
     conclusion = message.alias("conclusion")
+    saved_id = origin.c.trace["settlement"]["conclusion_message_id"].as_string()
     inline = (
         await connection.execute(
             select(
@@ -2452,10 +2454,16 @@ async def _delivered_archived_actions(
             .select_from(
                 action.join(origin, origin.c.id == action.c.origin_message_id).join(
                     conclusion,
-                    conclusion.c.id.cast(Text)
-                    == origin.c.trace["settlement"][
-                        "conclusion_message_id"
-                    ].as_string(),
+                    and_(
+                        conclusion.c.id
+                        == case(
+                            (
+                                func.pg_input_is_valid(saved_id, "uuid"),
+                                saved_id.cast(conclusion.c.id.type),
+                            )
+                        ),
+                        conclusion.c.id.cast(Text) == saved_id,
+                    ),
                 )
             )
             .where(
@@ -2478,7 +2486,10 @@ async def _delivered_archived_actions(
                     "NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
                     "action.execution_contract->'input_message_ids') "
                     "AS captured(value) "
-                    "LEFT JOIN message AS input ON input.id::text = captured.value "
+                    "LEFT JOIN message AS input ON input.id = CASE "
+                    "WHEN pg_input_is_valid(captured.value,'uuid') "
+                    "THEN captured.value::uuid END "
+                    "AND input.id::text = captured.value "
                     "WHERE input.id IS NULL OR input.role NOT IN ('owner', 'host') "
                     "OR input.source_conversation_id <> origin.source_conversation_id "
                     "OR input.processed_at IS DISTINCT FROM conclusion.created_at "

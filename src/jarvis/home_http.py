@@ -40,7 +40,6 @@ from jarvis.home_reads import (
     artifact_discussion,
     clear_shown,
     conversation,
-    dated_occurrence,
     mail_revision,
     record_shown,
     shown_totals,
@@ -285,15 +284,6 @@ def create_home_app(
         ):
             return Response(status_code=304, headers=headers)
         return JSONResponse({"as_of": as_of, **state}, headers=headers)
-
-    async def occurrence(
-        occurrence_id: UUID, identifier: UUID | None = None
-    ) -> dict[str, UUID]:
-        async with database.connect() as conn:
-            result = await dated_occurrence(conn, scope, occurrence_id, identifier)
-        if result is None:
-            raise HTTPException(404, "dated result unavailable")
-        return {"message_id": result[0], "todo_id": result[1]}
 
     async def source_grant() -> WorkspaceEnrollment | None:
         if source_enrollment is None:
@@ -557,20 +547,12 @@ def create_home_app(
     app.add_api_route("/api/todos/{identifier}", todo, methods=["GET"])
     app.add_api_route("/api/todos/{identifier}/results", results, methods=["GET"])
     app.add_api_route(
-        "/api/todos/{identifier}/occurrences/{occurrence_id}",
-        occurrence,
-        methods=["GET"],
-    )
-    app.add_api_route(
         "/api/drive/origin/{identifier}/content", file, methods=["GET", "HEAD"]
     )
     mount_drive(app, drive_reader, attachments.pending, attachments.inspect)
     mount_gmail_files(app, gmail_reads, attachments, source_grant)
     app.add_api_route("/api/home", home, methods=["GET"])
     app.add_api_route(_PHONE_ROUTE, phone_registration, methods=["GET", "PUT"])
-    app.add_api_route(
-        "/api/workspace/occurrences/{occurrence_id}", occurrence, methods=["GET"]
-    )
     app.add_api_route("/api/artifacts", artifacts, methods=["GET"])
     app.add_api_route("/api/artifacts/{slug}", artifact, methods=["GET"])
     app.add_api_route(

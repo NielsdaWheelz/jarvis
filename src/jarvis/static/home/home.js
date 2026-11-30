@@ -1318,7 +1318,7 @@ function navigate(path, { origin, canvasSelection = path, filesSelector, replace
   if (replace) {
     if (isDetail(location.pathname)) changeState({ canvasSelection });
     else changeState({ canvasSelection }, path);
-    startRoute();
+    startRoute(undefined, origin?.hasAttribute("data-file-page"));
     return;
   }
   if (
@@ -1430,7 +1430,7 @@ function empty(title) {
   return box;
 }
 
-function startRoute(previousEntry) {
+function startRoute(previousEntry, filePage = false) {
   const leavingPanel = previousEntry !== undefined && document.body.dataset.panel === "open" && !history.state?.panel;
   if (mailEditor && mailEditor.path !== history.state?.canvasSelection) {
     mailEditor.close();
@@ -1472,7 +1472,7 @@ function startRoute(previousEntry) {
   restoreOverview = Boolean(history.state.position && !detail && !history.state.panel);
   revealTodo = history.state.targetRevealed ? null : todo;
   const sameFiles = files.showing(history.state.canvasSelection, history.state.canvasEntry ?? shownIndex);
-  if (!sameFiles) files.close();
+  if (!sameFiles) files.close(filePage ? history.state.canvasSelection : null);
   const sameCanvas = leavingPanel && (displayed === history.state.canvasSelection || sameFiles);
   if (!restoreOverview && !detail && !history.state.panel && !sameCanvas) $("canvas").scrollTop = 0;
   $("todo-return").hidden = !todo;

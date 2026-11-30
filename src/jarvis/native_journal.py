@@ -68,7 +68,16 @@ from provider_runtime.agent_runtime import (
 )
 from provider_runtime.agent_runtime.neon_control import NeonControlError
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, RowMapping, case, func, literal, select, update
+from sqlalchemy import (
+    ColumnElement,
+    RowMapping,
+    bindparam,
+    case,
+    func,
+    literal,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.selectable import CTE
@@ -1919,6 +1928,7 @@ async def publish_product(
     if stopping:
         await cancel_unentered_actions(connection, stopping, timestamp)
     settled_outcomes: list[dict[str, object]] = []
+    updates: list[dict[str, object]] = []
     for identifier, disposition in statuses.items():
         target = inputs[identifier]
         state = {
@@ -1987,16 +1997,17 @@ async def publish_product(
             }
         if len(canonical_json_bytes(trace)) > MAX_TRACE_BYTES:
             raise NativeContentDefect("request settlement trace exceeds its bound")
-        await connection.execute(
-            update(message)
-            .where(message.c.id == identifier)
-            .values(
-                request_state=state,
-                native_retry_after=None,
-                wait_reason=wait_reason if state == "waiting" else None,
-                processed_at=timestamp if state in {"completed", "stopped"} else None,
-                trace=trace,
-            )
+        updates.append(
+            {
+                "input_id": identifier,
+                "request_state": state,
+                "native_retry_after": None,
+                "wait_reason": wait_reason if state == "waiting" else None,
+                "processed_at": timestamp
+                if state in {"completed", "stopped"}
+                else None,
+                "trace": trace,
+            }
         )
         if state in {"completed", "stopped"}:
             completed.append(identifier)
@@ -2012,6 +2023,10 @@ async def publish_product(
                 "wait_reason": wait_reason if state == "waiting" else None,
                 "action_refs": sorted(map(str, refs)) if state == "waiting" else [],
             }
+        )
+    if updates:
+        await connection.execute(
+            update(message).where(message.c.id == bindparam("input_id")), updates
         )
     if conclusion_id is not None:
         await connection.execute(

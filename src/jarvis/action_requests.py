@@ -68,14 +68,14 @@ def bind_action_requests(family: ToolFamily) -> ToolFamily:
         ) -> Any:
             return await original(value.arguments, context)
 
-        spec = action_request_spec(binding.spec)
         bindings.append(
             replace(
                 binding,
-                spec=spec,
+                spec=action_request_spec(binding.spec),
                 execute=Available(execute),
                 policy_inputs={
                     **binding.policy_inputs,
+                    "action_authority": "jarvis.action.v2",
                     "action_request_revision": "jarvis-action-request.v2",
                 },
             )

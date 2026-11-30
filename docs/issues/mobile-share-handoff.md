@@ -10,5 +10,3 @@ remaining installed checks are a fresh browser sign-in, an unauthorized
 account, administrator grant revocation, a real canvas handoff and withdrawal,
 file grant expiry, reboot/unlock and a fresh reinstall. retain saved owner
 state when exercising the device lifecycle.
-
-process-death replay has a separate emulator reproduction. [interrupted share](android-share-replay.md)

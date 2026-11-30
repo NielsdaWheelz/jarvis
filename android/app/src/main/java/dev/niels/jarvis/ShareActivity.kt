@@ -27,15 +27,22 @@ class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val capture = ViewModelProvider(this)[ShareCapture::class.java]
-        capture.receive(Drafts.get(this), intent)
+        val reopened = savedInstanceState != null ||
+            (isTaskRoot && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0)
+        if (!reopened) capture.receive(Drafts.get(this), intent)
         setContent {
             val state by capture.state.collectAsState()
             Paper {
                 Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(20.dp)) {
                     when (val result = state) {
+                        CaptureState.Interrupted -> {
+                            BasicText("this share was interrupted", style = type.murmur)
+                            WordButton("open chat without adding", capture::openWithoutAdding)
+                            WordButton("add to draft", { capture.receive(Drafts.get(this@ShareActivity), intent) })
+                        }
                         CaptureState.Copying -> BasicText("copying the shared original", style = type.murmur)
                         is CaptureState.Unavailable -> BasicText(result.message, style = type.murmur)
-                        CaptureState.Saved -> LaunchedEffect(Unit) {
+                        CaptureState.OpenChat -> LaunchedEffect(Unit) {
                             startActivity(Intent(this@ShareActivity, MainActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                 .putExtra("chat", true))
@@ -49,23 +56,27 @@ class ShareActivity : ComponentActivity() {
 }
 
 internal sealed interface CaptureState {
+    data object Interrupted : CaptureState
     data object Copying : CaptureState
-    data object Saved : CaptureState
+    data object OpenChat : CaptureState
     data class Unavailable(val message: String) : CaptureState
 }
 
 internal class ShareCapture : ViewModel() {
-    private var started = false
-    private val result = MutableStateFlow<CaptureState>(CaptureState.Copying)
+    private val result = MutableStateFlow<CaptureState>(CaptureState.Interrupted)
     val state: StateFlow<CaptureState> get() = result
 
+    fun openWithoutAdding() {
+        if (result.value == CaptureState.Interrupted) result.value = CaptureState.OpenChat
+    }
+
     fun receive(drafts: Drafts, intent: Intent) {
-        if (started) return
-        started = true
+        if (result.value != CaptureState.Interrupted) return
+        result.value = CaptureState.Copying
         viewModelScope.launch {
             result.value = try {
                 drafts.receive(intent)
-                CaptureState.Saved
+                CaptureState.OpenChat
             } catch (e: DraftProblem) {
                 CaptureState.Unavailable(checkNotNull(e.message))
             } catch (_: IOException) {

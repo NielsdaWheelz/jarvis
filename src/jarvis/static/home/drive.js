@@ -238,7 +238,7 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
         row.focus({ preventScroll: true });
       }
     }
-    const snapshot = { depth: 0, rows: new Map(), next: null, partial: false };
+    const snapshot = { depth: 0, ids: new Set(), next: null, partial: false };
     view.list = snapshot;
     controls(selector, folder, ref.subject);
     if (folder?.can_attach === true) page.append(attachButton(
@@ -282,36 +282,39 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
       view.refreshPending();
     }
 
-    const locations = new Map();
-    function showLocations(subject) {
-      const groups = new Map();
-      for (const entry of snapshot.rows.values()) {
-        const group = groups.get(entry.file.name) || [];
-        group.push(entry);
-        groups.set(entry.file.name, group);
+    const locations = new Map(), firstRows = new Map();
+    // The second matching row changes the first row's label too. Later rows only change themselves.
+    function onDuplicate(parts, row, label) {
+      const key = JSON.stringify(parts);
+      if (!firstRows.has(key)) {
+        firstRows.set(key, row);
+        return;
       }
-      for (const group of groups.values()) {
-        if (group.length < 2) continue;
-        for (const entry of group) {
-          if (entry.details) continue;
-          const id = entry.file.id;
-          const suffix = group.some(other => other !== entry && other.file.parent === entry.file.parent)
-            ? " · " + id.slice(-8) : "";
-          const set = text => {
-            if (!signal.aborted) entry.place.textContent = " · " + text + suffix;
-          };
-          if (!entry.file.parent) {
-            set("no accessible parent");
-            continue;
-          }
-          const parent = entry.file.parent;
-          if (!locations.has(parent))
-            locations.set(parent, read("/api/drive/" + subject + "/" + parent, signal));
-          entry.details = locations.get(parent)
-            .then(item => set([...item.trail.map(part => part.name), item.name].join(" / ")))
-            .catch(() => set("location unavailable"));
-        }
-      }
+      const first = firstRows.get(key);
+      if (first) label(first);
+      firstRows.set(key, null);
+      label(row);
+    }
+
+    async function showLocation(row, subject) {
+      const { item, place } = row;
+      const parent = item.parent;
+      if (!locations.has(parent)) locations.set(parent, parent
+        ? read("/api/drive/" + subject + "/" + parent, signal)
+          .then(folder => [...folder.trail.map(part => part.name), folder.name].join(" / "))
+          .catch(() => "location unavailable")
+        : "no accessible parent");
+      const location = await locations.get(parent);
+      if (signal.aborted) return;
+      const prefix = " · " + location;
+      place.textContent = prefix;
+      onDuplicate([item.name, location], row, sibling => {
+        const short = sibling.item.id.slice(-8);
+        sibling.place.textContent = prefix + " · " + short;
+        onDuplicate([item.name, location, short], sibling, peer => {
+          peer.place.textContent = prefix + " · " + peer.item.id;
+        });
+      });
     }
 
     async function load(cursor) {
@@ -324,7 +327,8 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
         if (signal.aborted) return false;
         if (ref.subject && result.subject !== ref.subject) throw new Error(messages.drive_inaccessible);
         for (const item of result.items) {
-          if (snapshot.rows.has(item.id)) continue;
+          if (snapshot.ids.has(item.id)) continue;
+          snapshot.ids.add(item.id);
           const row = el("li");
           const open = link(item.name, drivePath({ kind: "drive_file", subject: result.subject, id: item.id }));
           const details = el("small");
@@ -332,16 +336,15 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
           details.append(typeLabel(item.mime), item.modified ? " · " + time(item.modified) : "", place);
           row.append(open, details);
           list.append(row);
-          snapshot.rows.set(item.id, { file: item, place });
+          onDuplicate([item.name], { item, place }, entry => showLocation(entry, result.subject));
         }
-        showLocations(result.subject);
         snapshot.depth++;
         restoreFocus(list);
         snapshot.next = result.next || null;
         snapshot.partial ||= result.coverage === "partial";
         more.hidden = !snapshot.next;
         status.textContent = snapshot.partial ? "some locations could not be searched."
-          : !snapshot.rows.size && !snapshot.next ? "no files found." : "";
+          : !snapshot.ids.size && !snapshot.next ? "no files found." : "";
         return true;
       } catch (error) {
         if (!signal.aborted) {

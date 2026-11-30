@@ -23,6 +23,8 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.lang.ref.Reference
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -486,17 +488,18 @@ internal class Drafts private constructor(private val context: Context) {
                 }
             })
         val bytes = data.toString().toByteArray(Charsets.UTF_8)
-        val stream = manifest.startWrite()
+        store.mkdirs()
+        val pending = store.resolve("draft.json.new")
         try {
-            stream.write(bytes)
-            stream.fd.sync()
-            manifest.finishWrite(stream)
-        } catch (e: IOException) {
-            manifest.failWrite(stream)
-            throw e
+            pending.outputStream().use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
+            }
+            Files.move(pending.toPath(), manifest.baseFile.toPath(), ATOMIC_MOVE)
+        } catch (error: IOException) {
+            pending.delete()
+            throw error
         }
-        // AtomicFile logs rename failures; acknowledge only the recovered bytes.
-        if (!manifest.readFully().contentEquals(bytes)) throw IOException("could not save this draft")
     }
 
     private fun Intent.sharedStreams(): List<Uri?> = when {

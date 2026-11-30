@@ -69,6 +69,7 @@ from jarvis.agent_tools import (
     validate_agent_success,
     validate_stored_agent_evidence,
 )
+from jarvis.attachment_tools import SUBMISSION_ABANDON_SPEC
 from jarvis.db import (
     action,
     message,
@@ -138,6 +139,10 @@ _JOB_TERMINAL_STATUS: dict[JobDisposition, TerminalActionStatus] = {
 }
 
 
+# These tools can re-enter after their local settlement proves no prior effect.
+LOCAL_RETRY_ACTION_IDS = WORK_MUTATION_IDS.union(
+    EVENT_MUTATION_IDS, {AGENT_DELEGATE_ID, SUBMISSION_ABANDON_SPEC.id}
+)
 ACTION_MAX_ATTEMPTS = 2
 _MAX_CONTRACT_TEXT = 256
 _MAX_RESOLUTION_TEXT_BYTES = 262_144
@@ -742,8 +747,7 @@ class ActionStore:
             if stored.execution_contract.replay_policy is ReplayPolicy.BilledOnce:
                 raise ActionPersistenceDefect("BilledOnce work is never readmitted")
             if max_external_attempts == 0 and (
-                stored.tool_name
-                not in (AGENT_DELEGATE_ID, *WORK_MUTATION_IDS, *EVENT_MUTATION_IDS)
+                stored.tool_name not in LOCAL_RETRY_ACTION_IDS
                 or action_replay_result(stored) is not None
             ):
                 raise ActionPersistenceDefect(
@@ -3039,6 +3043,7 @@ def _aware(value: datetime, name: str) -> None:
 
 __all__ = [
     "ACTION_MAX_ATTEMPTS",
+    "LOCAL_RETRY_ACTION_IDS",
     "ActionPersistenceDefect",
     "ActionPositionRecorder",
     "ActionStatus",

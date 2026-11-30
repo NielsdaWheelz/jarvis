@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 from starlette.responses import Response
 
@@ -416,7 +416,11 @@ class DriveReader:
         }
 
     async def content(
-        self, subject: str, identifier: str, version: str | None
+        self,
+        subject: str,
+        identifier: str,
+        version: str | None,
+        if_none_match: str = "",
     ) -> Response:
         if (
             not _ID.fullmatch(identifier)
@@ -437,6 +441,25 @@ class DriveReader:
         size = int(item.size)
         if size > ATTACHMENT_MAX_BYTES:
             raise HTTPException(413, "drive_preview_too_large")
+        identity = "\0".join(
+            (
+                subject,
+                grant.generation,
+                identifier,
+                item.version,
+                item.mimeType,
+                item.size,
+            )
+        )
+        etag = (
+            '"' + hmac.digest(self._cursor_key, identity.encode(), "sha256").hex() + '"'
+        )
+        headers = _headers(grant, item=item)
+        matches = any(
+            tag.strip().removeprefix("W/") == etag for tag in if_none_match.split(",")
+        )
+        if matches and size:
+            headers["Range"] = "bytes=0-0"
         stream = tempfile.TemporaryFile(dir=self._spool)
         read = 0
         try:
@@ -444,13 +467,19 @@ class DriveReader:
                 "GET",
                 _FILES + "/" + identifier,
                 params={"alt": "media", "supportsAllDrives": "true"},
-                headers=_headers(grant, item=item),
+                headers=headers,
                 follow_redirects=False,
             ) as response:
-                await _check_response(response)
+                partial = matches and size > 0 and response.status_code == 206
+                if partial:
+                    if response.headers.get("Content-Range") != f"bytes 0-0/{size}":
+                        raise HTTPException(409, "drive_version_changed")
+                else:
+                    await _check_response(response)
+                expected = 1 if partial else size
                 async for chunk in response.aiter_bytes(chunk_size=256 * 1024):
                     read += len(chunk)
-                    if read > size:
+                    if read > expected:
                         raise HTTPException(409, "drive_version_changed")
                     await joined_thread(stream.write, chunk)
             after = await self._file(grant, identifier, item=item)
@@ -460,12 +489,15 @@ class DriveReader:
                 item.version,
                 item.mimeType,
                 item.size,
-            ) or read != size:
+            ) or read != expected:
                 raise HTTPException(409, "drive_version_changed")
             await self._check_grant(grant)
             stream.seek(0)
-            if media_type(stream.read(16)) != item.mimeType:
+            if not partial and media_type(stream.read(16)) != item.mimeType:
                 raise HTTPException(415, "drive_preview_unsupported")
+            if matches or if_none_match.strip() == "*":
+                stream.close()
+                return Response(status_code=304, headers={"ETag": etag})
             stream.seek(0)
         except httpx.HTTPError:
             stream.close()
@@ -473,7 +505,9 @@ class DriveReader:
         except BaseException:
             stream.close()
             raise
-        return file_response(stream, item.name, item.mimeType)
+        result = file_response(stream, item.name, item.mimeType)
+        result.headers["ETag"] = etag
+        return result
 
 
 def _origin_view(row: _Origin) -> dict[str, object]:
@@ -524,9 +558,12 @@ def mount_drive(
         return await connected().get(subject, identifier, trail=trail)
 
     async def content(
-        subject: str, identifier: str, version: str | None = None
+        subject: str,
+        identifier: str,
+        version: str | None = None,
+        if_none_match: Annotated[str, Header()] = "",
     ) -> Response:
-        return await connected().content(subject, identifier, version)
+        return await connected().content(subject, identifier, version, if_none_match)
 
     app.add_api_route("/api/drive/files", files, methods=["GET"])
     app.add_api_route("/api/drive/pending", pending_files, methods=["GET"])

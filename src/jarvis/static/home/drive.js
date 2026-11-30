@@ -57,11 +57,11 @@ function typeLabel(type) {
   }
 }
 
-async function pdfPreview(data, number, region, signal) {
+async function openPdf(data, signal) {
   const pdf = await import("./pdf/pdf.min.mjs");
   if (signal.aborted) return;
   pdf.GlobalWorkerOptions.workerSrc = new URL("./pdf/pdf.worker.min.mjs", import.meta.url).href;
-  const task = pdf.getDocument({
+  return pdf.getDocument({
     data,
     isEvalSupported: false,
     useWasm: false,
@@ -71,28 +71,31 @@ async function pdfPreview(data, number, region, signal) {
     canvasMaxAreaInBytes: 64 * 1024 * 1024,
     wasmUrl: new URL("./pdf/", import.meta.url).href,
   });
-  const close = () => task.destroy().catch(() => {});
-  signal.addEventListener("abort", close, { once: true });
+}
+
+async function renderPdf(document, number, region, signal) {
+  if (number > document.numPages) return { count: document.numPages, missing: true };
+  const page = await document.getPage(number);
+  if (signal.aborted) return;
+  const natural = page.getViewport({ scale: 1 });
+  const scale = Math.min(1600 / natural.width, 2400 / natural.height, 4);
+  const viewport = page.getViewport({ scale });
+  const canvas = el("canvas");
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  if (!canvas.width || !canvas.height) throw new Error("invalid page geometry");
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", "page " + number + " of " + document.numPages);
+  const render = page.render({ canvas, viewport });
+  const cancel = () => render.cancel();
+  signal.addEventListener("abort", cancel, { once: true });
   try {
-    if (signal.aborted) return;
-    const document = await task.promise;
-    if (number > document.numPages) return { count: document.numPages, missing: true };
-    const page = await document.getPage(number);
-    const natural = page.getViewport({ scale: 1 });
-    const scale = Math.min(1600 / natural.width, 2400 / natural.height, 4);
-    const viewport = page.getViewport({ scale });
-    const canvas = el("canvas");
-    canvas.width = Math.ceil(viewport.width);
-    canvas.height = Math.ceil(viewport.height);
-    if (!canvas.width || !canvas.height) throw new Error("invalid page geometry");
-    canvas.setAttribute("role", "img");
-    canvas.setAttribute("aria-label", "page " + number + " of " + document.numPages);
-    await page.render({ canvas, viewport }).promise;
+    await render.promise;
     if (!signal.aborted) region.replaceChildren(canvas);
     return { count: document.numPages, missing: false };
   } finally {
-    signal.removeEventListener("abort", close);
-    await close();
+    signal.removeEventListener("abort", cancel);
+    page.cleanup();
   }
 }
 
@@ -102,9 +105,15 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
   let active = null;
   const rowLink = ".drive-list li > a:first-child";
 
-  function close() {
-    if (!active) return;
-    active.controller.abort();
+  let pdf = null;
+  function releasePdf() {
+    pdf?.task.destroy().catch(() => {});
+    pdf = null;
+  }
+
+  function close(pageTurn) {
+    if (!pageTurn || pdf?.path !== new URL(pageTurn, location.origin).pathname) releasePdf();
+    active?.controller.abort();
     active = null;
     page.replaceChildren();
   }
@@ -125,14 +134,15 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     if (row && row.getAttribute("href") !== history.state?.filesPosition?.href) remember(row);
   });
 
-  async function read(path, signal, binary = false) {
+  async function read(path, signal, binary = false, etag = null) {
     let response;
     try {
-      response = await request(path, { signal, allowServerError: true });
+      response = await request(path, { signal, allowServerError: true, headers: etag ? { "If-None-Match": etag } : {} });
     } catch (error) {
       if (signal.aborted || error.login) throw error;
       throw new Error("couldn’t reach jarvis. try again.");
     }
+    if (etag && response.status === 304 && response.headers.get("ETag") === etag) return null;
     if (!response.ok) {
       const code = (await response.json().catch(() => ({}))).detail;
       const wait = response.headers.get("Retry-After");
@@ -148,7 +158,7 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     if (response.headers.get("Content-Type") === "application/pdf") {
       const data = new Uint8Array(await response.arrayBuffer());
       if (data.byteLength !== length) throw new Error("this file didn’t finish downloading.");
-      return data;
+      return { data, etag: response.headers.get("ETag") };
     }
     const image = await response.blob();
     if (image.size !== length) throw new Error("this file didn’t finish downloading.");
@@ -374,8 +384,13 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
   async function showItem(ref, view) {
     const { signal } = view.controller;
     const base = "/api/drive/" + ref.subject + "/" + ref.id;
+    const checking = el("p", "checking drive…");
+    page.append(checking);
     const item = await read(base, signal);
     if (signal.aborted) return;
+    checking.remove();
+    const content = base + "/content?version=" + encodeURIComponent(item.version);
+    if (pdf && (pdf.content !== content || !item.preview || item.mime !== "application/pdf")) releasePdf();
     if (item.mime === folderType) {
       await showList(ref, item, view);
       return;
@@ -409,11 +424,19 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     region.append(el("p", "opening file…"));
     page.append(region);
     try {
-      const data = await read(base + "/content?version=" + encodeURIComponent(item.version), signal, true);
+      const data = await read(content, signal, true, pdf?.etag);
       if (signal.aborted) return;
-      if (data instanceof Uint8Array) {
+      if (!(data instanceof Blob)) {
+        if (data) {
+          releasePdf();
+          const task = await openPdf(data.data, signal);
+          if (signal.aborted) { task?.destroy().catch(() => {}); return; }
+          pdf = { content, path: drivePath({ ...ref, page: null }), etag: data.etag, task };
+        }
+        const document = await pdf.task.promise;
+        if (signal.aborted) return;
         const number = ref.page || 1;
-        const result = await pdfPreview(data, number, region, signal);
+        const result = await renderPdf(document, number, region, signal);
         if (signal.aborted) return;
         if (result.missing) {
           region.replaceChildren(el("p", "page " + number + " is unavailable in this file."),
@@ -437,10 +460,10 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
         region.replaceChildren(img);
       }
     } catch (error) {
-      if (!signal.aborted) region.replaceChildren(
-        el("p", error.code ? error.message : "this file could not be previewed."),
-        button("retry", reload),
-      );
+      if (!signal.aborted) {
+        releasePdf();
+        region.replaceChildren(el("p", error.code ? error.message : "this file could not be previewed."), button("retry", reload));
+      }
     }
   }
 
@@ -453,7 +476,7 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
       await active.refreshPending?.();
       return;
     }
-    close();
+    if (active) close();
     const view = { path, entry, controller: new AbortController() };
     active = view;
     const { signal } = view.controller;
@@ -481,8 +504,10 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
         }
       } else await showItem(ref, view);
     } catch (error) {
-      if (!signal.aborted) page.replaceChildren(el("p", error.message),
-        button(error.login ? "sign in" : "retry", error.login ? () => location.reload() : reload));
+      if (!signal.aborted) {
+        releasePdf();
+        page.replaceChildren(el("p", error.message), button(error.login ? "sign in" : "retry", error.login ? () => location.reload() : reload));
+      }
     }
   }
 

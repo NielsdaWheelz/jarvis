@@ -8,13 +8,11 @@ from alembic import context
 from sqlalchemy import Connection, pool, text
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from jarvis.db import metadata, normalize_database_url
+from jarvis.db import normalize_database_url
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
-
-target_metadata = metadata
 
 
 def migration_database_url() -> str:
@@ -26,7 +24,7 @@ def migration_database_url() -> str:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(connection=connection)
     with context.begin_transaction():
         if not context.get_context().get_current_heads():
             # Record the provisioned database before Alembic might create its
@@ -59,7 +57,6 @@ def do_run_migrations(connection: Connection) -> None:
 def run_migrations_offline() -> None:
     context.configure(
         url=migration_database_url(),
-        target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )

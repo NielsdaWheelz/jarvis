@@ -14,20 +14,20 @@ and [slice 6](https://github.com/NielsdaWheelz/jarvis/blob/42f1fa21c3d2f687a3f3f
 reports name the exact resources. later deployment housekeeping does not record
 disposal of these inventories.
 
-on 2026-11-29, two macbook worktrees remained under
-`~/.local/state/dev-server/rehearsals/`. docker desktop's virtual machine
-held open files in each checkout after fixture teardown. the rehearsal wrapper
-retained the directories. the named receipts are under
+on 2026-11-29, docker desktop held two macbook rehearsal checkouts after
+fixture teardown. the named receipts are under
 `~/.local/state/jarvis/verified-slices/`.
 
-| checkout | source | receipt | check |
+| checkout | source | check | cleanup |
 |---|---|---|---|
-| `rehearsal-_pi2sp9x/checkout` | `2042f5a` | `artifact-catalog/baseline/receipt.json` | initial fixture failed |
-| `rehearsal-jmx6kkgj/checkout` | `00318f3` | `bootstrap/local-00318f3/receipt.json` | local schema check passed |
+| `rehearsal-_pi2sp9x/checkout` | `2042f5a` | initial fixture failed | removed after the open handle cleared. see `artifact-catalog/baseline/cleanup-retry.json`. |
+| `rehearsal-jmx6kkgj/checkout` | `00318f3` | local schema check passed | docker desktop still held the checkout. see `bootstrap/local-00318f3/receipt.json`. |
 
-record each checkout's disposal once the wrapper's open-user check clears.
+the second checkout's four preliminary commits are preserved in
+`rehearsal-disposition/bootstrap-00318f3.bundle`, based on `a6760f6`.
+record disposal when the rehearsal wrapper's open-user check clears.
 
 resolved when a read-only inventory establishes each named resource's current
 status, any remaining disposable resources are removed through scoped operational
 cleanup, and disposition is recorded. preserve canonical application state and
-native histories. this documentation cleanup inspected or removed no resources.
+native histories.

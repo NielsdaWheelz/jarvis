@@ -277,10 +277,12 @@ internal sealed interface DiscussionRef {
         override fun route() = Route.Artifact(slug, revision)
         override val label get() = labelAmong(emptyList())
 
-        fun labelAmong(others: List<Artifact>): String {
+        fun labelAmong(others: List<Artifact>) = "${slug.replace('-', ' ')} · edition ${pinAmong(others)}"
+
+        fun pinAmong(others: List<Artifact>): String {
             val prefix = others.asSequence().filter { it.slug == slug && it != this }
                 .maxOfOrNull { revision.commonPrefixWith(it.revision).length + 1 } ?: 0
-            return "${slug.replace('-', ' ')} · edition ${revision.take(maxOf(12, prefix))}"
+            return revision.take(maxOf(12, prefix))
         }
     }
 

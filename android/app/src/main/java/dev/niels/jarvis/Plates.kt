@@ -14,6 +14,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -214,12 +217,14 @@ private fun Title(name: String, link: Route? = null) {
     }
 }
 
+private val sheetPadding = PaddingValues(start = Gutter, end = 20.dp, top = 8.dp, bottom = 16.dp)
+
 // the shell's plate, its content scrolling inside it, set in from the leaf's edges.
 @Composable
 private fun Sheet(kind: String, name: String?, keys: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Plate(kind, name, LocalDismissPlate.current, keys) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = Gutter, end = 20.dp, top = 8.dp, bottom = 16.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(sheetPadding),
             verticalArrangement = Arrangement.spacedBy(4.dp), content = content,
         )
     }
@@ -507,30 +512,30 @@ private fun TablePlate(route: Route.Table, nav: Nav, api: HomeApi, reload: Pair<
 internal data class Edition(
     val ref: DiscussionRef.Artifact, val title: String, val description: String?, val change: String?,
     val published: Instant?, val current: Boolean,
-)
+) {
+    fun label(pin: String?, zone: ZoneId, spoken: Boolean = false) = listOfNotNull(
+        (change ?: title).takeIf { spoken },
+        published?.let { stamp(it, spoken, zone) } ?: "undated",
+        pin?.let { "edition $it" },
+        "current".takeIf { current },
+    ).joinToString(if (spoken) ", " else " · ")
+}
 
 internal data class Work(val editions: List<Edition>) {
-    // an edition's pin is shown only to tell an undated or same-day edition apart (0123).
-    private fun pinned(edition: Edition): Boolean {
-        val zone = ZoneId.systemDefault()
-        val day = edition.published?.atZone(zone)?.toLocalDate() ?: return true
-        return editions.any { it != edition && it.published?.atZone(zone)?.toLocalDate() == day }
+    fun pins(zone: ZoneId): Map<DiscussionRef.Artifact, String> {
+        fun day(edition: Edition) = edition.published?.atZone(zone)?.toLocalDate()
+        val counts = editions.groupingBy(::day).eachCount()
+        if (counts.size == editions.size && null !in counts) return emptyMap()
+        val sorted = editions.sortedBy { it.ref.revision }
+        return buildMap {
+            for ((i, edition) in sorted.withIndex()) {
+                if (day(edition)?.let { counts.getValue(it) == 1 } == true) continue
+                // The longest shared prefix occurs at either sorted neighbor, including editions on other days.
+                val neighbors = listOfNotNull(sorted.getOrNull(i - 1)?.ref, sorted.getOrNull(i + 1)?.ref)
+                put(edition.ref, edition.ref.pinAmong(neighbors))
+            }
+        }
     }
-
-    private fun hash(edition: Edition) = edition.ref.labelAmong(editions.map { it.ref }).substringAfterLast("edition ")
-
-    fun caps(edition: Edition): String = listOfNotNull(
-        edition.published?.let { stamp(it) } ?: "undated",
-        if (pinned(edition)) "edition ${hash(edition)}" else null,
-        if (edition.current) "current" else null,
-    ).joinToString(" · ")
-
-    fun spoken(edition: Edition): String = listOfNotNull(
-        edition.change ?: edition.title,
-        edition.published?.let { stamp(it, spoken = true) } ?: "undated",
-        if (pinned(edition)) "edition ${hash(edition)}" else null,
-        if (edition.current) "current" else null,
-    ).joinToString(", ")
 }
 
 internal suspend fun HomeApi.work(slug: String): Work? {
@@ -545,13 +550,13 @@ internal suspend fun HomeApi.work(slug: String): Work? {
 
 /** an edition as a row, on the shelf and the work plate: its change or title over its caps. */
 @Composable
-internal fun EditionRow(work: Work, edition: Edition, nav: Nav) {
+internal fun EditionRow(edition: Edition, pin: String?, zone: ZoneId, nav: Nav) {
     val context = LocalContext.current
     val route = edition.ref.route()
-    Pressable(work.spoken(edition), { nav.follow(route, edition.title) }, Modifier.fillMaxWidth(), copyLink = { copyLink(context, route) }) {
+    Pressable(edition.label(pin, zone, spoken = true), { nav.follow(route, edition.title) }, Modifier.fillMaxWidth(), copyLink = { copyLink(context, route) }) {
         Column(Modifier.align(Alignment.CenterStart).padding(vertical = 4.dp)) {
             BasicText(edition.change ?: edition.title, style = type.row)
-            BasicText(work.caps(edition), style = type.caps)
+            BasicText(edition.label(pin, zone), style = type.caps)
         }
     }
 }
@@ -565,9 +570,17 @@ private fun WorkPlate(route: Route.Artifact, nav: Nav, api: HomeApi, reload: Pai
     val work = read.data
     val current = work?.editions?.find { it.current }
     if (route.revision == null && current != null) LaunchedEffect(current.ref) { nav.resolve(current.ref.route()) }
+    val zone = ZoneId.systemDefault()
+    val pins = remember(work, zone) { work?.pins(zone).orEmpty() }
     val edition = work?.editions?.find { it.ref.revision == route.revision }
     val pin = edition?.ref?.route()
-    Sheet("work", edition?.title, keys = {
+    val path = edition?.ref?.let { "/api/artifacts/${it.slug}/${it.revision}/discussion" }
+    val discussion = remember(path) { ReadState<JSONObject>() }
+    if (path != null) discussion.load(path, reload) { api.read(path) }
+    val messageId = discussion.data?.string("message_id")?.takeIf(::canonicalUuid)
+    val message = remember(messageId) { ReadState<JSONObject>() }
+    if (messageId != null) message.load(messageId, reload) { api.read("/api/messages/$messageId")?.also { ChatMessage(it) } }
+    Plate("work", edition?.title, LocalDismissPlate.current, keys = {
         if (edition != null && pin != null) {
             SortButton(Sort.About, "write to jarvis about this edition", { nav.about(edition.ref) })
             SortButton(Sort.Exit, "open this edition in the browser", {
@@ -575,20 +588,26 @@ private fun WorkPlate(route: Route.Artifact, nav: Nav, api: HomeApi, reload: Pai
             })
         }
     }) {
-        when {
-            read.received && (work == null || (route.revision != null && edition == null)) -> Note("this edition is no longer published")
-            edition == null || pin == null -> read.status("opening this work")
-            else -> {
-                if (read.error != null) read.status("opening this work")
-                Caps("work", (edition.published?.let { stamp(it) } ?: "undated") + if (edition.current) " · current" else " · not current")
-                Title(edition.title, pin)
-                edition.description?.let { BasicText(it, style = type.body) }
-                edition.change?.let { BasicText(it, style = type.row) }
-                DeliveringMessage(route.slug, edition.ref.revision, nav, api, reload)
-                val others = work.editions.filter { it != edition }
-                if (others.isNotEmpty()) {
-                    BasicText("other editions", Modifier.padding(top = 12.dp).semantics { heading() }, type.caps)
-                    for (other in others) key(other.ref.revision) { EditionRow(work, other, nav) }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = sheetPadding, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            when {
+                read.received && (work == null || (route.revision != null && edition == null)) ->
+                    item { Note("this edition is no longer published") }
+                edition == null || pin == null -> item { read.status("opening this work") }
+                else -> {
+                    item("summary") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (read.error != null) read.status("opening this work")
+                            Caps("work", (edition.published?.let { stamp(it, zone = zone) } ?: "undated") + if (edition.current) " · current" else " · not current")
+                            Title(edition.title, pin)
+                            edition.description?.let { BasicText(it, style = type.body) }
+                            edition.change?.let { BasicText(it, style = type.row) }
+                            DeliveringMessage(discussion, messageId, message, nav)
+                            if (work.editions.size > 1) BasicText("other editions", Modifier.padding(top = 12.dp).semantics { heading() }, type.caps)
+                        }
+                    }
+                    items(work.editions.filter { it.ref != edition.ref }, key = { it.ref.revision }) {
+                        EditionRow(it, pins[it.ref], zone, nav)
+                    }
                 }
             }
         }
@@ -597,14 +616,8 @@ private fun WorkPlate(route: Route.Artifact, nav: Nav, api: HomeApi, reload: Pai
 
 // the edition's chat message as one line: it follows to the message (shelf copy, work).
 @Composable
-private fun DeliveringMessage(slug: String, revision: String, nav: Nav, api: HomeApi, reload: Pair<Int, Int>) {
-    val path = "/api/artifacts/$slug/$revision/discussion"
-    val discussion = remember(path) { ReadState<JSONObject>() }
-    discussion.load(path, reload) { api.read(path) }
+private fun DeliveringMessage(discussion: ReadState<JSONObject>, id: String?, message: ReadState<JSONObject>, nav: Nav) {
     val delivery = discussion.data
-    val id = delivery?.string("message_id")?.takeIf(::canonicalUuid)
-    val message = remember(id) { ReadState<JSONObject>() }
-    if (id != null) message.load(id, reload) { api.read("/api/messages/$id")?.also { ChatMessage(it) } }
     val row = message.data
     @Composable fun line(words: String, retry: (() -> Unit)? = null) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         BasicText("message", style = type.caps)

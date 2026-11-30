@@ -19,6 +19,7 @@ from llm_tools import (
 )
 from pydantic import BaseModel, TypeAdapter
 from sqlalchemy import RowMapping, case, delete, func, insert, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.actions import (
     ActionPersistenceDefect,
@@ -35,7 +36,6 @@ from jarvis.work_schedule import (
     Occurrence,
     RepeatRule,
     ScheduleError,
-    Wake,
     due_window,
     first_occurrence,
     resolve_civil,
@@ -45,9 +45,13 @@ from jarvis.work_tools import (
     ACTIVE_WORK_STATES,
     WORK_MUTATION_IDS,
     WORK_STATES,
+    InvalidSchedule,
+    NextUpFull,
     NotFound,
+    WakeChange,
     WorkCreateInput,
     WorkDeleteInput,
+    WorkError,
     WorkGetSuccess,
     WorkListSuccess,
     WorkMutationSuccess,
@@ -59,8 +63,9 @@ from jarvis.work_tools import (
 )
 
 _REPEAT = TypeAdapter[RepeatRule](RepeatRule)
-_STATE_RANK = {state: rank for rank, state in enumerate(WORK_STATES)}
-_STATE_ORDER = case(_STATE_RANK, value=work.c.state)
+_STATE_ORDER = case(
+    {state: rank for rank, state in enumerate(WORK_STATES)}, value=work.c.state
+)
 _DATE_ORDER = work.c.due_date.asc().nulls_last()
 _TIE_BREAK = (work.c.updated_at.desc(), work.c.id)
 
@@ -74,12 +79,65 @@ _NO_WAKE = {
 }
 
 
-def _record[T: WorkSummary](model: type[T], row: RowMapping | dict[str, object]) -> T:
+def _record[T: BaseModel](model: type[T], row: RowMapping | dict[str, object]) -> T:
     return model.model_validate(
         {
             key: str(value) if isinstance(value := row[key], UUID) else value
             for key in model.model_fields
         }
+    )
+
+
+def _changes(
+    arguments: WorkCreateInput | WorkUpdateInput,
+    current_state: str | None,
+    action: StoredAction,
+    owner_zone: ZoneInfo,
+) -> dict[str, object] | InvalidSchedule:
+    fields: dict[str, object]
+    if isinstance(arguments, WorkCreateInput):
+        fields = arguments.model_dump(exclude={"wake"})
+        wake = arguments.wake
+    else:
+        fields = {}
+        assignment = None
+        for change in arguments.changes:
+            if isinstance(change, WakeChange):
+                assignment = change
+            else:
+                fields[change.field] = change.value
+        if (
+            assignment is None
+            and fields.get("state", current_state) in ACTIVE_WORK_STATES
+        ):
+            return fields
+        wake = assignment.value if assignment is not None else None
+
+    if wake is None:
+        return {**fields, **_NO_WAKE}
+    if fields.get("state", current_state) in {"done", "cancelled"}:
+        return InvalidSchedule(code="inactive")
+    if wake.at <= action.created_at:
+        return InvalidSchedule(code="not_future_at_admission")
+    try:
+        occurrence = Occurrence(wake.at, None)
+        if wake.repeat is not None:
+            occurrence = first_occurrence(wake.repeat, wake.at)
+            due_window(wake.repeat, occurrence.at, occurrence.local_date, occurrence.at)
+        if (
+            wake.until is not None
+            and occurrence.at.astimezone(owner_zone).date() > wake.until
+        ):
+            return InvalidSchedule(code="after_end_date")
+    except ScheduleError as exc:
+        return InvalidSchedule(code=exc.code)
+    return dict(
+        fields,
+        wake_id=action.id,
+        wake_at=occurrence.at,
+        wake_local_date=occurrence.local_date,
+        repeat=wake.repeat.model_dump(mode="json") if wake.repeat is not None else None,
+        wake_until=wake.until,
     )
 
 
@@ -147,43 +205,30 @@ class WorkStore:
             await lock_conversation(connection, self._conversation_id)
             as_of = datetime.now(UTC)
             today = as_of.astimezone(self._owner_zone).date()
-            active = work.c.state.in_(ACTIVE_WORK_STATES)
-            due_order = (_DATE_ORDER, _STATE_ORDER, *_TIE_BREAK)
-            next_id = await connection.scalar(
-                select(work.c.id)
-                .where(active, work.c.due_date > today)
-                .order_by(*due_order)
-                .limit(1)
-            )
-            section = case(
-                (work.c.due_date <= today, "due"),
-                (work.c.id == next_id, "next_deadline"),
-                else_=work.c.state,
-            )
             rows = await connection.execute(
-                select(
-                    work.c.id,
-                    work.c.title,
-                    work.c.state,
-                    work.c.due_date,
-                    section.label("section"),
-                )
-                .where(active)
-                .order_by(
-                    case(
-                        {"due": -2, "next_deadline": -1, **_STATE_RANK}, value=section
-                    ),
-                    *due_order,
-                )
+                select(work.c.id, work.c.title, work.c.state, work.c.due_date)
+                .where(work.c.state.in_(ACTIVE_WORK_STATES))
+                .order_by(_DATE_ORDER, _STATE_ORDER, *_TIE_BREAK)
             )
-            items = [dict(row) for row in rows.mappings()]
+            sections: dict[str, list[dict[str, object]]] = {
+                name: [] for name in ("due", "next_deadline", *ACTIVE_WORK_STATES)
+            }
+            for row in rows.mappings():
+                section = row["state"]
+                if (due := row["due_date"]) is not None:
+                    if due <= today:
+                        section = "due"
+                    elif not sections["next_deadline"]:
+                        section = "next_deadline"
+                sections[section].append(dict(row, section=section))
+        items = [item for group in sections.values() for item in group]
         return {
             "as_of": as_of,
             "timezone": self._owner_zone.key,
             "today": today,
             "offset": 0,
             "total": len(items),
-            "backlog_remaining": sum(item["section"] == "backlog" for item in items),
+            "backlog_remaining": len(sections["backlog"]),
             "items": items,
         }
 
@@ -205,146 +250,79 @@ class WorkStore:
             if not isinstance(stored, StoredAction):
                 return stored
             now = datetime.now(UTC)
-            identifier = (
-                action_id
-                if isinstance(arguments, WorkCreateInput)
-                else UUID(str(arguments.id))
-            )
-            row = (
-                (
-                    await connection.execute(
-                        select(work).where(work.c.id == identifier).with_for_update()
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-            error: dict[str, object] | None = None
-            values: dict[str, object] = {}
-            assigning: Wake | None = None
-            has_wake = False
-            if isinstance(arguments, WorkCreateInput):
-                if row is not None:
-                    raise ActionPersistenceDefect(
-                        "creating work already exists without a receipt"
-                    )
-                values = arguments.model_dump(mode="python", exclude={"wake"})
-                values.update(id=identifier, created_at=now, updated_at=now)
-                assigning, has_wake = arguments.wake, True
-            elif row is None:
-                error = {"type": "NotFound"}
-            elif isinstance(arguments, WorkUpdateInput):
-                values = dict(row)
-                for change in arguments.changes:
-                    if change.field == "wake":
-                        assigning, has_wake = change.value, True
-                    else:
-                        values[change.field] = change.value
-                values["updated_at"] = now
-            if error is None and values:
-                if has_wake:
-                    values.update(_NO_WAKE)
-                    if assigning is not None:
-                        if values["state"] in {"done", "cancelled"}:
-                            error = {"type": "InvalidSchedule", "code": "inactive"}
-                        elif assigning.at.astimezone(
-                            UTC
-                        ) <= stored.created_at.astimezone(UTC):
-                            error = {
-                                "type": "InvalidSchedule",
-                                "code": "not_future_at_admission",
-                            }
-                        else:
-                            try:
-                                occurrence = (
-                                    Occurrence(assigning.at, None)
-                                    if assigning.repeat is None
-                                    else first_occurrence(
-                                        assigning.repeat, assigning.at
-                                    )
-                                )
-                                if assigning.repeat is not None:
-                                    due_window(
-                                        assigning.repeat,
-                                        occurrence.at,
-                                        occurrence.local_date,
-                                        occurrence.at,
-                                    )
-                                if (
-                                    assigning.until is not None
-                                    and occurrence.at.astimezone(
-                                        self._owner_zone
-                                    ).date()
-                                    > assigning.until
-                                ):
-                                    error = {
-                                        "type": "InvalidSchedule",
-                                        "code": "after_end_date",
-                                    }
-                                else:
-                                    values.update(
-                                        wake_id=action_id,
-                                        wake_at=occurrence.at,
-                                        repeat=None
-                                        if assigning.repeat is None
-                                        else assigning.repeat.model_dump(mode="json"),
-                                        wake_local_date=occurrence.local_date,
-                                        wake_until=assigning.until,
-                                    )
-                            except ScheduleError as exc:
-                                error = {"type": "InvalidSchedule", "code": exc.code}
-                if values["state"] in {"done", "cancelled"}:
-                    values.update(_NO_WAKE)
-                if error is None and values["state"] == "next_up":
-                    count = await connection.scalar(
-                        select(func.count())
-                        .select_from(work)
-                        .where(work.c.state == "next_up", work.c.id != identifier)
-                    )
-                    if (count or 0) >= 3:
-                        error = {"type": "NextUpFull"}
-            operation = (
-                "created"
-                if isinstance(arguments, WorkCreateInput)
-                else "updated"
-                if isinstance(arguments, WorkUpdateInput)
-                else "deleted"
-            )
-            if error is not None:
-                result: ToolResult = {"type": "Failure", "error": error}
+            outcome = await self._apply(connection, stored, arguments, now)
+            if isinstance(outcome, WorkMutationSuccess):
+                result: ToolResult = {
+                    "type": "Success",
+                    "value": outcome.model_dump(mode="json"),
+                }
             else:
-                receipt = WorkMutationSuccess.model_validate(
-                    {
-                        "id": str(identifier),
-                        "operation": operation,
-                        "wake_id": str(values["wake_id"])
-                        if values.get("wake_id") is not None
-                        else None,
-                        "wake_at": values.get("wake_at"),
-                        "repeat": values.get("repeat"),
-                        "wake_until": values.get("wake_until"),
-                        "recorded_at": now,
-                    }
-                )
-                result = {"type": "Success", "value": receipt.model_dump(mode="json")}
+                result = {"type": "Failure", "error": outcome.model_dump(mode="json")}
             validate_work_result(tool_id, result)
-            if error is None and values:
-                _record(WorkRecord, values)
-            if error is None:
-                if operation == "created":
-                    await connection.execute(insert(work).values(**values))
-                elif operation == "updated":
-                    await connection.execute(
-                        update(work).where(work.c.id == identifier).values(**values)
-                    )
-                else:
-                    await connection.execute(
-                        delete(work).where(work.c.id == identifier)
-                    )
             await complete_local_action(connection, stored, result, now)
         if result["type"] == "Success":
             self.notify_changed()
         return result
+
+    async def _apply(
+        self,
+        connection: AsyncConnection,
+        action: StoredAction,
+        arguments: WorkCreateInput | WorkUpdateInput | WorkDeleteInput,
+        now: datetime,
+    ) -> WorkMutationSuccess | WorkError:
+        identifier = (
+            action.id if isinstance(arguments, WorkCreateInput) else UUID(arguments.id)
+        )
+        target = work.c.id == identifier
+        row: dict[str, object]
+        if isinstance(arguments, WorkDeleteInput):
+            if (
+                await connection.scalar(delete(work).where(target).returning(work.c.id))
+                is None
+            ):
+                return NotFound()
+            operation = "deleted"
+            row = {"id": identifier, **_NO_WAKE}
+        else:
+            current = (
+                (await connection.execute(select(work).where(target).with_for_update()))
+                .mappings()
+                .one_or_none()
+            )
+            if isinstance(arguments, WorkCreateInput):
+                if current is not None:
+                    raise ActionPersistenceDefect(
+                        "creating work already exists without a receipt"
+                    )
+                operation = "created"
+                row = {"id": identifier, "created_at": now}
+                statement = insert(work).values(**row)
+            else:
+                if current is None:
+                    return NotFound()
+                operation = "updated"
+                row = dict(current)
+                statement = update(work).where(target)
+            state = current["state"] if current is not None else None
+            fields = _changes(arguments, state, action, self._owner_zone)
+            if isinstance(fields, InvalidSchedule):
+                return fields
+            if fields.get("state", state) == "next_up":
+                occupied = await connection.scalar(
+                    select(func.count())
+                    .select_from(work)
+                    .where(work.c.state == "next_up", work.c.id != identifier)
+                )
+                if (occupied or 0) >= 3:
+                    return NextUpFull()
+            fields["updated_at"] = now
+            row.update(fields)
+            _record(WorkRecord, row)
+            await connection.execute(statement.values(**fields))
+        return _record(
+            WorkMutationSuccess, dict(row, operation=operation, recorded_at=now)
+        )
 
     async def next_due_at(self, as_of: datetime) -> datetime | None:
         """Next unpaused deadline; publication rechecks eligibility under its lock."""
@@ -428,12 +406,9 @@ class WorkStore:
                 return None
             if record.state in {"done", "cancelled"} or row["wake_id"] is None:
                 raise ValueError("inactive work has a persisted schedule")
-            rule = (
-                None
-                if row["repeat"] is None
-                else _REPEAT.validate_python(row["repeat"])
+            window = due_window(
+                record.repeat, row["wake_at"], row["wake_local_date"], as_of
             )
-            window = due_window(rule, row["wake_at"], row["wake_local_date"], as_of)
             if window is None:
                 raise ValueError("due work has no due occurrence")
             if (
@@ -488,13 +463,12 @@ class WorkStore:
                 update(work)
                 .where(work.c.id == row["id"])
                 .values(
-                    wake_id=row["wake_id"] if window.next_wake_at is not None else None,
-                    wake_at=window.next_wake_at,
-                    repeat=row["repeat"] if window.next_wake_at is not None else None,
-                    wake_local_date=window.next_local_date,
-                    wake_until=row["wake_until"]
-                    if window.next_wake_at is not None
-                    else None,
+                    **_NO_WAKE
+                    if window.next_wake_at is None
+                    else {
+                        "wake_at": window.next_wake_at,
+                        "wake_local_date": window.next_local_date,
+                    }
                 )
             )
             return appended.message.id if appended.inserted else None

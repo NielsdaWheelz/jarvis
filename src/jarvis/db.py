@@ -5,19 +5,25 @@ FetchedValue marks values PostgreSQL supplies when a writer omits a column.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
     Column,
+    ColumnElement,
     Date,
     DateTime,
+    Dialect,
     FetchedValue,
     Integer,
     MetaData,
     Sequence,
     Table,
     Text,
+    TypeDecorator,
+    func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from universal_memory.policy import READ_POOL_SIZE
@@ -234,6 +240,23 @@ proven_native_delivery = (native_input_delivery.c.state == "recorded") | (
 )
 
 
+class _WorkInstant(TypeDecorator[datetime]):
+    """Return the published UTC instant even at the limits of the session zone."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def column_expression(
+        self, column: ColumnElement[datetime]
+    ) -> ColumnElement[datetime]:
+        return func.timezone("UTC", column, type_=self)
+
+    def process_result_value(
+        self, value: datetime | None, dialect: Dialect
+    ) -> datetime | None:
+        return value.replace(tzinfo=UTC) if value is not None else None
+
+
 work = Table(
     "work",
     metadata,
@@ -243,12 +266,12 @@ work = Table(
     Column("content", Text, server_default=FetchedValue()),
     Column("due_date", Date),
     Column("wake_id", UUID(as_uuid=True)),
-    Column("wake_at", DateTime(timezone=True)),
+    Column("wake_at", _WorkInstant()),
     Column("repeat", JSONB(none_as_null=True)),
     Column("wake_until", Date),
     Column("wake_local_date", Date),
-    Column("created_at", DateTime(timezone=True)),
-    Column("updated_at", DateTime(timezone=True)),
+    Column("created_at", _WorkInstant()),
+    Column("updated_at", _WorkInstant()),
 )
 
 

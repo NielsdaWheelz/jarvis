@@ -342,12 +342,7 @@ def work_family(store: WorkToolStore) -> ToolFamily:
             )
         if context.effect_id is None or context.position != context.effect_id:
             raise RuntimeError("work position and effect must equal the action id")
-        if isinstance(value, WorkCreateInput):
-            tool_id = WORK_CREATE_SPEC.id
-        elif isinstance(value, WorkUpdateInput):
-            tool_id = WORK_UPDATE_SPEC.id
-        else:
-            tool_id = WORK_DELETE_SPEC.id
+        tool_id = context.grant.id
         result = await store.mutate(UUID(str(context.effect_id)), tool_id, value)
         decoded = validate_work_result(tool_id, result)
         if result["type"] == "Failure":

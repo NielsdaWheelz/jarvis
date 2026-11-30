@@ -40,13 +40,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from universal_memory.tools import MEMORY_SAVE_NOTE_SPEC
 
 from jarvis._secrets import contains_secret
+from jarvis.action_contracts import ACTION_MAX_ATTEMPTS, ExecutionContract
 from jarvis.action_requests import ActionRequest
 from jarvis.actions import (
-    ACTION_MAX_ATTEMPTS,
     LOCAL_RETRY_ACTION_IDS,
     ActionPositionRecorder,
     ActionStore,
-    ExecutionContract,
     StoredAction,
     action_replay_result,
     followup_placement,

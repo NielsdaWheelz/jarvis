@@ -12,6 +12,7 @@ from llm_tools import (
     PolicyEpoch,
     PromptDocument,
     ReplayPolicy,
+    ToolBinding,
     ToolEffect,
     ToolFamily,
     ToolId,
@@ -916,9 +917,12 @@ def agent_family(controller: AgentController) -> ToolFamily:
     read_spec = partial(
         ToolSpec[BaseModel, BaseModel, AgentError], effect=ToolEffect.Read
     )
-    specs = tuple(
-        (read_spec if verb in {"list", "info", "read"} else request_spec)(
-            id=ToolId("agent." + verb),
+    bindings: list[ToolBinding[Any, BaseModel, AgentError]] = []
+    for verb, summary, handler in rows:
+        tool_id = ToolId("agent." + verb)
+        declare = read_spec if tool_id in AGENT_READ_IDS else request_spec
+        spec = declare(
+            id=tool_id,
             summary=summary,
             documentation=PromptDocument(common + summary),
             input_type=AGENT_INPUT_TYPES[verb],
@@ -926,29 +930,28 @@ def agent_family(controller: AgentController) -> ToolFamily:
             error_type=AgentError,
             limits=agent_tool_limits(verb),
         )
-        for verb, summary, _ in rows
-    )
-    bindings = tuple(
-        request_binding(
-            handler=row[2],
-            spec=spec,
-            replay_policy=ReplayPolicy.ReDispatchable
-            if spec.effect is ToolEffect.Read or spec.id == AGENT_DELEGATE_ID
-            else ReplayPolicy.BilledOnce,
-            implementation_revision=AGENT_IMPLEMENTATION_REVISION,
-            policy_epoch=PolicyEpoch(AGENT_POLICY_EPOCH),
-            policy_inputs={
-                "cli_path": str(controller.cli_path),
-                "state_directory": str(controller.state_directory),
-                "terminal_usage_wire": "grouped-v1",
-                "authority": "delivered-live-request",
-                "automatic_retry": False,
-                "action_max_attempts": 2 if spec.id == AGENT_DELEGATE_ID else 1,
-            },
+        bindings.append(
+            request_binding(
+                handler=handler,
+                spec=spec,
+                replay_policy=ReplayPolicy.ReDispatchable
+                if spec.effect is ToolEffect.Read or tool_id == AGENT_DELEGATE_ID
+                else ReplayPolicy.BilledOnce,
+                implementation_revision=AGENT_IMPLEMENTATION_REVISION,
+                policy_epoch=PolicyEpoch(AGENT_POLICY_EPOCH),
+                policy_inputs={
+                    "cli_path": str(controller.cli_path),
+                    "state_directory": str(controller.state_directory),
+                    "terminal_usage_wire": "grouped-v1",
+                    "authority": "delivered-live-request",
+                    "automatic_retry": False,
+                    "action_max_attempts": 2 if tool_id == AGENT_DELEGATE_ID else 1,
+                },
+            )
         )
-        for spec, row in zip(specs, rows, strict=True)
+    return ToolFamily(
+        "agent", tuple(binding.spec for binding in bindings), tuple(bindings)
     )
-    return ToolFamily("agent", specs, bindings)
 
 
 def validate_agent_success(

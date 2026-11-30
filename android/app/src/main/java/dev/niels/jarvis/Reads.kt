@@ -29,8 +29,6 @@ import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlinx.coroutines.delay
-import org.commonmark.node.FencedCodeBlock
-import org.commonmark.node.IndentedCodeBlock
 import org.json.JSONException
 
 /** the one record of authority: a refused read reports here, and the page reads "signed out" or "update". */
@@ -203,32 +201,6 @@ internal fun owedRows(presence: Presence, history: ChatHistory, api: HomeApi): L
 
 internal fun replyTitle(message: ChatMessage): String =
     plainTitle(message.json.string("text").orEmpty()).ifEmpty { message.block?.heading ?: "a reply" }
-
-/** the first nonblank line of [text] as plain text: markdown marks dropped, every link's text kept. */
-internal fun plainTitle(text: String): String {
-    for (block in MessageDocument(text).root.children) {
-        val plain = when (block) {
-            is FencedCodeBlock -> block.literal
-            is IndentedCodeBlock -> block.literal
-            else -> plainText(block)
-        }
-        plain.lineSequence().map(String::trim).firstOrNull(String::isNotEmpty)?.let { return it }
-    }
-    return ""
-}
-
-/**
- * a result's server label as plain text. the server keeps a line's first 120 characters (native_journal.py:1722), so
- * a label of that length may end inside a link the parser then reads as literal text: that tail keeps its words and
- * loses its marks. a shorter label, or brackets anywhere but the cut end, are left as written.
- */
-internal fun labelTitle(label: String): String {
-    val plain = plainTitle(label)
-    if (label.codePointCount(0, label.length) < 120) return plain
-    return openLink.replace(plain, "$1")
-}
-
-private val openLink = Regex("""\[([^\[\]]*)(?:]\([^)]*|])?$""")
 
 /** a hand-off outside the app; [destination] names it in the foot's words if nothing can open it. */
 internal fun openOutside(context: Context, uri: Uri, destination: String, report: (String?) -> Unit) {

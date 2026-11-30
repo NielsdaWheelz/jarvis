@@ -721,7 +721,10 @@ class PostgresNativeJournal:
             )
 
     async def record_invocation(
-        self, proposal: NativeInvocationProposal
+        self,
+        proposal: NativeInvocationProposal,
+        *,
+        reject_unanswered_replay: bool = False,
     ) -> InvocationRecord:
         arguments = thaw_json_value(proposal.arguments)
         if _contains_nul(arguments):
@@ -790,6 +793,8 @@ class PostgresNativeJournal:
                     )
                 ):
                     raise NativeDefect("native callback identity changed")
+                if reject_unanswered_replay and old["reply_receipt"] is None:
+                    raise NativeDefect("tool call may have acted")
                 original = replace(
                     proposal,
                     input_ids=tuple(

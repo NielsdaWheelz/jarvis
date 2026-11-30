@@ -49,7 +49,6 @@ from jarvis.db import (
     agy_chat_turn,
     agy_permission_receipt,
     agy_session_binding,
-    agy_tool_call,
     message,
     native_attempt,
     native_input_delivery,
@@ -839,66 +838,35 @@ class ChatTurn:
             Checkpoint(str(self.item.id)),
             rejection,
         )
-        invocation = await self.journal.record_invocation(proposal)
-        rpc_key = canonical_json_bytes(call.request_id).decode()
-        key = {
-            "app_turn_id": self.item.id,
-            "bridge_id": call.bridge_id,
-            "rpc_id": rpc_key,
-        }
-        predicate = (
-            (agy_tool_call.c.app_turn_id == self.item.id)
-            & (agy_tool_call.c.bridge_id == call.bridge_id)
-            & (agy_tool_call.c.rpc_id == rpc_key)
+        invocation = await self.journal.record_invocation(
+            proposal, reject_unanswered_replay=True
         )
-        async with self.owner.database.begin() as connection:
-            previous = (
-                (await connection.execute(select(agy_tool_call).where(predicate)))
-                .mappings()
-                .one_or_none()
-            )
-            if previous is not None:
-                if previous["argument_digest"] != call.argument_digest:
-                    raise ValueError("tool call changed its arguments")
-                if previous["receipt"] is None:
-                    raise NativeDefect("tool call may have acted")
-                return cast(dict[str, object], previous["receipt"])
-            await connection.execute(
-                insert(agy_tool_call).values(
-                    **key,
-                    argument_digest=call.argument_digest,
-                    app_invocation=UUID(invocation.invocation_id),
+        reply = invocation.reply
+        if reply is None:
+            result: Any = rejection
+            if result is None:
+                result = await self.dispatcher.dispatch(
+                    binding=binding,
+                    validated_input=validated,
+                    plan=self.plan,
+                    budgets=self.budget,
+                    cancellation=self.checkpoint.cancellation,
+                    lineage=NativeDispatchLineage(
+                        proposal.attempt_id,
+                        invocation.invocation_id,
+                        invocation.ordinal,
+                        self.permit,
+                        proposal.input_ids,
+                        proposal.through_checkpoint,
+                        self.journal.definition.fingerprint,
+                    ),
                 )
-            )
-        result: Any = rejection
-        if result is None:
-            result = await self.dispatcher.dispatch(
-                binding=binding,
-                validated_input=validated,
-                plan=self.plan,
-                budgets=self.budget,
-                cancellation=self.checkpoint.cancellation,
-                lineage=NativeDispatchLineage(
-                    proposal.attempt_id,
-                    invocation.invocation_id,
-                    invocation.ordinal,
-                    self.permit,
-                    proposal.input_ids,
-                    proposal.through_checkpoint,
-                    self.journal.definition.fingerprint,
-                ),
-            )
-        reply = dispatch_reply(result)
-        await self.journal.record_reply(invocation.invocation_id, reply)
-        receipt: dict[str, object] = {
+            reply = dispatch_reply(result)
+            await self.journal.record_reply(invocation.invocation_id, reply)
+        return {
             "content": [{"type": "text", "text": reply.text}],
             "isError": not reply.success,
         }
-        async with self.owner.database.begin() as connection:
-            await connection.execute(
-                update(agy_tool_call).where(predicate).values(receipt=receipt)
-            )
-        return receipt
 
     async def validate_finish(self, arguments: dict[str, object]) -> JarvisTerminal:
         final = JarvisTerminal.from_seal(NATIVE_OUTPUT_NAME, arguments)

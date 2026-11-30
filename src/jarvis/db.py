@@ -39,7 +39,7 @@ NAMING_CONVENTION = {
     "uq": "uq_%(table_name)s_%(column_0_name)s",
 }
 
-APPLICATION_SCHEMA_REVISION = "0032"
+APPLICATION_SCHEMA_REVISION = "0033"
 
 metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
@@ -123,22 +123,6 @@ agy_chat_turn = Table(
     Column("state", Text, nullable=False, server_default=text("'queued'")),
     Column("stop_reason", Text),
     Column("result", JSONB(none_as_null=True)),
-)
-
-agy_tool_call = Table(
-    "agy_tool_call",
-    metadata,
-    Column(
-        "app_turn_id",
-        UUID(as_uuid=True),
-        ForeignKey("agy_chat_turn.app_turn_id"),
-        primary_key=True,
-    ),
-    Column("bridge_id", Text, primary_key=True),
-    Column("rpc_id", Text, primary_key=True),
-    Column("argument_digest", Text, nullable=False),
-    Column("app_invocation", UUID(as_uuid=True), nullable=False),
-    Column("receipt", JSONB(none_as_null=True)),
 )
 
 agy_permission_receipt = Table(

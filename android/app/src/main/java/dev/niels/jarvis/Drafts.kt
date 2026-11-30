@@ -276,16 +276,16 @@ internal class Drafts private constructor(private val context: Context) {
         }
     }
 
-    suspend fun thumbnail(slot: Int): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun thumbnail(file: DraftFile): Bitmap? = withContext(Dispatchers.IO) {
         try {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(store.resolve("file-$slot"))) { decoder, info, _ ->
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(store.resolve("file-${file.slot}"))) { decoder, info, _ ->
                 val largest = maxOf(info.size.width, info.size.height)
                 if (largest > 144) decoder.setTargetSampleSize((largest + 143) / 144)
             }
         } catch (_: IOException) {
             null
         }
-    }
+    }.takeIf { draft?.files?.any { selected -> selected === file } == true }
 
     fun send(words: String, api: HomeApi, history: ChatHistory, onAccepted: () -> Unit): Boolean {
         val initial = draft ?: return false

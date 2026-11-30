@@ -44,7 +44,7 @@ NAMING_CONVENTION = {
     "uq": "uq_%(table_name)s_%(column_0_name)s",
 }
 
-APPLICATION_SCHEMA_REVISION = "0030"
+APPLICATION_SCHEMA_REVISION = "0031"
 
 metadata = MetaData(naming_convention=NAMING_CONVENTION)
 vector_1536 = cast(TypeEngine[object], VECTOR(EMBEDDING_DIMENSIONS))
@@ -135,10 +135,10 @@ message = Table(
         name="wait_reason",
     ),
     CheckConstraint(
-        "(control_kind IS NULL AND control_sequence IS NULL "
+        "((control_kind IS NULL AND control_sequence IS NULL "
         "AND control_targets IS NULL) "
         "OR (control_kind IN ('stop', 'pause', 'resume') AND control_sequence > 0 "
-        "AND control_targets IS NOT NULL)",
+        "AND control_targets IS NOT NULL)) IS TRUE",
         name="control",
     ),
     UniqueConstraint(

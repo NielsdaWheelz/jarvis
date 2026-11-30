@@ -56,7 +56,7 @@ from jarvis.db import (
 )
 from jarvis.home_reads import conversation_page
 from jarvis.messages import StoredMessage, cancel_unentered_actions, latest_control
-from jarvis.native_journal import PostgresNativeJournal, dispatch_reply, publish_product
+from jarvis.native_journal import PostgresNativeJournal, dispatch_reply
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
     Answered,
@@ -65,6 +65,7 @@ from jarvis.native_protocol import (
     Partial,
     render_terminal,
 )
+from jarvis.native_publication import publish_product
 from jarvis.ownership import Database, lock_conversation
 
 if TYPE_CHECKING:

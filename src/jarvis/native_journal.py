@@ -1,19 +1,16 @@
-"""Native attempt evidence and callback receipts; effects stay in existing stores."""
+"""PostgreSQL journal for kernel requests, provider evidence and sealed replies."""
 
 from __future__ import annotations
 
-import json
 import logging
-from asyncio import to_thread
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal, cast
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid4
 
 from llm_agent_kernel import (
-    CancellationToken,
     Checkpoint,
     DispatchCompleted,
     DispatchSuspended,
@@ -47,10 +44,7 @@ from provider_runtime.agent_runtime import (
     AgentAccepted,
     AgentAttempt,
     AgentControlReceipt,
-    AgentFailure,
-    AgentMessage,
     AgentNotSubmitted,
-    AgentQuotaExhausted,
     AgentSubmission,
     AgentSubmissionRejected,
     AgentTerminal,
@@ -59,7 +53,6 @@ from provider_runtime.agent_runtime import (
     JsonObject,
     JsonSchemaAgentOutput,
     NativeTerminalEvidence,
-    codex_wire_request_fit,
     decode_agent_output,
     ref_to_json,
     terminal_from_json,
@@ -67,32 +60,15 @@ from provider_runtime.agent_runtime import (
     thaw_json_value,
 )
 from provider_runtime.agent_runtime.neon_control import NeonControlError
-from pydantic import ValidationError
-from sqlalchemy import (
-    ColumnElement,
-    RowMapping,
-    bindparam,
-    case,
-    func,
-    literal,
-    select,
-    update,
-)
+from sqlalchemy import ColumnElement, RowMapping, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.sql.selectable import CTE
 
-from jarvis.actions import (
-    ActionPersistenceDefect,
-    published_workspace_uncertainty,
-    recorded_action_result,
-)
+from jarvis.actions import published_workspace_uncertainty, recorded_action_result
 from jarvis.admission import JarvisOwner
 from jarvis.agent_tools import AGENT_DELEGATE_ID
-from jarvis.citation_sources import bind_sources
 from jarvis.codex_config import NATIVE_ROUTES
 from jarvis.db import (
-    action,
     active_native_attempt,
     message,
     native_attempt,
@@ -100,38 +76,14 @@ from jarvis.db import (
     native_invocation,
     proven_native_delivery,
     read_position,
-    work,
 )
-from jarvis.home_notices import enqueue_notice
-from jarvis.home_pages import DEFAULT_EXPORT, HomePages
-from jarvis.home_reads import draft_for_request, reference_context
-from jarvis.home_refs import SourceRef, ViewRef
-from jarvis.mail_revisions import VerifiedWorkspaceDraft, read_verified_compose
 from jarvis.memory_service import MemoryService
-from jarvis.messages import (
-    MAX_TRACE_BYTES,
-    cancel_unentered_actions,
-    causal_component_ids,
-    current_native_retry,
-    latest_control,
-    native_fault_retry_used,
-    native_retry_evidence,
-    native_retry_pin,
-    queue_native_retry,
-)
-from jarvis.native_failure_notice import record_parking_notice
+from jarvis.messages import current_native_retry, latest_control, native_retry_pin
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
     NATIVE_REQUEST_SCHEMA,
-    Answered,
-    InputOutcome,
     JarvisNativeMessage,
     JarvisTerminal,
-    Partial,
-    Presentation,
-    Progress,
-    RenderedTerminal,
-    Silent,
 )
 from jarvis.ownership import (
     Database,
@@ -139,10 +91,7 @@ from jarvis.ownership import (
     lock_conversation,
     memory_is_admitted,
 )
-from jarvis.work_tools import WORK_CREATE_SPEC
-from jarvis.workspace_enrollment import WorkspaceEnrollment
-from jarvis.workspace_host import WorkspaceHost
-from jarvis.write_tools import WORKSPACE_MAIL_IMPLEMENTATION, WRITE_TOOL_IDS
+from jarvis.write_tools import WRITE_TOOL_IDS
 
 if TYPE_CHECKING:
     from provider_runtime.agent_runtime.neon_control import (
@@ -152,15 +101,12 @@ if TYPE_CHECKING:
         NeonLease,
     )
 
+
 LOGGER = logging.getLogger(__name__)
 NEON_REFILL_INTERVAL = timedelta(seconds=60)
-_ACTIVE_REQUEST = native_attempt.c.request["schema_version"].as_string() == (
-    NATIVE_REQUEST_SCHEMA
-)
-_ACTIVE_ROUTE = case((_ACTIVE_REQUEST, native_attempt.c.request["route"].as_string()))
 
 
-def _neon_capacity(
+def neon_capacity_evidence(
     status: str, retry_after: float | None, now: datetime
 ) -> dict[str, object]:
     return {
@@ -232,7 +178,7 @@ def _sections(value: Any) -> PromptSections:
 
 
 @dataclass(frozen=True, slots=True)
-class _SealedNativeTurn:
+class SealedNativeTurn:
     attempt_id: str
     output: JsonSchemaAgentOutput
     terminal: AgentTerminal
@@ -242,29 +188,13 @@ class _SealedNativeTurn:
         return JarvisTerminal.from_seal(self.output.name, thaw_json_value(value))
 
 
-@dataclass(frozen=True, slots=True)
-class ProductSettlement:
-    """The disposition written by this transaction, if any."""
-
-    status: Literal["committed", "failed", "stale"] | None = None
-    eligibility_changed: bool = False
-
-
 class NeonOpeningUnavailable(NativeDefect):
     """The host could not arm the tree before preparing a stock request."""
 
 
-class NativeContentDefect(NativeDefect):
-    """A well-formed final response contradicts its delivered inputs or actions."""
-
-
-class StaleNativeProduct(NativeDefect):
-    """The original delivery no longer has product settlement authority."""
-
-
 async def recover_sealed_turn(
     connection: AsyncConnection, scope: str, attempt_id: str
-) -> _SealedNativeTurn | None:
+) -> SealedNativeTurn | None:
     """Reopen inference facts without current provider or execution authority."""
     row = (
         (
@@ -321,7 +251,7 @@ async def recover_sealed_turn(
     # Retain the opening evidence check. Delivered rows authorize settlement.
     for input_id in row["input_ids"]:
         InputId(input_id)
-    return _SealedNativeTurn(
+    return SealedNativeTurn(
         attempt_id,
         JsonSchemaAgentOutput(output["name"], output["schema"]),
         terminal,
@@ -371,7 +301,6 @@ class PostgresNativeJournal:
         owner: JarvisOwner,
         memory: MemoryService,
         neon_control: NeonControl | None = None,
-        workspace_grant: Callable[[], WorkspaceEnrollment | None] | None = None,
         on_armed: Callable[[UUID], None] | None = None,
     ) -> None:
         self.database = database
@@ -380,7 +309,6 @@ class PostgresNativeJournal:
         self.owner = owner
         self.memory = memory
         self.neon_control = neon_control
-        self.workspace_grant = workspace_grant
         self.on_armed = on_armed
         self.neon_lease: NeonLease | None = None
 
@@ -612,7 +540,7 @@ class PostgresNativeJournal:
                 self.owner.permit("jarvis-product:" + attempt_id)
             )
             async with self.database.begin() as connection:
-                row = await _locked_attempt(
+                row = await lock_native_attempt(
                     connection,
                     self.owner,
                     attempt_id,
@@ -625,7 +553,7 @@ class PostgresNativeJournal:
                     .values(
                         local_outcome={
                             **(row["local_outcome"] or {}),
-                            "neon_capacity": _neon_capacity(
+                            "neon_capacity": neon_capacity_evidence(
                                 capacity.status, capacity.retry_after, datetime.now(UTC)
                             ),
                         }
@@ -638,7 +566,7 @@ class PostgresNativeJournal:
     ) -> None:
         await self.owner.require_current(request.permit)
         async with self.database.begin() as connection:
-            row = await _locked_attempt(
+            row = await lock_native_attempt(
                 connection,
                 self.owner,
                 request.attempt_id,
@@ -673,7 +601,7 @@ class PostgresNativeJournal:
     async def _record_neon_delivery(self, request: NativeRequest, turn_id: str) -> None:
         await self.owner.require_current(request.permit)
         async with self.database.begin() as connection:
-            row = await _locked_attempt(
+            row = await lock_native_attempt(
                 connection,
                 self.owner,
                 request.attempt_id,
@@ -703,7 +631,7 @@ class PostgresNativeJournal:
             raise NativeDefect("native turn binding changed the prepared account")
         binding = _turn_binding(native_turn)
         async with self.database.begin() as connection:
-            row = await _locked_attempt(
+            row = await lock_native_attempt(
                 connection,
                 self.owner,
                 attempt_id,
@@ -772,7 +700,7 @@ class PostgresNativeJournal:
                     .mappings()
                     .one_or_none()
                 )
-            await _locked_attempt(connection, self.owner, proposal.attempt_id)
+            await lock_native_attempt(connection, self.owner, proposal.attempt_id)
             old = (
                 (
                     await connection.execute(
@@ -925,7 +853,9 @@ class PostgresNativeJournal:
                     )
                 )
             ).scalar_one()
-            await _locked_attempt(connection, self.owner, str(attempt_id), live=False)
+            await lock_native_attempt(
+                connection, self.owner, str(attempt_id), live=False
+            )
             row = (
                 (
                     await connection.execute(
@@ -1074,7 +1004,7 @@ class PostgresNativeJournal:
         if (delivery.state == "prepared") != (evidence is None):
             raise NativeDefect("native delivery state requires its original evidence")
         async with self.database.begin() as connection:
-            row = await _locked_attempt(
+            row = await lock_native_attempt(
                 connection,
                 self.owner,
                 delivery.attempt_id,
@@ -1198,7 +1128,7 @@ class PostgresNativeJournal:
                     if isinstance(evidence.evidence, NativeTerminalEvidence)
                     else "local_outcome"
                 )
-            row = await _locked_attempt(
+            row = await lock_native_attempt(
                 connection,
                 self.owner,
                 attempt_id,
@@ -1300,7 +1230,7 @@ class PostgresNativeJournal:
         if self.neon_lease is not None:
             self.neon_lease.request_disarm()
         async with self.database.begin() as connection:
-            row = await _locked_attempt(
+            row = await lock_native_attempt(
                 connection,
                 self.owner,
                 attempt_id,
@@ -1344,7 +1274,7 @@ class PostgresNativeJournal:
         if self.neon_lease is not None:
             self.neon_lease.request_disarm()
         async with self.database.begin() as connection:
-            row = await _locked_attempt(
+            row = await lock_native_attempt(
                 connection,
                 self.owner,
                 attempt_id,
@@ -1373,72 +1303,8 @@ class PostgresNativeJournal:
                 )
             )
 
-    async def record(self, attempt_id: str, progress: AgentMessage) -> None:
-        identifier = uuid5(UUID(attempt_id), progress.message_id)
-        async with self.database.begin() as connection:
-            row = await _locked_attempt(connection, self.owner, attempt_id, live=False)
-            if (
-                row["fenced_at"] is not None
-                or row["terminal_at"] is not None
-                or row["settled"]
-                or row["owner_epoch"] != str(self.owner.token)
-            ):
-                return
-            if progress.phase != "commentary":
-                raise NativeDefect("public progress requires native commentary")
-            try:
-                value = JarvisNativeMessage.model_validate_json(progress.text)
-            except ValidationError as exc:
-                raise NativeDefect(
-                    "public progress violates its message contract"
-                ) from exc
-            if not isinstance(value.response, Progress):
-                raise NativeDefect("native commentary requires a progress response")
-            values = {
-                "id": identifier,
-                "role": "assistant",
-                "text": value.response.text,
-                "source": "native_progress",
-                "memory_admitted": memory_is_admitted(connection),
-                "source_conversation_id": row["conversation_id"],
-                "source_message_id": None,
-                "processed_at": datetime.now(UTC),
-                "trace": {
-                    "native_attempt_id": attempt_id,
-                    "native_item_id": progress.message_id,
-                    "native_message_sha256": sha256(
-                        progress.text.encode("utf-8")
-                    ).hexdigest(),
-                },
-            }
-            existing = (
-                (
-                    await connection.execute(
-                        select(message).where(message.c.id == identifier)
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-            if existing is None:
-                grant = self.workspace_grant() if self.workspace_grant else None
-                home = await _delivery_home(
-                    connection,
-                    self.owner.scope_id,
-                    row["id"],
-                    value.response.present,
-                    value.response.artifact_links,
-                    drive_subject=grant.subject if grant else None,
-                )
-                await connection.execute(insert(message).values(**values, home=home))
-            elif (
-                existing["text"] != value.response.text
-                or existing["trace"] != values["trace"]
-            ):
-                raise NativeDefect("public progress identity changed")
 
-
-async def _locked_attempt(
+async def lock_native_attempt(
     connection: AsyncConnection,
     owner: JarvisOwner,
     attempt_id: str,
@@ -1478,325 +1344,6 @@ async def _locked_attempt(
     return row
 
 
-def _request_ancestors(scope: str, attempt_id: UUID, stopping: tuple[UUID, ...]) -> CTE:
-    """Keep each proven delivery attached to its unstopped, owner-scoped path."""
-    eligible = (
-        (message.c.source_conversation_id == scope)
-        & message.c.request_state.in_(("pending", "waiting", "completed"))
-        & message.c.control_kind.is_(None)
-    )
-    if stopping:
-        eligible &= message.c.id.not_in(stopping)
-    ancestors = (
-        select(
-            message.c.id,
-            message.c.parent_request_id,
-            native_input_delivery.c.message_id.label("input_id"),
-        )
-        .join(native_input_delivery, native_input_delivery.c.message_id == message.c.id)
-        .where(
-            eligible,
-            native_input_delivery.c.attempt_id == attempt_id,
-            proven_native_delivery,
-        )
-        .cte("ancestors", recursive=True)
-    )
-    return ancestors.union(
-        select(message.c.id, message.c.parent_request_id, ancestors.c.input_id)
-        .join(ancestors, message.c.id == ancestors.c.parent_request_id)
-        .where(eligible)
-    )
-
-
-async def _delivery_home(
-    connection: AsyncConnection,
-    scope: str,
-    attempt_id: UUID,
-    present: Presentation | None,
-    artifact_links: list[ViewRef],
-    stopping: tuple[UUID, ...] = (),
-    *,
-    drive_subject: str | None = None,
-    source_bound: bool = False,
-) -> dict[str, object]:
-    refs = artifact_links
-    if present is not None and isinstance(present.ref, ViewRef):
-        refs = [*refs, present.ref]
-    admitted: list[ViewRef] = []
-    if refs:
-        catalog = await to_thread(HomePages(DEFAULT_EXPORT).snapshot)
-        for ref in dict.fromkeys(refs):
-            if catalog.view(ref.slug, ref.rev) is None:
-                LOGGER.warning(
-                    "native artifact link omitted: attempt=%s slug=%s rev=%s "
-                    "reason=unpublished",
-                    attempt_id,
-                    ref.slug,
-                    ref.rev,
-                )
-            else:
-                admitted.append(ref)
-    home: dict[str, object] = {
-        "artifact_links": [ref.model_dump(mode="json") for ref in admitted]
-    }
-    if present is None:
-        return home
-    ancestors = _request_ancestors(scope, attempt_id, stopping)
-    request = await connection.scalar(
-        select(message.c.id)
-        .join(ancestors, ancestors.c.id == message.c.id)
-        .where(
-            message.c.id == UUID(present.request_id),
-            message.c.role == "owner",
-            message.c.source == "web",
-        )
-    )
-    if request is None:
-        reason = "unproven_lineage"
-    else:
-        if isinstance(present.ref, SourceRef):
-            available = source_bound
-        elif isinstance(present.ref, ViewRef):
-            available = present.ref in admitted
-        else:
-            available = (
-                await reference_context(
-                    connection,
-                    scope,
-                    present.ref.model_dump(mode="json"),
-                    DEFAULT_EXPORT,
-                    drive_subject=drive_subject,
-                )
-                is not None
-            )
-        if available:
-            home["present"] = present.model_dump(mode="json")
-            return home
-        reason = "unavailable_target"
-    LOGGER.warning(
-        "native presentation omitted: attempt=%s reason=%s", attempt_id, reason
-    )
-    return home
-
-
-async def _todo_result_home(
-    connection: AsyncConnection,
-    scope: str,
-    attempt_id: UUID,
-    response: Answered | Partial,
-    named: tuple[UUID, ...],
-    stopping: tuple[UUID, ...],
-    *,
-    drive_subject: str | None,
-) -> dict[str, object] | None:
-    target = response.todo_result
-    if target is None or not named:
-        return None
-    request_id = UUID(target.request_id)
-    todo_id = UUID(target.todo_id)
-    ancestors = _request_ancestors(scope, attempt_id, stopping)
-    matching = (
-        select(func.count())
-        .select_from(ancestors)
-        .where(ancestors.c.id == request_id, ancestors.c.input_id.in_(named))
-        .scalar_subquery()
-    )
-    origin = (
-        (
-            await connection.execute(
-                select(
-                    message.c.role, message.c.source, message.c.text, message.c.home
-                ).where(
-                    message.c.id == request_id,
-                    matching == len(named),
-                    select(work.c.id).where(work.c.id == todo_id).exists(),
-                )
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if origin is None:
-        return None
-    typed_ref = origin["role"] == "owner" and cast(
-        dict[str, object], origin["home"] or {}
-    ).get("ref") == {"kind": "todo", "id": target.todo_id}
-    from_wake = False
-    if origin["role"] == "host" and origin["source"] == "work_wake":
-        try:
-            from_wake = json.loads(origin["text"])["record"]["id"] == target.todo_id
-        except (ValueError, KeyError, TypeError):
-            pass
-    if not (typed_ref or from_wake):
-        created = await connection.scalar(
-            select(action.c.id).where(
-                action.c.id == todo_id,
-                action.c.origin_message_id == request_id,
-                action.c.tool_name == str(WORK_CREATE_SPEC.id),
-                action.c.status == "succeeded",
-                action.c.result.contains(
-                    {
-                        "type": "Success",
-                        "value": {"id": target.todo_id, "operation": "created"},
-                    }
-                ),
-            )
-        )
-        if created is None:
-            return None
-
-    related: dict[str, object] = {"draft_ref": None}
-    if target.file_ref is not None and target.file_ref.subject == drive_subject:
-        related["file_ref"] = target.file_ref.model_dump(mode="json")
-    if target.draft_ref is not None:
-        try:
-            saved = await draft_for_request(
-                connection, request_id, UUID(target.draft_ref)
-            )
-        except ActionPersistenceDefect:
-            LOGGER.error(
-                "saved draft receipt failed integrity checks: attempt=%s", attempt_id
-            )
-            related["draft_error"] = "integrity"
-        else:
-            if saved is not None:
-                related["draft_ref"] = target.draft_ref
-    label = next(
-        (line.strip()[:120] for line in response.text.splitlines() if line.strip()), ""
-    )
-    return {
-        "todo_id": target.todo_id,
-        "request_id": target.request_id,
-        "label": label,
-        **related,
-    }
-
-
-async def _draft_result_home(
-    connection: AsyncConnection,
-    scope: str,
-    attempt_id: UUID,
-    named: tuple[UUID, ...],
-    stopping: tuple[UUID, ...],
-    *,
-    send_request: str | None,
-) -> dict[str, object] | None:
-    if not named:
-        return None
-    ancestors = _request_ancestors(scope, attempt_id, stopping)
-    rows = (
-        await connection.execute(
-            select(
-                action.c.id,
-                native_invocation.c.request_message_id,
-            )
-            .join(native_invocation, native_invocation.c.action_id == action.c.id)
-            .join(message, message.c.id == native_invocation.c.request_message_id)
-            .where(
-                native_invocation.c.attempt_id == attempt_id,
-                native_invocation.c.validation == "accepted",
-                native_invocation.c.tool_id == "gmail.create_draft",
-                action.c.origin_message_id == message.c.id,
-                action.c.execution_contract["claim_id"].as_string() == str(attempt_id),
-                action.c.tool_name == "gmail.create_draft",
-                action.c.status == "succeeded",
-                action.c.execution_contract["implementation_revision"].as_string()
-                == WORKSPACE_MAIL_IMPLEMENTATION,
-                native_invocation.c.ordinal
-                == action.c.execution_contract["model_step_ordinal"].as_integer(),
-                select(ancestors.c.id)
-                .where(ancestors.c.id == message.c.id, ancestors.c.input_id.in_(named))
-                .exists(),
-            )
-            .order_by(action.c.created_at, action.c.id)
-        )
-    ).all()
-    drafts: list[dict[str, str]] = []
-    review_action = None
-    for row in rows:
-        try:
-            evidence = await read_verified_compose(connection, row.id)
-        except ActionPersistenceDefect:
-            LOGGER.error("draft presentation lacks exact evidence: action=%s", row.id)
-            continue
-        if not isinstance(evidence, VerifiedWorkspaceDraft):
-            continue
-        if send_request == str(row.id) and evidence.compose.editor is not None:
-            review_action = send_request
-        drafts.append(
-            {
-                "request_id": str(row.request_message_id),
-                "create_action_id": str(row.id),
-                "subject": evidence.compose.content.subject,
-            }
-        )
-    if not drafts:
-        return None
-    result: dict[str, object] = {"drafts": drafts}
-    if review_action is not None:
-        result["send_request"] = review_action
-    return result
-
-
-async def commit_product(
-    database: Database,
-    owner: JarvisOwner,
-    turn: _SealedNativeTurn,
-    final: JarvisTerminal,
-    rendered: RenderedTerminal,
-    *,
-    recovering: bool = False,
-    workspace: WorkspaceHost | None = None,
-) -> ProductSettlement:
-    await owner.require_current(owner.permit("jarvis-product:" + turn.attempt_id))
-    async with database.begin() as connection:
-        attempt, inputs = await _product_inputs(connection, owner, turn.attempt_id)
-        if attempt["terminal_at"] is None:
-            raise NativeDefect("product settlement lacks a native terminal")
-        if attempt["settled"]:
-            return ProductSettlement()
-        delivered_count = await connection.scalar(
-            select(func.count())
-            .select_from(native_input_delivery)
-            .where(
-                native_input_delivery.c.attempt_id == attempt["id"],
-                proven_native_delivery,
-            )
-        )
-        if not inputs or len(inputs) != delivered_count:
-            raise StaleNativeProduct(
-                "original input lifecycle invalidates this terminal"
-            )
-        if not recovering and (
-            attempt["fenced_at"] is not None
-            or attempt["owner_epoch"] != str(owner.token)
-        ):
-            # Fencing ends live authority. Recovery can still settle this seal.
-            return ProductSettlement()
-        settled_outcomes, response_id = await publish_product(
-            connection,
-            owner,
-            turn.attempt_id,
-            inputs,
-            final,
-            rendered,
-            workspace=workspace,
-        )
-        await connection.execute(
-            update(native_attempt)
-            .where(native_attempt.c.id == attempt["id"])
-            .values(
-                recovery_pending=False,
-                product_outcome={
-                    "status": "committed",
-                    "response_id": response_id,
-                    "input_outcomes": settled_outcomes,
-                },
-            )
-        )
-    return ProductSettlement("committed")
-
-
 def dispatch_reply(
     result: DispatchCompleted | DispatchSuspended | NativeRejected,
 ) -> NativeReply:
@@ -1812,787 +1359,6 @@ def dispatch_reply(
         }
         return NativeReply(canonical_json_bytes(value).decode(), True, result)
     return NativeReply(result.text, False, result)
-
-
-async def publish_product(
-    connection: AsyncConnection,
-    owner: JarvisOwner,
-    attempt_id: str,
-    inputs: dict[UUID, RowMapping],
-    final: JarvisTerminal,
-    rendered: RenderedTerminal,
-    *,
-    workspace: WorkspaceHost | None,
-    interactive: bool = False,
-) -> tuple[list[dict[str, object]], str | None]:
-    """Publish carrier-independent Jarvis results in the caller's transaction."""
-    statuses = {UUID(item.input_id): item for item in final.input_outcomes}
-    if not set(statuses).issubset(inputs):
-        raise NativeContentDefect(
-            "final dispositions name input without live delivered authority"
-        )
-    # The native final consumes its delivered event. Only an explicit
-    # continuation can ask the scheduler to open it again.
-    for identifier in inputs.keys() - statuses.keys():
-        statuses[identifier] = InputOutcome(
-            input_id=str(identifier),
-            disposition="complete",
-            wait_reason=None,
-            action_refs=[],
-        )
-    timestamp = datetime.now(UTC)
-    conclusion_id = uuid4() if rendered.content is not None else None
-    response_id = str(conclusion_id) if conclusion_id is not None else None
-    stopping = tuple(
-        key for key, item in statuses.items() if item.disposition == "stop"
-    )
-    enrollment = None if workspace is None else workspace.enrollment()
-    drive_subject = None if enrollment is None else enrollment.subject
-    home: dict[str, object] = {}
-    if rendered.content is not None and not isinstance(final.response, Silent):
-        sources = await bind_sources(
-            connection,
-            owner.scope_id,
-            UUID(attempt_id),
-            set(statuses),
-            set(stopping),
-            final.sources,
-            enrollment,
-        )
-        present = final.response.present
-        source_bound = False
-        if present is not None and isinstance(present.ref, SourceRef):
-            index = present.ref.slot - 1
-            source_bound = (
-                index < len(sources)
-                and sources[index]["state"] == "available"
-                and final.sources[index].request_id == present.request_id
-            )
-        home = await _delivery_home(
-            connection,
-            owner.scope_id,
-            UUID(attempt_id),
-            present,
-            final.response.artifact_links,
-            stopping,
-            drive_subject=drive_subject,
-            source_bound=source_bound,
-        )
-        home["sources_v1"] = sources
-    if isinstance(final.response, Answered | Partial):
-        link = await _todo_result_home(
-            connection,
-            owner.scope_id,
-            UUID(attempt_id),
-            final.response,
-            tuple(statuses),
-            stopping,
-            drive_subject=drive_subject,
-        )
-        if link is not None:
-            home["todo_result"] = link
-    if rendered.content is not None:
-        send_request = (
-            final.response.send_request
-            if isinstance(final.response, Answered | Partial)
-            else None
-        )
-        drafts = await _draft_result_home(
-            connection,
-            owner.scope_id,
-            UUID(attempt_id),
-            tuple(statuses),
-            stopping,
-            send_request=send_request,
-        )
-        if send_request is not None and (
-            drafts is None or "send_request" not in drafts
-        ):
-            LOGGER.warning(
-                "native send review omitted: attempt=%s action=%s",
-                UUID(attempt_id),
-                send_request,
-            )
-        if drafts is not None:
-            home.update(drafts)
-    if stopping:
-        await cancel_unentered_actions(connection, stopping, timestamp)
-    settled_outcomes: list[dict[str, object]] = []
-    updates: list[dict[str, object]] = []
-    for identifier, disposition in statuses.items():
-        target = inputs[identifier]
-        state = {
-            "complete": "completed",
-            "continue": "pending",
-            "waiting": "waiting",
-            "stop": "stopped",
-        }[disposition.disposition]
-        if interactive and state == "pending":
-            state = "waiting"
-            disposition = InputOutcome(
-                input_id=str(identifier),
-                disposition="waiting",
-                wait_reason="owner_input",
-                action_refs=[],
-            )
-        refs: set[UUID] = set(map(UUID, disposition.action_refs))
-        wait_reason = disposition.wait_reason
-        if wait_reason == "external_reconciliation":
-            component = await causal_component_ids(connection, (identifier,))
-            actions = (
-                (
-                    await connection.execute(
-                        select(action)
-                        .where(action.c.origin_message_id.in_(component))
-                        .order_by(action.c.id)
-                        .with_for_update()
-                    )
-                )
-                .mappings()
-                .all()
-            )
-            by_id = {item["id"]: item for item in actions}
-            if not refs or not refs.issubset(by_id):
-                raise NativeContentDefect("waiting disposition named a foreign action")
-            # A delayed outcome may already have been published while main
-            # was finishing. Its own event carries this causal continuation.
-            observed = await connection.scalar(
-                select(message.c.id)
-                .where(
-                    message.c.source_conversation_id == owner.scope_id,
-                    message.c.source == "action",
-                    message.c.trace["action_id"].as_string().in_(tuple(map(str, refs))),
-                )
-                .order_by(message.c.created_at, message.c.id)
-                .limit(1)
-            )
-            if observed is not None or all(
-                by_id[ref]["status"] in {"succeeded", "failed", "cancelled"}
-                for ref in refs
-            ):
-                state = "completed"
-        trace = {**target["trace"], "native_attempt_id": attempt_id}
-        trace.pop("native_context_retry", None)
-        trace.pop("native_retry", None)
-        trace.pop("waiting_action_ids", None)
-        if state == "waiting" and refs:
-            trace["waiting_action_ids"] = sorted(map(str, refs))
-        if state in {"completed", "stopped"}:
-            trace["settlement"] = {
-                "run_id": attempt_id,
-                "through_checkpoint": str(identifier),
-                "conclusion_message_id": response_id,
-                "conclusion_kind": rendered.conclusion_kind,
-                "outcome": rendered.outcome,
-            }
-        if len(canonical_json_bytes(trace)) > MAX_TRACE_BYTES:
-            raise NativeContentDefect("request settlement trace exceeds its bound")
-        updates.append(
-            {
-                "input_id": identifier,
-                "request_state": state,
-                "native_retry_after": None,
-                "wait_reason": wait_reason if state == "waiting" else None,
-                "processed_at": timestamp
-                if state in {"completed", "stopped"}
-                else None,
-                "trace": trace,
-            }
-        )
-        settled_outcomes.append(
-            {
-                "input_id": str(identifier),
-                "disposition": {
-                    "completed": "complete",
-                    "stopped": "stop",
-                    "pending": "continue",
-                    "waiting": "waiting",
-                }[state],
-                "wait_reason": wait_reason if state == "waiting" else None,
-                "action_refs": sorted(map(str, refs)) if state == "waiting" else [],
-            }
-        )
-    if updates:
-        await connection.execute(
-            update(message).where(message.c.id == bindparam("input_id")), updates
-        )
-    if conclusion_id is not None:
-        await connection.execute(
-            insert(message).values(
-                id=conclusion_id,
-                role="assistant",
-                text=rendered.content,
-                source="native_final",
-                home=home,
-                memory_admitted=memory_is_admitted(connection),
-                source_conversation_id=owner.scope_id,
-                processed_at=timestamp,
-                trace={"native_attempt_id": attempt_id},
-            )
-        )
-        await enqueue_notice(
-            connection,
-            conclusion_id,
-            kind="question"
-            if rendered.outcome == "needs_input"
-            or (final.has_question and final.waits_for_owner)
-            or "send_request" in home
-            else "reply",
-        )
-    return settled_outcomes, response_id
-
-
-async def _product_inputs(
-    connection: AsyncConnection,
-    owner: JarvisOwner,
-    attempt_id: str,
-    *,
-    delivery: ColumnElement[bool] = proven_native_delivery,
-) -> tuple[RowMapping, dict[UUID, RowMapping]]:
-    await lock_conversation(connection, owner.scope_id)
-    delivered = tuple(
-        (
-            await connection.execute(
-                select(native_input_delivery.c.message_id).where(
-                    native_input_delivery.c.attempt_id == UUID(attempt_id),
-                    delivery,
-                )
-            )
-        ).scalars()
-    )
-    rows = (
-        (
-            await connection.execute(
-                select(
-                    message.c.id,
-                    message.c.source_conversation_id,
-                    message.c.role,
-                    message.c.source,
-                    message.c.request_state,
-                    message.c.processing_parked_at,
-                    message.c.native_retry_after,
-                    message.c.trace,
-                )
-                .where(message.c.id.in_(delivered))
-                .order_by(message.c.id)
-                .with_for_update()
-            )
-        )
-        .mappings()
-        .all()
-    )
-    attempt = (
-        (
-            await connection.execute(
-                select(
-                    native_attempt.c.id,
-                    native_attempt.c.conversation_id,
-                    native_attempt.c.attempt_seq,
-                    native_attempt.c.terminal_at,
-                    native_attempt.c.fenced_at,
-                    native_attempt.c.recovery_pending,
-                    native_attempt.c.owner_epoch,
-                    native_attempt.c.product_outcome.is_not(None).label("settled"),
-                    native_attempt.c.request["control_sequence"]
-                    .as_integer()
-                    .label("control_sequence"),
-                )
-                .where(native_attempt.c.id == UUID(attempt_id))
-                .with_for_update()
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if attempt is None:
-        raise NativeDefect("product settlement lacks its original attempt")
-    if attempt["conversation_id"] != owner.scope_id:
-        raise NativeDefect("product settlement is outside this conversation")
-    inputs: dict[UUID, RowMapping] = {}
-    prior: dict[UUID, UUID] = {}
-    for row in rows:
-        if (
-            row["source_conversation_id"] != owner.scope_id
-            or row["role"] not in {"owner", "host"}
-            or row["processing_parked_at"] is not None
-            or row["request_state"] not in {"pending", "waiting"}
-            or (
-                attempt["attempt_seq"]
-                <= row["trace"].get("released_through_native_attempt", 0)
-            )
-        ):
-            continue
-        inputs[row["id"]] = row
-        previous = row["trace"].get("native_attempt_id")
-        if previous is not None and previous != attempt_id:
-            prior[row["id"]] = UUID(previous)
-    if not inputs:
-        return attempt, inputs
-
-    # Controls target messages. Even a prepared later delivery may have reached
-    # the wire. The conversation lock keeps both sets stable during settlement.
-    candidates = literal(list(inputs), message.c.control_targets.type).any_()
-    control = message.alias("control")
-    controlled = (
-        select(message.c.id)
-        .join(control, control.c.control_targets.any(message.c.id))
-        .where(
-            message.c.id == candidates,
-            control.c.source_conversation_id == owner.scope_id,
-            control.c.control_sequence > attempt["control_sequence"],
-        )
-    )
-    redelivered = (
-        select(native_input_delivery.c.message_id)
-        .join(native_attempt, native_attempt.c.id == native_input_delivery.c.attempt_id)
-        .where(
-            native_input_delivery.c.message_id == candidates,
-            native_input_delivery.c.state != "rejected",
-            native_attempt.c.conversation_id == owner.scope_id,
-            native_attempt.c.attempt_seq > attempt["attempt_seq"],
-        )
-    )
-    revoked = set(await connection.scalars(controlled.union(redelivered)))
-    if prior:
-        prior_ids = literal(
-            list(set(prior.values())), message.c.control_targets.type
-        ).any_()
-        newer = set(
-            await connection.scalars(
-                select(native_attempt.c.id).where(
-                    native_attempt.c.id == prior_ids,
-                    native_attempt.c.attempt_seq > attempt["attempt_seq"],
-                )
-            )
-        )
-        revoked.update(
-            identifier for identifier, previous in prior.items() if previous in newer
-        )
-    return attempt, {key: row for key, row in inputs.items() if key not in revoked}
-
-
-async def _fail_inputs(
-    connection: AsyncConnection,
-    owner: JarvisOwner,
-    inputs: dict[UUID, RowMapping],
-    reason: str,
-    *,
-    attempt_id: str | None,
-    route: str | None = None,
-    continuation: Literal["capacity", "full"] | None = None,
-) -> None:
-    """Reserve one new execution, or wait for capacity without taking it."""
-    parked: dict[UUID, RowMapping] = {}
-    retry_at = (
-        (await connection.execute(select(func.now()))).scalar_one()
-        + timedelta(seconds=30)
-        if continuation is not None
-        else None
-    )
-    for identifier, row in inputs.items():
-        previous = native_retry_evidence(row["trace"])
-        fault_used = continuation is not None and native_fault_retry_used(row)
-        if (
-            continuation is None
-            or attempt_id is None
-            or route not in NATIVE_ROUTES
-            or retry_at is None
-            or (continuation != "capacity" and fault_used)
-        ):
-            parked[identifier] = row
-            continue
-        await queue_native_retry(
-            connection,
-            row,
-            attempt_id=attempt_id,
-            route=route,
-            selection=("pinned" if previous.get("selection") == "pinned" else "fresh"),
-            reason=reason,
-            fault_retry_used=fault_used or continuation != "capacity",
-            retry_at=retry_at,
-        )
-    if not parked:
-        return
-    timestamp = datetime.now(UTC)
-    for identifier, row in parked.items():
-        if reason == "context_window_exceeded":
-            failure = "the model reached its context limit while retrying"
-        else:
-            failure = reason
-        trace = {**row["trace"], "failure_code": failure}
-        if attempt_id is not None:
-            trace["native_attempt_id"] = attempt_id
-        trace.pop("waiting_action_ids", None)
-        await connection.execute(
-            update(message)
-            .where(message.c.id == identifier)
-            .values(
-                request_state="waiting",
-                wait_reason="configuration",
-                processed_at=None,
-                processing_parked_at=timestamp,
-                trace=trace,
-            )
-        )
-    await record_parking_notice(
-        connection,
-        scope=owner.scope_id,
-        origins=tuple(parked),
-        reason=reason,
-        timestamp=timestamp,
-        attempt_id=attempt_id,
-    )
-
-
-async def defer_first_sample_refusal(
-    owner: JarvisOwner, attempt_id: str, refusal: NeonFirstSampleRefusal
-) -> ProductSettlement | None:
-    """Atomically retain a fenced adapter refusal and its pending input disposition."""
-    await owner.require_current(owner.permit("jarvis-product:" + attempt_id))
-    identifier = UUID(attempt_id)
-    async with owner.database.begin() as connection:
-        row = await _locked_attempt(
-            connection,
-            owner,
-            attempt_id,
-            _ACTIVE_ROUTE.label("route"),
-            native_attempt.c.local_outcome,
-            native_attempt.c.native_binding,
-            native_attempt.c.request["native_root"].as_string().label("root"),
-            native_attempt.c.submission_evidence["type"]
-            .as_string()
-            .label("submission"),
-            native_attempt.c.terminal["status"].as_string().label("terminal_status"),
-            live=False,
-        )
-        local: dict[str, Any] = row["local_outcome"] or {}
-        binding: dict[str, Any] = row["native_binding"] or {}
-        if (
-            row["route"] != "google_neon"
-            or row["owner_epoch"] != str(owner.token)
-            or row["settled"]
-            or row["fenced_at"] is None
-            or row["submission"] != "AgentAccepted"
-            or row["terminal_status"] == "succeeded"
-            or binding.get("native_turn_id") != refusal.turn_id
-            or binding.get("session_ref", {}).get("native_session_id") != row["root"]
-            or local.get("neon_may_have_delivered") is not None
-            or local.get("neon_refusal") is not None
-            or local.get("neon_children")
-            or local.get("fence_reason") in {"owner_stop", "cancelled"}
-            or await connection.scalar(
-                select(native_invocation.c.id)
-                .where(native_invocation.c.attempt_id == identifier)
-                .limit(1)
-            )
-            or await connection.scalar(
-                select(native_input_delivery.c.attempt_id)
-                .where(
-                    native_input_delivery.c.attempt_id == identifier,
-                    native_input_delivery.c.mode == "steer",
-                    native_input_delivery.c.state != "rejected",
-                )
-                .limit(1)
-            )
-        ):
-            return None
-        _, inputs = await _product_inputs(
-            connection,
-            owner,
-            attempt_id,
-            delivery=(
-                native_input_delivery.c.was_waking
-                & (native_input_delivery.c.mode == "initial")
-                & (native_input_delivery.c.state != "rejected")
-            ),
-        )
-        observed = datetime.now(UTC)
-        reason = "neon_" + refusal.reason
-        for item in inputs.values():
-            previous = native_retry_evidence(item["trace"])
-            await queue_native_retry(
-                connection,
-                item,
-                attempt_id=attempt_id,
-                route=row["route"],
-                selection="pinned"
-                if previous.get("selection") == "pinned"
-                else "fresh",
-                reason=reason,
-                fault_retry_used=native_fault_retry_used(item),
-                retry_at=observed,
-            )
-        outcome: dict[str, Any] = {
-            "local_outcome": {
-                **local,
-                "neon_refusal": asdict(refusal),
-                "neon_capacity": _neon_capacity(
-                    refusal.reason, refusal.retry_after, observed
-                ),
-            },
-            "recovery_pending": False,
-        }
-        if row["terminal_at"] is not None:
-            outcome["product_outcome"] = {
-                "status": "failed" if inputs else "stale",
-                "reason": reason,
-            }
-        await connection.execute(
-            update(native_attempt)
-            .where(native_attempt.c.id == identifier)
-            .values(**outcome)
-        )
-        # A capacity wait is not foreground progress. Let the normal wake recheck.
-        return ProductSettlement("failed" if row["terminal_at"] is not None else None)
-
-
-async def park_unadmitted_input(
-    owner: JarvisOwner, identifier: UUID, cancellation: CancellationToken, reason: str
-) -> bool:
-    await owner.require_current(owner.permit("jarvis-hold:" + str(identifier)))
-    async with owner.database.begin() as connection:
-        await lock_conversation(connection, owner.scope_id)
-        if await connection.scalar(latest_control(owner.scope_id)) == "pause":
-            return False
-        row = (
-            (
-                await connection.execute(
-                    select(message.c.id, message.c.trace)
-                    .where(
-                        message.c.id == identifier,
-                        message.c.source_conversation_id == owner.scope_id,
-                        message.c.request_state == "pending",
-                        message.c.processing_parked_at.is_(None),
-                        message.c.native_retry_after.is_(None)
-                        | (message.c.native_retry_after <= func.now()),
-                    )
-                    .with_for_update()
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if row is None or cancellation.cancelled:
-            return False
-        await _fail_inputs(
-            connection, owner, {identifier: row}, reason, attempt_id=None
-        )
-        return True
-
-
-# Inspect the status only when the kernel actually solicited an interruption.
-_fence_reason = native_attempt.c.local_outcome["fence_reason"].as_string()
-native_loss_product = case(
-    (
-        _fence_reason.in_(("cancelled", "owner_stop")),
-        native_attempt.c.terminal["status"].as_string() == "cancelled",
-    ),
-    else_=_fence_reason.in_(("native_protocol_fault", "NativeSubmissionConflict")),
-)
-never_submitted = _ACTIVE_REQUEST & (
-    native_attempt.c.submission_evidence["type"].as_string() == "AgentNotSubmitted"
-)
-
-
-async def consume_fenced_losses(
-    owner: JarvisOwner,
-    *,
-    attempt_id: UUID | None = None,
-    confirmed_unsubmitted_quota: frozenset[UUID] | None = None,
-) -> ProductSettlement:
-    """Consume prepared waking deliveries once, under their original authority."""
-    status: Literal["failed", "stale"] | None = None
-    changed = False
-    work = native_attempt.c.recovery_pending & native_attempt.c.terminal_at.is_(None)
-    if confirmed_unsubmitted_quota is None:
-        work &= ~func.coalesce(never_submitted, False)
-    if attempt_id is not None:
-        work = (native_attempt.c.id == attempt_id) & (
-            work
-            | (
-                native_attempt.c.terminal_at.is_not(None)
-                & native_attempt.c.product_outcome.is_(None)
-                & native_loss_product
-            )
-        )
-    while True:
-        async with owner.database.begin() as connection:
-            await lock_conversation(connection, owner.scope_id)
-            pending = (
-                (
-                    await connection.execute(
-                        select(
-                            native_attempt.c.id,
-                            native_attempt.c.submission_evidence,
-                            native_attempt.c.terminal_at,
-                            native_attempt.c.recovery_pending,
-                            _ACTIVE_ROUTE.label("route"),
-                            native_attempt.c.local_outcome["control_receipts"].label(
-                                "controls"
-                            ),
-                            _fence_reason.label("fence_reason"),
-                        )
-                        .where(
-                            native_attempt.c.conversation_id == owner.scope_id,
-                            native_attempt.c.fenced_at.is_not(None),
-                            work,
-                        )
-                        .order_by(native_attempt.c.attempt_seq)
-                        .limit(1)
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-            if pending is None:
-                return ProductSettlement(status, eligibility_changed=changed)
-            identifier = str(pending["id"])
-            affected = False
-            if pending["recovery_pending"]:
-                controls: dict[str, dict[str, str]] = pending["controls"] or {}
-                unsent = tuple(
-                    receipt["input_id"]
-                    for receipt in controls.values()
-                    if receipt["operation"] == "steer"
-                    and receipt["disposition"] in {"rejected", "not_sent"}
-                )
-                _, inputs = await _product_inputs(
-                    connection,
-                    owner,
-                    identifier,
-                    delivery=(
-                        native_input_delivery.c.was_waking
-                        & (native_input_delivery.c.state != "rejected")
-                        & native_input_delivery.c.delivery_id.not_in(unsent)
-                    ),
-                )
-                affected = bool(inputs)
-                evidence: dict[str, object] = pending["submission_evidence"] or {}
-                continuation: Literal["capacity", "full"] | None = None
-                if pending["fence_reason"] == "NativeSubmissionConflict":
-                    reason = "the model protocol needs repair"
-                elif pending["fence_reason"] == "native_protocol_fault":
-                    reason = "the model protocol needs repair"
-                elif evidence.get("type") == "AgentSubmissionRejected":
-                    submitted = (
-                        await connection.execute(
-                            select(native_attempt.c.request["submitted_request"]).where(
-                                native_attempt.c.id == pending["id"]
-                            )
-                        )
-                    ).scalar_one()
-                    measured = codex_wire_request_fit(submitted)
-                    LOGGER.error(
-                        "native start size mismatch: attempt=%s "
-                        "fitted=%s/%s stock=%s/%s characters",
-                        identifier,
-                        measured.actual_chars,
-                        measured.max_chars,
-                        evidence["actual_chars"],
-                        evidence["max_chars"],
-                    )
-                    reason = (
-                        f"jarvis measured {measured.actual_chars} of "
-                        f"{measured.max_chars} characters. the model host refused "
-                        f"{evidence['actual_chars']} of {evidence['max_chars']} "
-                        "characters"
-                    )
-                elif evidence.get("type") == "AgentNotSubmitted":
-                    if (
-                        confirmed_unsubmitted_quota is not None
-                        and pending["id"] in confirmed_unsubmitted_quota
-                    ):
-                        reason = "codex_quota_before_activity"
-                        continuation = "capacity"
-                    elif pending["route"] == "agy_neon":
-                        reason = "native_effects_uncertain"
-                    else:
-                        reason = "the model request was not submitted"
-                        continuation = "full"
-                else:
-                    # Host receipts reconcile registered writes. They cannot prove
-                    # non-entry for the turn's unjournaled native effects.
-                    reason = "native_effects_uncertain"
-                await _fail_inputs(
-                    connection,
-                    owner,
-                    inputs,
-                    reason,
-                    attempt_id=identifier,
-                    route=pending["route"],
-                    continuation=continuation,
-                )
-                changed |= affected
-            changes: dict[str, Any] = {"recovery_pending": False}
-            if pending["terminal_at"] is not None:
-                status = "failed" if affected else "stale"
-                changes["product_outcome"] = {
-                    "status": status,
-                    "reason": pending["fence_reason"],
-                }
-            await connection.execute(
-                update(native_attempt)
-                .where(native_attempt.c.id == pending["id"])
-                .values(**changes)
-            )
-
-
-async def fail_native_product(
-    owner: JarvisOwner,
-    turn: _SealedNativeTurn,
-    content_error: str | None = None,
-) -> ProductSettlement:
-    """Settle the original failure under the affected inputs' current authority."""
-    attempt_id = turn.attempt_id
-    failure = content_error or turn.terminal.failure
-    await owner.require_current(owner.permit("jarvis-product:" + attempt_id))
-    timestamp = datetime.now(UTC)
-    reason = (
-        "context_window_exceeded"
-        if isinstance(failure, AgentFailure)
-        and failure.cause == "context_window_exceeded"
-        else "codex_limit_uncertain_effects"
-        if isinstance(failure, AgentQuotaExhausted)
-        else failure
-        if isinstance(failure, str)
-        else "the native provider did not complete this turn"
-    )
-    delivery = proven_native_delivery
-    if content_error is None:
-        # An accepted seal proves the opening, never a later steer.
-        delivery |= (native_input_delivery.c.mode == "initial") & (
-            native_input_delivery.c.state == "prepared"
-        )
-    delivery &= native_input_delivery.c.was_waking
-    async with owner.database.begin() as connection:
-        attempt, inputs = await _product_inputs(
-            connection, owner, attempt_id, delivery=delivery
-        )
-        if attempt["settled"]:
-            return ProductSettlement()
-        if attempt["terminal_at"] is None:
-            raise NativeDefect("provider failure settlement requires its original seal")
-        if attempt["recovery_pending"]:
-            await _fail_inputs(
-                connection,
-                owner,
-                inputs,
-                reason,
-                attempt_id=attempt_id,
-            )
-        status = "failed" if inputs else "stale"
-        await connection.execute(
-            update(native_attempt)
-            .where(native_attempt.c.id == attempt["id"])
-            .values(
-                fenced_at=attempt["fenced_at"] or timestamp,
-                recovery_pending=False,
-                product_outcome={"status": status, "reason": reason},
-            )
-        )
-        return ProductSettlement(
-            status, eligibility_changed=bool(inputs) and attempt["recovery_pending"]
-        )
 
 
 def _evidence(value: object) -> dict[str, object]:

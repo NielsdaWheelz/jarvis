@@ -51,7 +51,8 @@ let draft = JSON.parse(sessionStorage.getItem(draftKey) || "null") || newDraft()
 let armed = null,
   activeSend = null,
   receiptMissing = false,
-  additions = null,
+  receiptRead = null,
+  selections = [],
   reselect = null,
   lastRead = null;
 let displayed = "", routeVersion = 0;
@@ -201,9 +202,9 @@ function fitMessage() {
   field.style.height = field.scrollHeight + "px";
   field.scrollTop = scroll;
 }
-function updateComposer(filesChanged = false) {
+function updateComposer(rows) {
   preservePage(() => {
-    if (filesChanged) $("file-list").replaceChildren(...draft.files.map(fileRow));
+    if (rows) $("file-list").replaceChildren(...rows);
     const field = $("message");
     if (field.value !== draft.text) field.value = draft.text;
     const editable = !activeSend && !draft.uncertain;
@@ -217,15 +218,15 @@ function updateComposer(filesChanged = false) {
     for (const control of $("file-list").querySelectorAll("button")) {
       const restore = control.dataset.reselect !== undefined;
       control.hidden = !editable && !(restore && canStage());
-      control.disabled = Boolean(additions);
+      control.disabled = selections.length > 0;
     }
     const missing = draft.files.some((entry) => !entry.file);
     $("attach").hidden = $("send").hidden = !editable;
     $("retry-send").hidden = Boolean(activeSend) || !draft.uncertain;
-    $("send").disabled = !editable || Boolean(additions) || missing || (!draft.text.trim() && !draft.files.length);
-    $("retry-send").disabled = Boolean(additions) || missing;
+    $("send").disabled = !editable || selections.length > 0 || missing || (!draft.text.trim() && !draft.files.length);
+    $("retry-send").disabled = selections.length > 0 || missing;
     $("discard").hidden = $("retry-send").hidden;
-    $("discard").disabled = Boolean(additions);
+    $("discard").disabled = selections.length > 0;
     fitMessage();
   });
 }
@@ -235,38 +236,41 @@ $("remove-ref").onclick = () => {
   save();
   updateComposer();
 };
-function fileRow(entry, index) {
-  const row = el("div", undefined, "draft-file");
-  const thumbnail = el("span", undefined, "draft-thumbnail");
-  thumbnail.setAttribute("aria-hidden", "true");
-  if (entry.preview) thumbnail.append(entry.preview);
-  else thumbnail.textContent = entry.name.includes(".") ? entry.name.split(".").at(-1).slice(0, 5) : "file";
-  const name = el("span", entry.name, "draft-name");
-  name.title = entry.name;
-  row.append(thumbnail, name, el("small", entry.size < 1024 ? entry.size + " b"
-    : entry.size < 1024 ** 2 ? (entry.size / 1024).toFixed(1) + " kib"
-    : (entry.size / 1024 ** 2).toFixed(1) + " mib"));
-  if (!entry.file) {
-    const choose = button("reselect", () => {
-      reselect = entry;
-      $("files").multiple = false;
-      $("files").click();
+function showFiles() {
+  const rows = draft.files.map((entry, index) => {
+    const row = el("div", undefined, "draft-file");
+    const thumbnail = el("span", undefined, "draft-thumbnail");
+    thumbnail.setAttribute("aria-hidden", "true");
+    if (entry.preview) thumbnail.append(entry.preview);
+    else thumbnail.textContent = entry.name.includes(".") ? entry.name.split(".").at(-1).slice(0, 5) : "file";
+    const name = el("span", entry.name, "draft-name");
+    name.title = entry.name;
+    row.append(thumbnail, name, el("small", entry.size < 1024 ? entry.size + " b"
+      : entry.size < 1024 ** 2 ? (entry.size / 1024).toFixed(1) + " kib"
+      : (entry.size / 1024 ** 2).toFixed(1) + " mib"));
+    if (!entry.file) {
+      const choose = button("reselect", () => {
+        reselect = entry;
+        $("files").multiple = false;
+        $("files").click();
+      });
+      choose.dataset.reselect = "";
+      choose.setAttribute("aria-label", "reselect " + entry.name);
+      row.append(choose);
+    }
+    const remove = button("×", () => {
+      draft.files.splice(index, 1);
+      $("file-problem").textContent = "";
+      save();
+      showFiles();
+      const next = $("file-list").children[index] || $("file-list").lastChild;
+      (next?.lastChild || $("files")).focus({ preventScroll: true });
     });
-    choose.dataset.reselect = "";
-    choose.setAttribute("aria-label", "reselect " + entry.name);
-    row.append(choose);
-  }
-  const remove = button("×", () => {
-    draft.files.splice(index, 1);
-    $("file-problem").textContent = "";
-    save();
-    updateComposer(true);
-    const next = $("file-list").children[index] || $("file-list").lastChild;
-    (next?.lastChild || $("files")).focus({ preventScroll: true });
+    remove.setAttribute("aria-label", "remove " + entry.name);
+    row.append(remove);
+    return row;
   });
-  remove.setAttribute("aria-label", "remove " + entry.name);
-  row.append(remove);
-  return row;
+  updateComposer(rows);
 }
 const rasterType = /^image\/(png|jpeg|gif|webp|bmp|avif)$/i;
 async function attachBytes(entry, file) {
@@ -304,11 +308,14 @@ async function digest(file) {
     throw new Error("couldn’t read " + fileName(file) + ". choose its original again.");
   }
 }
-function stage(files, target = null) {
+async function stage(files, target = null) {
   if (!files.length || !canStage()) return;
-  const owner = draft;
-  const work = (additions || Promise.resolve()).then(async () => {
-    if (draft !== owner) return;
+  const owner = draft, queue = selections;
+  queue.push({ files, target });
+  if (queue.length > 1) return;
+  updateComposer();
+  while (queue.length) {
+    const { files, target } = queue[0];
     let changed = false;
     try {
       $("file-problem").textContent = "";
@@ -342,16 +349,13 @@ function stage(files, target = null) {
       save();
       changed = true;
     } catch (error) {
-      if (draft === owner) $("file-problem").textContent = error.message;
-    } finally {
-      if (draft === owner) {
-        if (additions === work) additions = null;
-        updateComposer(changed);
-      }
+      if (draft !== owner) return;
+      $("file-problem").textContent = error.message;
     }
-  });
-  additions = work;
-  updateComposer();
+    queue.shift();
+    if (changed) showFiles();
+    else updateComposer();
+  }
 }
 $("message").oninput = () => {
   draft.text = $("message").value;
@@ -517,7 +521,11 @@ function caption(text) {
 }
 function resetDraft() {
   draft = newDraft();
-  additions = null;
+  selections = [];
+  receiptRead = null;
+  failures.delete("receipt");
+  failures.delete("send");
+  showConnection();
   receiptMissing = false;
   save();
   resetPicker();
@@ -525,7 +533,7 @@ function resetDraft() {
   $("receipt").textContent = "";
   $("discard-choice").hidden = $("draft-choice").hidden = true;
   $("compose-actions").hidden = false;
-  updateComposer(true);
+  showFiles();
 }
 $("discard").onclick = () => {
   preservePage(() => {
@@ -544,9 +552,6 @@ $("keep").onclick = () => {
 $("confirm-discard").onclick = () => {
   if (activeSend || !draft.uncertain) return;
   if (armed?.submission === draft.id) armed = null;
-  failures.delete("receipt");
-  failures.delete("send");
-  showConnection();
   preservePage(resetDraft);
   $("message").focus({ preventScroll: true });
   refresh();
@@ -570,9 +575,6 @@ function accepted(receipt, submission) {
   const last = transcript.querySelector(":scope > article:last-child");
   const offset = last && chatOffset(last);
   const scroll = chat.scrollTop;
-  failures.delete("receipt");
-  failures.delete("send");
-  showConnection();
   if (armed?.submission === submission) armed.request = receipt.id;
   resetDraft();
   merge([receipt.message]);
@@ -599,18 +601,27 @@ async function findReceipt(id, signal) {
   const receipt = await read("/api/submissions/" + id, { signal });
   return receipt && validReceipt(receipt);
 }
-async function reconcile() {
+function reconcile() {
+  if (receiptRead) return receiptRead;
   const id = draft.id;
-  const receipt = await findReceipt(id, AbortSignal.timeout(6000));
-  if (activeSend && draft.id === id) return;
-  if (receipt) {
-    accepted(receipt, id);
-    refresh();
-  } else if (draft.id === id && !receiptMissing) {
-    receiptMissing = true;
-    caption("no receipt yet. retry is safe: it cannot arrive twice.");
-    updateComposer();
-  }
+  const checking = findReceipt(id, AbortSignal.timeout(6000)).then(receipt => {
+    if (loginRequired || (draft.id === id && receiptRead !== checking)) return;
+    if (receipt) {
+      accepted(receipt, id);
+      refresh();
+    } else if (draft.id === id && !receiptMissing) {
+      receiptMissing = true;
+      caption("no receipt yet. retry is safe: it cannot arrive twice.");
+      updateComposer();
+    }
+  }).finally(() => { if (receiptRead === checking) receiptRead = null; });
+  return receiptRead = checking;
+}
+function releaseSubmission() {
+  draft.uncertain = false;
+  draft.id = null;
+  armed = null;
+  save();
 }
 $("stop-waiting").onclick = () => activeSend?.abort();
 $("composer").onsubmit = async (event) => {
@@ -625,6 +636,7 @@ $("composer").onsubmit = async (event) => {
   const id = draft.id ?? crypto.randomUUID();
   const flight = new AbortController();
   activeSend = flight;
+  receiptRead = null;
   if (failures.delete("send")) showConnection();
   armed = { submission: id, request: null };
   draft.id = id;
@@ -668,17 +680,9 @@ $("composer").onsubmit = async (event) => {
     if (response.ok) receipt = validReceipt(await response.json());
     else if (response.status === 409) {
       caption("a different message already used this send. it is in the conversation.");
-      armed = null;
-      draft.uncertain = false;
-      draft.id = null;
-      save();
+      releaseSubmission();
     } else if ([400, 413, 422].includes(response.status)) {
-      draft.uncertain = retry;
-      if (!retry) {
-        draft.id = null;
-        armed = null;
-      }
-      save();
+      if (!retry) releaseSubmission();
       $("file-problem").textContent = response.status === 400 ? "use the private home address to send."
         : response.status === 413 ? "message or files are too large."
         : "check the message, files and reference.";
@@ -686,10 +690,7 @@ $("composer").onsubmit = async (event) => {
     } else throw new Error("send unavailable");
   } catch (error) {
     if (error.upgrade && !retry) {
-      draft.uncertain = false;
-      draft.id = null;
-      armed = null;
-      save();
+      releaseSubmission();
       caption("");
     } else {
       caption("checking whether your message arrived…");
@@ -1702,7 +1703,7 @@ function refresh() {
     todos.refreshOpen();
   poll("detail", detailRead);
   refreshChat(routeVersion);
-  if (!activeSend && !additions && draft.uncertain) poll("receipt", reconcile);
+  if (!activeSend && !selections.length && draft.uncertain) poll("receipt", reconcile);
 }
 
 let fieldWidth = 0;
@@ -1742,7 +1743,7 @@ Promise.allSettled([
   if (applyOpening()) attention.update();
 });
 if (draft.uncertain) $("receipt").textContent = "checking whether your message arrived…";
-updateComposer(true);
+showFiles();
 startRoute();
 window.addEventListener("pagehide", () => {
   inspection.close();

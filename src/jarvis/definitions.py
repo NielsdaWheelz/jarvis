@@ -111,7 +111,7 @@ COMPACTOR_KERNEL_LIMITS = KernelLimits(
 COMPACTION_FIELDS = tuple(ascii_lowercase[:COMPACTION_BATCH_SIZE])
 WEB_SEARCH_LIMITS = ToolLimits(32_768, 65_536, 1, 15.0)
 WEB_READ_LIMITS = ToolLimits(32_768, 65_536, 8, 20.0)
-EXTERNAL_READ_IDS = (
+MAIN_READ_IDS = (
     *CATALOG_READ_IDS,
     ToolId("gmail.search"),
     ToolId("gmail.read_thread"),
@@ -133,6 +133,11 @@ EXTERNAL_READ_IDS = (
     ToolId("maps.directions"),
     ToolId("web.search"),
     ToolId("web.read"),
+    *MEMORY_READ_IDS,
+    *AGENT_READ_IDS,
+    *WORK_READ_IDS,
+    RECEIPT_READ_ID,
+    *EVENT_READ_IDS,
 )
 DREAMER_TOOL_LIMITS = RunLimits(
     max_calls=8,
@@ -458,18 +463,7 @@ def build_definitions(
 
     revision = _role_revision("main", main_provider)
     expected_ids = tuple(
-        sorted(
-            (
-                *EXTERNAL_READ_IDS,
-                *MEMORY_READ_IDS,
-                MEMORY_SAVE_NOTE_SPEC.id,
-                *MAIN_WRITE_IDS,
-                *AGENT_READ_IDS,
-                *WORK_READ_IDS,
-                RECEIPT_READ_ID,
-                *EVENT_READ_IDS,
-            )
-        )
+        sorted((*MAIN_READ_IDS, MEMORY_SAVE_NOTE_SPEC.id, *MAIN_WRITE_IDS))
     )
     if tuple(catalog.tool_ids) != expected_ids:
         raise ValueError(
@@ -768,7 +762,7 @@ __all__ = [
     "DREAMER_TOOL_LIMITS",
     "EMPTY_TOOL_LIMITS",
     "EXPECTED_GIT_PINS",
-    "EXTERNAL_READ_IDS",
+    "MAIN_READ_IDS",
     "MAIN_TOOL_LIMITS",
     "MAIN_WRITE_IDS",
     "MEMORY_READ_IDS",

@@ -32,13 +32,8 @@ from llm_tools import (
 from universal_memory.tools import MEMORY_READ_IDS, MEMORY_SAVE_NOTE_SPEC, SaveNoteInput
 
 from jarvis._secrets import contains_secret
-from jarvis.agent_tools import AGENT_READ_IDS
-from jarvis.attachment_tools import SUBMISSION_READ_IDS
-from jarvis.event_tools import EVENT_READ_IDS
-from jarvis.read_tools import AUTOMATIC_READ_TOOL_IDS
-from jarvis.receipt_tools import RECEIPT_READ_ID
+from jarvis.definitions import MAIN_READ_IDS
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
-from jarvis.work_tools import WORK_READ_IDS
 from jarvis.workspace_host import WORKSPACE_READ_IDS, WorkspaceHost, bind_workspace_read
 from jarvis.workspace_mcp import WorkspaceError
 
@@ -134,20 +129,7 @@ class ReadToolDispatcher:
         lineage: NativeDispatchLineage,
     ) -> DispatchCompleted:
         tool_id = binding.spec.id
-        if (
-            tool_id
-            not in (
-                *AUTOMATIC_READ_TOOL_IDS,
-                *WORKSPACE_READ_IDS,
-                *AGENT_READ_IDS,
-                *MEMORY_READ_IDS,
-                *WORK_READ_IDS,
-                RECEIPT_READ_ID,
-                *EVENT_READ_IDS,
-                *SUBMISSION_READ_IDS,
-            )
-            or binding.spec.effect is not ToolEffect.Read
-        ):
+        if tool_id not in MAIN_READ_IDS or binding.spec.effect is not ToolEffect.Read:
             raise ToolDispatchDefect(
                 "dispatcher received authority outside automatic reads"
             )

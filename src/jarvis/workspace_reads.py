@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
+from itertools import chain, groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO, Literal, Self, cast
 from urllib.parse import quote
@@ -907,31 +908,29 @@ class Token(Closed):
         # decimal width their base64 cursors also have exactly the same length.
         # Measure one real frame per width, even when omissions are extensive.
         terminal = None
-        previous_width = 0
-        budget = 0
-        resumable = False
-        for stop in range(end, self.offset, -1):
-            width = len(str(stop))
-            if width != previous_width:
-                if digest is None:
-                    digest = _digest(data)
-                suffix = self.model_copy(update={"offset": stop, "page_digest": digest})
-                try:
-                    advance = Resume(cursor=suffix.encode())
-                except ValueError:
-                    advance = None
-                resumable = advance is not None
-                why = reason if resumable else "continuation_size_limit"
-                budget = GOOGLE_OUTPUT_BYTES - _page_size(frame(stop, advance, why))
-                previous_width = width
-            if sizes[stop - self.offset] <= budget:
-                if resumable:
-                    suffix = self.model_copy(
-                        update={"offset": stop, "page_digest": digest}
-                    )
-                    return finish(stop, Resume(cursor=suffix.encode()), reason)
-                if terminal is None:
-                    terminal = stop
+        stops = range(end, self.offset, -1)
+        if stops and digest is None:
+            digest = _digest(data)
+
+        def local(stop: int) -> Resume | None:
+            suffix = self.model_copy(update={"offset": stop, "page_digest": digest})
+            try:
+                return Resume(cursor=suffix.encode())
+            except ValueError:
+                return None
+
+        for _, group in groupby(stops, key=lambda stop: len(str(stop))):
+            first = next(group)
+            advance = local(first)
+            why = reason if advance is not None else "continuation_size_limit"
+            budget = GOOGLE_OUTPUT_BYTES - _page_size(frame(first, advance, why))
+            for stop in chain((first,), group):
+                if sizes[stop - self.offset] <= budget:
+                    if advance is not None:
+                        return finish(stop, local(stop), reason)
+                    if terminal is None:
+                        terminal = stop
+                    break
         if terminal is not None:
             return finish(terminal, None, "continuation_size_limit")
         if self.offset < len(items):

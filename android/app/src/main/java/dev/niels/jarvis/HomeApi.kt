@@ -47,7 +47,9 @@ internal class HomeApi(context: Context) {
         require(path.startsWith("/api/"))
         val url = requireNotNull(origin.resolve(path))
         require(url.host == origin.host && url.scheme == origin.scheme && url.port == origin.port && url.encodedPath.startsWith("/api/"))
-        val payload = body?.let { source ->
+        val readOnly = method == "GET" || method == "HEAD" || (method == "POST" && path == "/api/messages/visible")
+        val transport = if (readOnly) reads else client
+        val payload = if (readOnly) body else body?.let { source ->
             object : RequestBody() {
                 override fun contentType() = source.contentType()
                 override fun contentLength() = source.contentLength()
@@ -61,13 +63,13 @@ internal class HomeApi(context: Context) {
         request.header("X-Jarvis-Viewer-Contract", "one-main-v2")
         if (method != "GET" && method != "HEAD") request.header("Origin", Routes.origin)
         var bearer = access.currentBearer() ?: throw SignInRequired()
-        var response = execute(request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
+        var response = execute(transport, request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
         val report = method == "POST" && (path == "/api/shown" || path == "/api/shown/clear")
-        if (response.code == 401 && (method == "GET" || method == "HEAD" || report)) {
+        if (response.code == 401 && (readOnly || report)) {
             response.close()
             access.rejectedBearer(bearer)
             bearer = access.currentBearer() ?: throw SignInRequired()
-            response = execute(request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
+            response = execute(transport, request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
         }
         if (response.isRedirect || response.code == 401 || response.code == 403) {
             response.close()
@@ -77,8 +79,7 @@ internal class HomeApi(context: Context) {
         return response
     }
 
-    private suspend fun execute(request: Request, timeoutMillis: Long?, bufferReceipt: Boolean): Response = suspendCancellableCoroutine { continuation ->
-        val transport = if (request.method == "GET" || request.method == "HEAD") reads else client
+    private suspend fun execute(transport: OkHttpClient, request: Request, timeoutMillis: Long?, bufferReceipt: Boolean): Response = suspendCancellableCoroutine { continuation ->
         val call = transport.newCall(request)
         timeoutMillis?.let { call.timeout().timeout(it, TimeUnit.MILLISECONDS) }
         continuation.invokeOnCancellation { call.cancel() }
@@ -107,6 +108,21 @@ internal class HomeApi(context: Context) {
                 response.code == 404 -> null
                 response.isSuccessful -> response.json()
                 else -> throw HttpFailure(response.code)
+            }
+        }
+    }
+
+    suspend fun visibleMessages(ids: List<String>): List<ChatMessage?> = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("ids", JSONArray(ids)).toString().toRequestBody("application/json".toMediaType())
+        request("/api/messages/visible", "POST", body, timeoutMillis = 2_500).use { response ->
+            if (response.code == 426) throw ViewerUpdateRequired()
+            if (response.code != 200) throw HttpFailure(response.code)
+            val slots = JSONArray(response.body?.string() ?: throw IOException("missing response"))
+            if (slots.length() != ids.size) throw JSONException("incomplete message projection")
+            ids.mapIndexed { i, id ->
+                if (slots.isNull(i)) null else ChatMessage(slots.getJSONObject(i)).also {
+                    if (it.id != id) throw JSONException("unexpected projected message")
+                }
             }
         }
     }

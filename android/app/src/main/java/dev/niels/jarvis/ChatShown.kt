@@ -160,6 +160,7 @@ internal class ChatPage(page: JSONObject) {
     val permission = page.optJSONObject("permission")?.let(::NativePermission)
     val workspaceApproval = page.optJSONObject("workspace_approval")?.let(::WorkspaceApproval)
     val agyQueued = page.optBoolean("agy_queued")
+    val projectsVisible = page.optBoolean("visible_message_projection")
     val messages = page.objects("items").map(::ChatMessage)
     val before = page.string("next_before")
     val new = page.ids("new").toSet()
@@ -196,7 +197,7 @@ internal suspend fun readChatPage(
 
 internal class ChatPageDeferred : IOException()
 
-internal data class ChatRead(val finals: List<String>, val arrivals: Set<String>)
+internal data class ChatRead(val finals: List<String>, val arrivals: Set<String>, val covered: Set<String>?)
 
 internal class ChatHistory(
     private val api: HomeApi,
@@ -212,6 +213,7 @@ internal class ChatHistory(
     private val learned = mutableMapOf<String, Long>()
     private val timings = mutableMapOf<String, Dwell>()
     val latest = ReadState<ChatRead>()
+    val visibleRead = ReadState<Unit>()
     var permission by mutableStateOf<NativePermission?>(null)
         private set
     var answering by mutableStateOf<NativePermission?>(null)
@@ -362,7 +364,8 @@ internal class ChatHistory(
             }
             rows = mergeRows(projected, insertionsSince(previous))
             val accepted = rows.mapTo(mutableSetOf()) { it.id }
-            newIds = ((newIds - updated.map { it.id }.toSet()) + retained.flatMap { it.new }).intersect(accepted)
+            val covered = updated.mapTo(mutableSetOf()) { it.id }
+            newIds = ((newIds - covered) + retained.flatMap { it.new }).intersect(accepted)
             rows.forEach { learnedAt(it.id) }
             permission = head.permission
             agyQueued = head.agyQueued
@@ -377,8 +380,50 @@ internal class ChatHistory(
             val arrivals = terminals.filter {
                 knownProjection && (retainedEdge == null || it.stamp >= retainedEdge) && it.id !in known
             }
-            ChatRead(terminals.map { it.id }, arrivals.mapTo(mutableSetOf()) { it.id })
+            ChatRead(terminals.map { it.id }, arrivals.mapTo(mutableSetOf()) { it.id }, covered.takeIf { head.projectsVisible })
         }
+    }
+
+    suspend fun refreshVisible(onScreen: Set<String>) {
+        val authority = authorizationEpoch
+        fun current() = authority == authorizationEpoch && latest.data?.covered != null
+        visibleRead.refresh({
+            val fresh = latest.data?.covered ?: return@refresh Unit
+            val stale = rows.filter { it.id in onScreen && it.id !in fresh }
+            for (batch in stale.chunked(200)) {
+                val results = try {
+                    api.visibleMessages(batch.map { it.id })
+                } catch (error: IOException) {
+                    if (!current()) return@refresh Unit
+                    throw error
+                }
+                val replacements = batch.zip(results).filter { (row, updated) ->
+                    updated?.json?.toString() != row.json.toString()
+                }.toMap()
+                if (replacements.isEmpty()) continue
+                reads.withLock {
+                    if (!current()) return@withLock
+                    // A head, earlier read or receipt that replaced a row owns its new value.
+                    val missing = mutableSetOf<String>()
+                    rows = rows.mapNotNull { row ->
+                        if (row !in replacements) return@mapNotNull row
+                        val updated = replacements[row]
+                        if (updated == null) missing.add(row.id)
+                        updated
+                    }
+                    if (missing.isNotEmpty()) {
+                        newIds -= missing
+                        owed -= missing
+                        reports.confirmed(missing)
+                        learned.keys.removeAll(missing)
+                        missing.forEach { marked.remove(it) }
+                        timings.keys.removeAll(missing)
+                        if (boundary in missing) boundary = rows.firstOrNull(::isNew)?.id
+                        if (pendingClear?.through?.id in missing) pendingClear = null
+                    }
+                }
+            }
+        }) { failure -> reads.withLock { if (current()) loseAuthority(failure) } }
     }
 
     suspend fun choosePermission(request: NativePermission, option: String) {

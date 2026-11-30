@@ -415,6 +415,7 @@ export function openEditor(panel, path, original, digest, request) {
     }
     clearTimeout(timeout);
     phase = "reviewing";
+    choices.replaceChildren();
     controls();
     try {
       if (inFlight && !(await inFlight)) return;

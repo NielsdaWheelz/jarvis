@@ -103,19 +103,23 @@ except (OSError, ValueError):
     raise SystemExit("memory declaration is invalid") from None
 
 payload = json.dumps({"jarvis.env": environment, "memory.json": declaration, "agent": [owner, state, cli]}).encode()
-ssh = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "dev-server-deploy"]
+def ssh(*args, **options):
+    command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "dev-server-deploy", *args]
+    result = subprocess.run(command, **options)
+    if result.returncode:
+        raise SystemExit(result.returncode if result.returncode > 0 else 128 - result.returncode)
+    return result.stdout
+
+
 if operation == "private-state":
-    selected = subprocess.run([*ssh, "readlink", "-e", "/opt/jarvis/current"], stdout=subprocess.PIPE)
-    if selected.returncode:
-        raise SystemExit(selected.returncode)
-    release = selected.stdout.decode().rstrip("\n")
+    release = ssh("readlink", "-e", "/opt/jarvis/current", stdout=subprocess.PIPE).decode().rstrip("\n")
     if not re.fullmatch(r"/opt/jarvis/releases/[0-9a-f]{40}", release):
         raise SystemExit("invalid selected release")
 
-raise SystemExit(subprocess.run([
-    *ssh, "sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+ssh(
+    "sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
     "--property=Type=exec", "/usr/bin/flock", "--exclusive", "/opt/jarvis/.deploy.lock",
     f"{release}/.venv/bin/python", f"{release}/deploy/provision-change",
-    operation, change, release.rsplit("/", 1)[1], *repair,
-], input=payload).returncode)
+    operation, change, release.rsplit("/", 1)[1], *repair, input=payload,
+)
 PY

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import BinaryIO, Literal, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -41,12 +41,14 @@ from jarvis.workspace_permissions import (
     require_agent_operation,
 )
 
+if TYPE_CHECKING:
+    from jarvis.workspace_consent import WorkspaceApprovals
+
 Product = Literal["gmail", "calendar", "drive", "docs", "sheets"]
 Obj = dict[str, object]
 Fence = Callable[[], Awaitable[None]]
 DriveScratch = Callable[[int], AbstractAsyncContextManager[Path]]
 HUMAN_WAIT_SECONDS = 300
-MAX_CONSENT_ROUNDS = 3
 PROTOCOL_VERSION = "2026-07-28"
 _ORIGINS: dict[Product, str] = {
     "gmail": "https://gmailmcp.googleapis.com/mcp/v1",
@@ -413,166 +415,6 @@ class _Form:
         ):
             raise ValueError("unsafe approval prompt")
         return cls(prompt, choices, state)
-
-
-@dataclass(slots=True)
-class _Round:
-    id: UUID
-    request: WorkspaceRequest
-    invocation: str
-    account: str
-    number: int
-    form: _Form
-    expires_at: datetime
-    deadline: float
-    answer: asyncio.Future[str | None]
-    phase: Literal["presenting", "offered", "claimed", "invalid"] = "presenting"
-
-    def display(self) -> Obj:
-        return {
-            "id": str(self.id),
-            "product": self.request.product,
-            "operation": self.request.operation,
-            "account": self.account,
-            "endpoint": "v1",
-            "prompt": self.form.prompt,
-            "choices": [
-                {"value": value, "label": label} for value, label in self.form.choices
-            ],
-            "expires_at": self.expires_at.isoformat(),
-        }
-
-    def fact(self, stage: str) -> Obj:
-        return {
-            "source": "workspace_consent",
-            "stage": stage,
-            "stage_key": f"workspace_consent:{self.id}:{stage}",
-            "invocation_id": self.invocation,
-            "round": self.number,
-            "grant_id": str(self.request.grant_id),
-            "product": self.request.product,
-            "operation": self.request.operation,
-            "approval_id": str(self.id),
-            "observed_at": datetime.now(UTC).isoformat(),
-            "target_key": self.request.target_key,
-        }
-
-
-class WorkspaceApprovals:
-    """One visible challenge. Only the authenticated host invokes respond."""
-
-    def __init__(self, *, audit: Callable[[Obj], Awaitable[None]]):
-        self._audit = audit
-        self._round: _Round | None = None
-        self._expired: UUID | None = None
-        self._closed = False
-
-    def pending(self, invocation_id: str | None = None) -> list[Obj]:
-        current = self._round
-        if (
-            current is None
-            or (invocation_id is not None and current.invocation != invocation_id)
-            or current.phase != "offered"
-            or asyncio.get_running_loop().time() >= current.deadline
-        ):
-            return []
-        return [current.display()]
-
-    async def respond(self, id: UUID, choice: str | None, actor: str) -> int:
-        current = self._round
-        if current is None or current.id != id:
-            return 410 if id == self._expired else 409
-        if asyncio.get_running_loop().time() >= current.deadline:
-            return 410
-        if (
-            not actor
-            or current.phase != "offered"
-            or (choice is not None and choice not in dict(current.form.choices))
-        ):
-            return 409
-        current.phase = "claimed"  # no await between checking and taking the round
-        fact = current.fact("cancelled" if choice is None else "choice")
-        fact.update(actor=actor, choice=choice)
-        try:
-            await self._audit(fact)
-        except BaseException:
-            self.invalidate(current.request.grant_id)
-            raise
-        if asyncio.get_running_loop().time() >= current.deadline:
-            return 410
-        if current.answer.done() or self._round is not current:
-            return 409
-        current.answer.set_result(choice)
-        return 204
-
-    def invalidate(
-        self, grant_id: UUID, products: frozenset[Product] | None = None
-    ) -> None:
-        current = self._round
-        if (
-            current is not None
-            and current.request.grant_id == grant_id
-            and (products is None or current.request.product in products)
-        ):
-            current.phase = "invalid"
-            current.answer.cancel()
-
-    def interrupt(self) -> None:
-        if self._round is not None:
-            self.invalidate(self._round.request.grant_id)
-
-    async def close(self) -> None:
-        self._closed = True
-        self.interrupt()
-
-    async def ask(
-        self,
-        form: _Form,
-        *,
-        account: str,
-        request: WorkspaceRequest,
-        invocation: str,
-        number: int,
-        remaining: float,
-    ) -> str | None:
-        if self._closed:
-            raise WorkspaceError("cancelled")
-        if self._round is not None:
-            raise WorkspaceError("approval_busy")
-        if remaining <= 0 or number > MAX_CONSENT_ROUNDS:
-            raise WorkspaceError("consent_expired")
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        current = _Round(
-            uuid4(),
-            request,
-            invocation,
-            account,
-            number,
-            form,
-            datetime.now(UTC) + timedelta(seconds=remaining),
-            started + remaining,
-            loop.create_future(),
-        )
-        self._round = current
-        try:
-            async with asyncio.timeout_at(current.deadline):
-                await self._audit(current.fact("presented"))
-                if current.phase == "invalid":
-                    raise WorkspaceError("cancelled")
-                current.phase = "offered"
-                return await current.answer
-        except TimeoutError:
-            self._expired = current.id
-            await self._audit(current.fact("expired"))
-            raise WorkspaceError("consent_expired") from None
-        except asyncio.CancelledError:
-            await self._audit(current.fact("interrupted"))
-            if current.phase == "invalid":
-                raise WorkspaceError("cancelled") from None
-            raise
-        finally:
-            self._round = None
 
 
 def _decode(data: bytes | bytearray | str) -> Obj:
@@ -1650,7 +1492,8 @@ class WorkspaceMcpClient:
                             await before_send()
                         self._check(grant_id, generation)
                         choice = await self.approvals.ask(
-                            form,
+                            prompt=form.prompt,
+                            choices=form.choices,
                             account=credential.account,
                             request=request,
                             invocation=invocation_id,

@@ -11,8 +11,8 @@ from uuid import UUID, uuid4
 
 import httpx
 
+from jarvis.workspace_consent import WorkspaceApprovals
 from jarvis.workspace_mcp import (
-    WorkspaceApprovals,
     WorkspaceCredential,
     WorkspaceError,
     WorkspaceMcpClient,
@@ -160,7 +160,8 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
 
     async def challenge_id(self) -> UUID:
         await asyncio.wait_for(self.shown.wait(), timeout=2)
-        (form,) = self.broker.pending()
+        form = self.broker.pending()
+        assert form is not None
         self.assertEqual(form["account"], "fixture@example.test")
         self.assertEqual(form["endpoint"], "v1")
         self.assertNotIn(STATE, str(form))
@@ -404,7 +405,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
             await self.run_call()
         self.assertEqual(failure.exception.kind, "unattended_unavailable")
         self.assertEqual(self.paths, ["/mcp/v1self"] * 2)
-        self.assertEqual(self.broker.pending(), [])
+        self.assertIsNone(self.broker.pending())
         self.assertEqual(
             self.requests[-1]["params"]["_meta"][
                 "io.modelcontextprotocol/clientCapabilities"

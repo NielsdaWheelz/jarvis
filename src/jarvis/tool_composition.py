@@ -46,8 +46,8 @@ from jarvis.settings import Settings
 from jarvis.work import WorkStore
 from jarvis.work_tools import work_family
 from jarvis.workspace_catalog import catalog_reads
-from jarvis.workspace_consent import record_workspace_consent
-from jarvis.workspace_mcp import WorkspaceApprovals, WorkspaceError, WorkspaceMcpClient
+from jarvis.workspace_consent import WorkspaceApprovals
+from jarvis.workspace_mcp import WorkspaceError, WorkspaceMcpClient
 from jarvis.workspace_quota import GmailQuota
 from jarvis.workspace_reads import (
     WorkspaceReadAccess,
@@ -109,9 +109,7 @@ def build_tool_composition(
         spool_directory=settings.runtime_state_directory / "uploads",
         scratch_directory=settings.file_scratch_directory,
     )
-    workspace_approvals = WorkspaceApprovals(
-        audit=partial(record_workspace_consent, owner.database, owner.scope_id)
-    )
+    workspace_approvals = WorkspaceApprovals.for_owner(owner.database, owner.scope_id)
     workspace = WorkspaceMcpClient(
         google_api_http,
         credential=tokens.credential,

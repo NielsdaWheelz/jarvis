@@ -32,15 +32,17 @@ from jarvis.mail_files import (
     MailFile,
     canonical_media_type,
 )
-from jarvis.workspace_write_models import DraftSnapshot
+from jarvis.workspace_write_models import (
+    DraftSnapshot,
+    GmailContent,
+    GmailReplyTo,
+    Mailbox,
+)
 from jarvis.write_tools import (
     GMAIL_WRITE_POLICY,
     GmailComposeContract,
-    GmailContent,
     GmailCurrentDraft,
-    GmailReplyTo,
     GmailSnapshot,
-    Mailbox,
 )
 
 _RFC_ID = re.compile(r"<[^<>\s\x00-\x1f\x7f]+>")

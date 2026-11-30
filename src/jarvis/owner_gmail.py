@@ -39,7 +39,8 @@ from jarvis.mail_files import MAIL_MAX_BYTES, MAIL_MAX_FILES, MailFile
 from jarvis.read_tools import ConnectorFailure
 from jarvis.workspace_enrollment import OWNER_DRAFT_SCOPES, WorkspaceEnrollment
 from jarvis.workspace_mcp import WorkspaceError
-from jarvis.write_tools import GMAIL_WRITE_POLICY, Mailbox
+from jarvis.workspace_write_models import Mailbox
+from jarvis.write_tools import GMAIL_WRITE_POLICY
 
 _API = "https://gmail.googleapis.com/gmail/v1/users/me/drafts"
 _UPLOAD = "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts"

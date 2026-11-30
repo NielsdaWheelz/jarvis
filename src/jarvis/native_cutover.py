@@ -148,25 +148,24 @@ async def require_native_data(database: Database, *, conversation_id: str) -> No
             if park.attempt_id is not None
             and park.reason == "native protocol requires repair"
         )
-        subscriber = (
-            await connection.execute(
-                select(agy_chat_turn.c.attempt_id, turn_owns_attempt()).where(
-                    agy_chat_turn.c.conversation_id == conversation_id,
-                    agy_chat_turn.c.state == "possibly_sent",
+        subscriber_attempt = None
+        for claim, owned in await connection.execute(
+            select(agy_chat_turn.c.attempt_id, turn_owns_attempt()).where(
+                agy_chat_turn.c.conversation_id == conversation_id,
+                agy_chat_turn.c.state.in_(("queued", "prepared", "possibly_sent")),
+                agy_chat_turn.c.attempt_id.is_not(None),
+            )
+        ):
+            if not owned:
+                raise NativeActivationDefect(
+                    "subscriber turn does not own its native attempt", claim
                 )
-            )
-        ).one_or_none()
-        if subscriber is not None and not subscriber[1]:
-            raise NativeActivationDefect(
-                "subscriber turn does not own its native attempt", subscriber.attempt_id
-            )
+            subscriber_attempt = claim
         old_attempt = await connection.scalar(
             select(native_attempt.c.id)
             .where(
                 native_attempt.c.conversation_id == conversation_id,
-                native_attempt.c.id.is_distinct_from(
-                    subscriber.attempt_id if subscriber is not None else None
-                ),
+                native_attempt.c.id.is_distinct_from(subscriber_attempt),
                 or_(
                     native_attempt.c.request["schema_version"]
                     .as_string()

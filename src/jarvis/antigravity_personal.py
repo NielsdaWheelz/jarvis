@@ -290,6 +290,7 @@ def turn_owns_attempt() -> ColumnElement[bool]:
         .join(message, message.c.id == delivery.message_id)
         .join(agy_session_binding, binding.conversation_id == attempt.conversation_id)
         .where(
+            turn.state == "possibly_sent",
             turn.attempt_id == attempt.id,
             binding.id == turn.binding_id,
             message.c.id == turn.app_turn_id,
@@ -553,7 +554,7 @@ async def settle(
         )
         if turn["state"] in ("settled", "unknown"):
             return
-        if turn["state"] == "possibly_sent" and not turn["owns_attempt"]:
+        if turn["attempt_id"] is not None and not turn["owns_attempt"]:
             raise NativeDefect("subscriber turn does not own its native attempt")
         row = (
             (await connection.execute(select(message).where(message.c.id == turn_id)))

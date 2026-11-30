@@ -37,8 +37,10 @@ if [[ "${1:-}" != --on-host ]]; then
   fi
   tree="$(git -C "$repo_dir" rev-parse --verify "$commit^{tree}")"
   lock="$(git -C "$repo_dir" show "$commit:uv.lock" | shasum -a 256 | awk '{print $1}')"
-  incoming=none
+  transfer=(none)
+  connection=(-o BatchMode=yes -o ForwardAgent=no)
   drive_cut=none
+  local_proof=none
   if [[ "$reader_image" != none ]]; then
     local_proof="$(mktemp "${TMPDIR:-/tmp}/jarvis-reader.XXXXXX")"
     trap 'rm -f -- "$local_proof"' EXIT
@@ -89,28 +91,33 @@ PYCODE
     }
   fi
   if [[ "$qualification" != none || "$reader_image" != none || "$codex_mapping" != none || "$agent_client" != none ]]; then
-    incoming="$(ssh -T -o BatchMode=yes -o ForwardAgent=no dev-server-deploy mktemp -d /tmp/jarvis-qualification.XXXXXX)"
+    incoming="$(ssh -T "${connection[@]}" dev-server-deploy mktemp -d /tmp/jarvis-qualification.XXXXXX)"
     [[ "$incoming" =~ ^/tmp/jarvis-qualification\.[a-zA-Z0-9]+$ ]]
-    if [[ "$qualification" != none ]]; then
-      scp -q -o BatchMode=yes -o ForwardAgent=no "$qualification" "dev-server-deploy:$incoming/rehearsal.json"
-    fi
-    if [[ "$drive_cut" != none ]]; then
-      scp -q -o BatchMode=yes -o ForwardAgent=no "$drive_cut" "dev-server-deploy:$incoming/drive-cut.json"
-    fi
-    if [[ "$reader_image" != none ]]; then
-      scp -q -o BatchMode=yes -o ForwardAgent=no "$local_proof" "dev-server-deploy:$incoming/reader.json"
-    fi
-    if [[ "$codex_mapping" != none ]]; then
-      scp -q -o BatchMode=yes -o ForwardAgent=no "$codex_mapping" "dev-server-deploy:$incoming/codex-host.json"
-    fi
-    if [[ "$agent_client" != none ]]; then
-      scp -q -o BatchMode=yes -o ForwardAgent=no "$agent_client" "dev-server-deploy:$incoming/agent-client.json"
-    fi
+    transfer=("$incoming")
+    upload() {
+      if [[ "$1" != none ]]; then
+        scp -q "${connection[@]}" -- "$1" "dev-server-deploy:$incoming/$2" || {
+          local failed=$?
+          ssh -nT "${connection[@]}" dev-server-deploy rm -rf -- "$incoming" || :
+          return "$failed"
+        }
+        transfer+=("$2")
+      fi
+    }
+    upload "$qualification" rehearsal.json
+    upload "$drive_cut" drive-cut.json
+    upload "$local_proof" reader.json
+    upload "$codex_mapping" codex-host.json
+    upload "$agent_client" agent-client.json
   fi
-  ssh -T -o BatchMode=yes -o ForwardAgent=no dev-server-deploy \
-    sudo -n bash -s -- "$commit" "$tree" "$lock" "$change" "$repair_of" "$incoming" <<'REMOTE'
+  ssh -T "${connection[@]}" dev-server-deploy \
+    sudo -n bash -s -- "$commit" "$tree" "$lock" "$change" "$repair_of" "${transfer[@]}" <<'REMOTE'
 set -euo pipefail
 release="/opt/jarvis/releases/$1"
+if [[ "$6" != none ]]; then
+  [[ "$6" =~ ^/tmp/jarvis-qualification\.[a-zA-Z0-9]+$ ]]
+  trap 'rm -rf -- "$6"' EXIT
+fi
 python3 - "$release/RELEASE.json" "$1" "$2" "$3" <<'PYCODE'
 import json
 import sys
@@ -121,23 +128,38 @@ if json.loads(Path(sys.argv[1]).read_bytes()) != expected:
     raise SystemExit("installed receipt differs from externally selected release")
 PYCODE
 unit="jarvis-activate-$4-$RANDOM"
-incoming=none
-if [[ "$6" != none ]]; then
-  [[ "$6" =~ ^/tmp/jarvis-qualification\.[a-zA-Z0-9]+$ ]]
-  mkdir -p -m 0700 /var/lib/jarvis-cutover
-  incoming="$(mktemp -d /var/lib/jarvis-cutover/.qualification-$4.XXXXXX)"
-  for name in rehearsal.json drive-cut.json reader.json codex-host.json agent-client.json; do
-    if [[ -e "$6/$name" || -L "$6/$name" ]]; then
-      [[ -f "$6/$name" && ! -L "$6/$name" ]]
-      install -m 0600 -- "$6/$name" "$incoming/$name"
-    fi
-  done
-  rm -rf -- "$6"
-fi
+trap - EXIT
 result=0
 systemd-run --quiet --wait --collect --unit="$unit" --property=Type=exec \
-  /usr/bin/flock --exclusive /opt/jarvis/.deploy.lock \
-  "$release/deploy/activate-release" --on-host "$1" "$4" "$5" "$incoming" || result=$?
+  /bin/bash -eu -o pipefail -c '
+    release=$1
+    commit=$2
+    change=$3
+    repair=$4
+    upload=$5
+    shift 5
+    incoming=none
+    discard_inputs() {
+      [[ "$upload" == none ]] || rm -rf -- "$upload"
+      [[ "$incoming" == none ]] || rm -rf -- "$incoming"
+    }
+    trap discard_inputs EXIT
+    if [[ "$upload" != none ]]; then
+      mkdir -p -m 0700 /var/lib/jarvis-cutover
+      incoming="$(mktemp -d /var/lib/jarvis-cutover/.qualification-$change.XXXXXX)"
+      for name in "$@"; do
+        [[ -f "$upload/$name" && ! -L "$upload/$name" ]] || {
+          printf "missing or invalid activation input: %s\n" "$name" >&2
+          exit 1
+        }
+        install -m 0600 -- "$upload/$name" "$incoming/$name"
+      done
+      rm -rf -- "$upload"
+      upload=none
+    fi
+    /usr/bin/flock --exclusive /opt/jarvis/.deploy.lock \
+      "$release/deploy/activate-release" --on-host "$commit" "$change" "$repair" "$incoming"
+  ' -- "$release" "$1" "$4" "$5" "${@:6}" || result=$?
 journalctl --quiet --no-pager --output=cat --unit="$unit"
 exit "$result"
 REMOTE

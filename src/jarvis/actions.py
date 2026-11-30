@@ -405,8 +405,10 @@ def _workspace_effect_target(effect: FrozenWorkspaceWrite) -> str:
         for name in names:
             if isinstance(identifier := arguments.get(name), str) and identifier:
                 return f"{product}:{identifier}"
-    arguments = write.model_dump(mode="json", exclude={"editor"})
-    return hashlib.sha256(canonical_json_bytes(arguments)).hexdigest()
+        target = [write.product, write.name, arguments]
+    else:
+        target = write.model_dump(mode="json", exclude={"editor"})
+    return hashlib.sha256(canonical_json_bytes(target)).hexdigest()
 
 
 class ActionStore:

@@ -294,14 +294,8 @@ class WriteToolDispatcher:
             except WorkspaceError as exc:
                 return before_entry_failure(exc)
         if request.existing_action_ref is not None:
-            previous = await self._actions.accepted_actions(request_id)
-            selected = next(
-                (
-                    item
-                    for item in previous
-                    if str(item.id) == request.existing_action_ref
-                ),
-                None,
+            selected = await self._actions.action_in_component(
+                request_id, UUID(request.existing_action_ref)
             )
             if selected is None:
                 return host_rejected("action_reference_outside_request")
@@ -328,9 +322,8 @@ class WriteToolDispatcher:
             target = await self._agents.locate(tool_id, payload)
         elif isinstance(payload, AgentDelegateInput | AgentStartInput):
             if isinstance(payload, AgentDelegateInput) and payload.after is not None:
-                previous = await self._actions.accepted_actions(request_id)
-                prior = next(
-                    (item for item in previous if item.id == payload.after), None
+                prior = await self._actions.action_in_component(
+                    request_id, payload.after
                 )
                 placement = None if prior is None else followup_placement(prior)
                 if placement is None:

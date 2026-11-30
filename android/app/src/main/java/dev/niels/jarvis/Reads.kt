@@ -261,7 +261,7 @@ private fun local(at: Instant) = at.atZone(ZoneId.systemDefault())
 private fun today() = LocalDate.now(ZoneId.systemDefault())
 
 /** `HH:mm`: a time under its own day head. */
-internal fun clock(at: Instant): String = local(at).let { "${it.hour.toString().padStart(2, '0')}:${it.minute.toString().padStart(2, '0')}" }
+internal fun clock(at: Instant, zone: ZoneId = ZoneId.systemDefault()): String = at.atZone(zone).let { "${it.hour.toString().padStart(2, '0')}:${it.minute.toString().padStart(2, '0')}" }
 
 /** an instant a claim rests on: today its clock, else its date and clock, with a year 180 days or more away. */
 internal fun at(at: Instant, spoken: Boolean = false): String {
@@ -272,10 +272,10 @@ internal fun at(at: Instant, spoken: Boolean = false): String {
 }
 
 /** a past moment in a list: today its clock, else its date, with a year in another year. */
-internal fun stamp(at: Instant, spoken: Boolean = false): String {
-    val date = local(at).toLocalDate()
-    val today = today()
-    return if (date == today) clock(at) else day(date, spoken, date.year != today.year)
+internal fun stamp(at: Instant, spoken: Boolean = false, zone: ZoneId = ZoneId.systemDefault()): String {
+    val date = at.atZone(zone).toLocalDate()
+    val today = LocalDate.now(zone)
+    return if (date == today) clock(at, zone) else day(date, spoken, date.year != today.year)
 }
 
 /** a todo's civil date: today, tomorrow, a weekday two to six days ahead, else its date. */

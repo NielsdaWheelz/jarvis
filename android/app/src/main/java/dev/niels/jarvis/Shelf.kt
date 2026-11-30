@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -20,7 +21,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.time.DateTimeException
 import java.time.Instant
+import java.time.ZoneId
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -78,10 +79,20 @@ internal fun Shelf(nav: Nav, api: HomeApi, reload: Pair<Int, Int>, settled: Bool
     val listing = rememberListing(api, query, reload, null)
     val scroll = rememberLazyListState()
     val works = catalog.data
+    val expanded = works?.find { it.slug == unfolded }
+    val history = expanded?.let { work ->
+        val read = remember(work.slug) { ReadState<Work>() }
+        read.load(Triple(work.slug, work.current, work.count), reload) { api.work(work.slug) }
+        read
+    }
+    val detail = history?.data
+    val editions = detail?.editions.orEmpty()
+    val zone = ZoneId.systemDefault()
+    val pins = remember(detail, zone) { detail?.pins(zone).orEmpty() }
     var placed by rememberSaveable(section) { mutableStateOf(section != Route.Files) }
     if (!placed) LaunchedEffect(Unit) {
         // the files head follows the works head, the catalog's words and its rows.
-        scroll.scrollToItem(2 + (works?.size ?: 0))
+        scroll.scrollToItem(2 + (works?.size ?: 0) + editions.size)
         placed = true
     }
     LazyColumn(Modifier.fillMaxSize(), scroll, PaddingValues(start = Gutter, end = 20.dp, top = 8.dp, bottom = 24.dp)) {
@@ -90,8 +101,17 @@ internal fun Shelf(nav: Nav, api: HomeApi, reload: Pair<Int, Int>, settled: Bool
             catalog.status("opening works", polled = true)
             if (works?.isEmpty() == true) Note("nothing published yet")
         }
-        items(works.orEmpty(), key = { "work " + it.slug }) { work ->
-            WorkRow(work, unfolded == work.slug, { unfolded = if (unfolded == work.slug) null else work.slug }, nav, api, reload)
+        for (work in works.orEmpty()) {
+            val open = work.slug == unfolded
+            item("work " + work.slug) {
+                WorkRow(work, history.takeIf { open }, { unfolded = if (open) null else work.slug }, nav)
+            }
+            if (open) itemsIndexed(editions, key = { _, edition -> "edition ${work.slug}/${edition.ref.revision}" }) { i, edition ->
+                Column {
+                    EditionRow(edition, pins[edition.ref], zone, nav)
+                    if (i == editions.lastIndex) Line()
+                }
+            }
         }
         item("files") { SectionHead("files", Modifier.padding(top = 16.dp)) }
         item("find") {
@@ -126,7 +146,7 @@ private fun SectionHead(words: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun WorkRow(work: Published, unfolded: Boolean, toggle: () -> Unit, nav: Nav, api: HomeApi, reload: Pair<Int, Int>) {
+private fun WorkRow(work: Published, history: ReadState<Work>?, toggle: () -> Unit, nav: Nav) {
     val context = LocalContext.current
     val many = work.count > 1
     val caps = (work.last?.let { stamp(it) } ?: "undated") + if (many) " · ${work.count} editions" else ""
@@ -137,7 +157,7 @@ private fun WorkRow(work: Published, unfolded: Boolean, toggle: () -> Unit, nav:
     }
     val route = Route.Artifact(work.slug, work.current)
     // a lone edition needs no disclosure: its row opens its plate (0123:174).
-    val disclosure = if (many) Modifier.semantics { stateDescription = if (unfolded) "expanded" else "collapsed" } else Modifier
+    val disclosure = if (many) Modifier.semantics { stateDescription = if (history != null) "expanded" else "collapsed" } else Modifier
     Column {
         Pressable(label, { if (many) toggle() else nav.follow(route, work.title) }, Modifier.fillMaxWidth().then(disclosure),
             copyLink = { copyLink(context, route) }) {
@@ -146,17 +166,12 @@ private fun WorkRow(work: Published, unfolded: Boolean, toggle: () -> Unit, nav:
                 BasicText(caps, style = type.caps)
             }
         }
-        if (unfolded) {
+        if (history != null) {
             work.description?.let { BasicText(it, style = type.row.copy(color = inks.faded)) }
-            val editions = remember(work.slug) { ReadState<Work>() }
-            // read on unfolding, and again when the polled catalog moves this work's current edition or count.
-            editions.load(Triple(work.slug, work.current, work.count), reload) { api.work(work.slug) }
-            val detail = editions.data
-            if (editions.received && detail == null) Note("this work is no longer published")
-            else editions.status("opening the editions")
-            detail?.editions?.forEach { key(it.ref.revision) { EditionRow(detail, it, nav) } }
+            if (history.received && history.data == null) Note("this work is no longer published")
+            else history.status("opening the editions")
         }
-        Line()
+        if (history?.data?.editions.isNullOrEmpty()) Line()
     }
 }
 

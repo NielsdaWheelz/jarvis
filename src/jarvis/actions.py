@@ -91,6 +91,7 @@ from jarvis.messages import (
 from jarvis.ownership import Database, lock_conversation
 from jarvis.work_tools import WORK_MUTATION_IDS, validate_work_result
 from jarvis.workspace_mcp import WorkspaceError
+from jarvis.workspace_permissions import matches_workspace_email
 from jarvis.workspace_write_models import (
     CalendarWriteReceipt,
     CatalogWriteReceipt,
@@ -228,14 +229,24 @@ def _workspace_effect_targets(effect: FrozenWorkspaceWrite) -> set[str]:
         return {f"drive:{write.id}"}
     if isinstance(write, FrozenCalendar) and write.event_id is not None:
         return {f"calendar:{write.event_id}"}
+    historical_targets: set[str] = set()
     if isinstance(write, FrozenCatalogWrite):
         arguments = write.arguments()
+        calendar = arguments.get("calendarId")
+        primary_keyword = (
+            isinstance(calendar, str)
+            and calendar.isascii()
+            and calendar.lower() == "primary"
+        )
         if (
             (write.product, write.name) == ("calendar", "create_event")
-            and arguments.get("calendarId") == "primary"
+            and (primary_keyword or matches_workspace_email(calendar, effect.account))
             and "eventId" not in arguments
         ):
-            # Google allocates the event id. Omitting calendarId also selects primary.
+            # Earlier admission also accepted mixed-case spellings of "primary".
+            # The provider target is unproved, so reserve both possibilities.
+            if primary_keyword and calendar != "primary":
+                historical_targets.add(f"calendar:{calendar}")
             del arguments["calendarId"]
         if write.product == "gmail" and write.name == "update_label":
             if isinstance(label_id := arguments.get("labelId"), str) and label_id:
@@ -267,7 +278,10 @@ def _workspace_effect_targets(effect: FrozenWorkspaceWrite) -> set[str]:
         target = [write.product, write.name, arguments]
     else:
         target = write.model_dump(mode="json", exclude={"editor"})
-    return {hashlib.sha256(canonical_json_bytes(target)).hexdigest()}
+    return {
+        hashlib.sha256(canonical_json_bytes(target)).hexdigest(),
+        *historical_targets,
+    }
 
 
 class ActionStore:

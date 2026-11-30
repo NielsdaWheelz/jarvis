@@ -42,6 +42,7 @@ from jarvis.workspace_mcp import (
     WorkspaceMcpClient,
     workspace_attempts,
 )
+from jarvis.workspace_permissions import require_owner_calendar
 from jarvis.workspace_write_models import (
     CatalogWriteReceipt,
     CreateDraft,
@@ -346,7 +347,9 @@ class WorkspaceWrites:
         if tool == CATALOG_WRITE_ID:
             await before_send()
             call = FrozenCatalogWrite.model_validate(arguments)
-            require_native_route(call)
+            args = require_native_route(call)
+            if (call.product, call.name) == ("calendar", "create_event"):
+                require_owner_calendar(args.get("calendarId", "primary"), account)
             return FrozenWorkspaceWrite(
                 action_id=action_id, grant_id=grant_id, account=account, effect=call
             )

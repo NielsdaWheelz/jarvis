@@ -532,7 +532,7 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
             return identifier, True
 
         self.submit.side_effect = submit
-        with patch("jarvis.home_http.visible_message", AsyncMock(return_value={})):
+        with patch("jarvis.home_http.visible_messages", return_value=[{}]):
             response = await self.http.put(
                 f"/api/messages/{submission}",
                 headers={

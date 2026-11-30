@@ -42,6 +42,7 @@ from universal_memory.tools import (
 )
 from universal_memory.types import Lane, LaneReceipt
 
+from jarvis._stream import read_body
 from jarvis.memory_capture import (
     INGEST_REQUEST,
     SYNC_REQUEST,
@@ -136,11 +137,9 @@ class _MemoryBoundary:
             origin = request.headers.get("origin")
             if origin is not None and origin not in self.config.origins:
                 raise MemoryError("forbidden")
-            body = bytearray()
-            async for part in request.stream():
-                if len(body) + len(part) > BODY_BYTES:
-                    raise MemoryError("event_too_large")
-                body.extend(part)
+            body = await read_body(
+                request.stream(), BODY_BYTES, MemoryError("event_too_large")
+            )
             delivered = False
 
             async def replay() -> Message:

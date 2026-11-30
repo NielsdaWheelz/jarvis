@@ -79,11 +79,8 @@ def mount_gmail_files(
                 WORKSPACE_READ_ATTEMPTS, seconds=ATTACHMENT_OPERATION_SECONDS
             ):
                 part = await reads.original(
-                    {
-                        "account": mail.account,
-                        "message_id": mail.message_id,
-                        "part_id": observed.part_id,
-                    },
+                    mail,
+                    observed,
                     invocation_id=str(download_invocation),
                     before_send=current,
                 )

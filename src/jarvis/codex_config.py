@@ -8,8 +8,9 @@ import stat
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import model_validator
 
+from jarvis._model import ClosedModel
 from jarvis.config import decode_config_json
 
 CODEX_MAX_MESSAGE_BYTES = 65536
@@ -35,11 +36,7 @@ def canonical_absolute_path(value: str) -> str:
     return value
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class CodexAccount(_Closed):
+class CodexAccount(ClosedModel):
     key: Literal["personal"]
     account_home: str
     endpoint: str
@@ -57,7 +54,7 @@ class CodexAccount(_Closed):
         return self.expected_plan_type in ("plus", "pro", "promax")
 
 
-class NeonHost(_Closed):
+class NeonHost(ClosedModel):
     endpoint: str
     host_user: str
     host_home: str
@@ -70,7 +67,7 @@ class NeonHost(_Closed):
         return Path(self.endpoint[7:])
 
 
-class AntigravityHost(_Closed):
+class AntigravityHost(ClosedModel):
     endpoint: str
     host_user: str
     host_home: str
@@ -81,7 +78,7 @@ class AntigravityHost(_Closed):
         return Path(self.endpoint[7:])
 
 
-class CodexHostConfig(_Closed):
+class CodexHostConfig(ClosedModel):
     """Root-owned mapping of the contained cognition hosts."""
 
     schema_version: Literal[8]

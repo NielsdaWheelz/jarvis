@@ -6,14 +6,13 @@ from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
+from jarvis._model import ClosedModel
 from jarvis.action_requests import CanonicalUuid
 from jarvis.home_refs import (
     FilePageRef,
@@ -38,8 +37,8 @@ NATIVE_OUTPUT_NAME = "jarvis_home_message_v7"
 PROGRESS_MAX_BYTES = 2_000
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+class _StrictModel(ClosedModel):
+    pass
 
 
 def _terminal_text(value: str) -> str:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -54,7 +54,7 @@ from provider_runtime.agent_runtime import (
     NativeTerminalEvidence,
     OutputSchemaMismatch,
 )
-from sqlalchemy import case, exists, func, or_, select, true, update
+from sqlalchemy import case, exists, func, literal, or_, select, true, update
 from sqlalchemy import text as sql_text
 from universal_memory import MemoryError, render_ready_view
 
@@ -1075,6 +1075,11 @@ async def _recover_native_note_saves(owner: JarvisOwner, memory: MemoryService) 
             )
 
 
+def _uuid_array(ids: Iterable[UUID]):
+    # A causal history is one parameter regardless of how many messages it names.
+    return literal(list(ids), message.c.control_targets.type)
+
+
 async def native_receipt_context(
     owner: JarvisOwner,
     *,
@@ -1089,94 +1094,77 @@ async def native_receipt_context(
         else nullcontext(connection) as connection
     ):
         component_ids = await causal_component_ids(connection, selected_ids)
-        requests = (
-            (
-                await connection.execute(
-                    select(message)
-                    .where(
-                        message.c.id.in_(component_ids),
-                        message.c.source_conversation_id == owner.scope_id,
-                    )
-                    .order_by(message.c.created_at, message.c.id)
-                )
+        component = _uuid_array(component_ids)
+        in_component = message.c.id == component.any_()
+        stopped = await connection.execute(
+            select(message.c.id, message.c.trace["native_attempt_id"]).where(
+                message.c.source_conversation_id == owner.scope_id,
+                in_component,
+                message.c.request_state == "stopped",
             )
-            .mappings()
-            .all()
         )
-        stop_attempts = tuple(
-            UUID(row["trace"]["native_attempt_id"])
-            for row in requests
-            if row["request_state"] == "stopped"
-            and row["trace"].get("native_attempt_id") is not None
-        )
-        seals = (
-            (
-                await connection.execute(
-                    select(
-                        native_attempt.c.id,
-                        native_attempt.c.product_outcome,
-                        native_attempt.c.request["input_ids"].label("input_ids"),
-                    )
-                    .where(
-                        native_attempt.c.id.in_(stop_attempts),
-                        native_attempt.c.conversation_id == owner.scope_id,
-                    )
-                    .order_by(native_attempt.c.attempt_seq)
-                )
-            )
-            .mappings()
-            .all()
-        )
-        stopped_ids = {
-            str(row["id"]) for row in requests if row["request_state"] == "stopped"
+        stopped_inputs = {str(identifier): attempt for identifier, attempt in stopped}
+        attempts = {
+            UUID(value) for value in stopped_inputs.values() if value is not None
         }
-        seals = tuple(
-            row
-            for row in seals
-            if row["product_outcome"] is not None
-            and row["product_outcome"].get("status") == "committed"
-            and any(
-                item["disposition"] == "stop" and item["input_id"] in stopped_ids
-                for item in row["product_outcome"].get("input_outcomes", ())
-            )
-        )
-        stop_attempts = tuple(row["id"] for row in seals)
-        stop_input_ids = set(
-            (
-                await connection.execute(
-                    select(native_input_delivery.c.message_id).where(
-                        native_input_delivery.c.attempt_id.in_(stop_attempts),
-                        proven_native_delivery,
-                    )
+        seals = []
+        if attempts:
+            rows = await connection.execute(
+                select(
+                    native_attempt.c.id,
+                    native_attempt.c.product_outcome,
+                    native_attempt.c.request["input_ids"].label("input_ids"),
                 )
-            ).scalars()
-        )
-        for seal in seals:
-            stop_input_ids.update(map(UUID, seal["input_ids"]))
-            if seal["product_outcome"].get("response_id") is not None:
-                stop_input_ids.add(UUID(seal["product_outcome"]["response_id"]))
-        stop_context = (
-            (
-                await connection.execute(
-                    select(message)
-                    .where(
-                        message.c.source_conversation_id == owner.scope_id,
-                        message.c.id.not_in(component_ids),
-                        or_(
-                            message.c.id.in_(stop_input_ids),
-                            message.c.control_targets.overlap(list(component_ids)),
-                            message.c.id
-                            == latest_control(owner.scope_id)
-                            .with_only_columns(message.c.id)
-                            .correlate(None)
-                            .scalar_subquery(),
-                        ),
-                    )
-                    .order_by(message.c.created_at, message.c.id)
+                .where(
+                    native_attempt.c.id == _uuid_array(attempts).any_(),
+                    native_attempt.c.conversation_id == owner.scope_id,
+                )
+                .order_by(native_attempt.c.attempt_seq)
+            )
+            seals = [
+                row
+                for row in rows.mappings()
+                if row["product_outcome"] is not None
+                and row["product_outcome"].get("status") == "committed"
+                and any(
+                    item["disposition"] == "stop" and item["input_id"] in stopped_inputs
+                    for item in row["product_outcome"].get("input_outcomes", ())
+                )
+            ]
+        membership = [
+            in_component,
+            message.c.control_targets.overlap(component),
+            message.c.id
+            == latest_control(owner.scope_id)
+            .with_only_columns(message.c.id)
+            .correlate(None)
+            .scalar_subquery(),
+        ]
+        if seals:
+            related: set[UUID] = set()
+            for seal in seals:
+                related.update(map(UUID, seal["input_ids"]))
+                if seal["product_outcome"].get("response_id") is not None:
+                    related.add(UUID(seal["product_outcome"]["response_id"]))
+            deliveries = select(native_input_delivery.c.message_id).where(
+                native_input_delivery.c.attempt_id
+                == _uuid_array(seal["id"] for seal in seals).any_(),
+                proven_native_delivery,
+            )
+            membership.extend(
+                (
+                    message.c.id == _uuid_array(related).any_(),
+                    message.c.id.in_(deliveries),
                 )
             )
-            .mappings()
-            .all()
+        context = await connection.execute(
+            select(message)
+            .where(
+                message.c.source_conversation_id == owner.scope_id,
+                message.c.id != _uuid_array(selected_ids).all_(),
+                or_(*membership),
+            )
+            .order_by(in_component.desc(), message.c.created_at, message.c.id)
         )
         records: list[dict[str, object]] = [
             {
@@ -1200,8 +1188,7 @@ async def native_receipt_context(
                 **home_context(row["home"]),
                 "text": row["text"],
             }
-            for row in (*requests, *stop_context)
-            if row["id"] not in selected_ids
+            for row in context.mappings()
         ]
         records.extend(
             {

@@ -78,12 +78,6 @@ def mime_bytes(raw: object) -> bytes:
     return decode_gmail_body(raw)
 
 
-def parse_mail(
-    raw: object, identity: tuple[str, ...], draft_id: str | None = None
-) -> Mail:
-    return parse_mime_bytes(mime_bytes(raw), identity, draft_id)
-
-
 def parse_mime_bytes(
     content: bytes, identity: tuple[str, ...], draft_id: str | None
 ) -> Mail:

@@ -257,14 +257,16 @@ internal class PhoneNotices private constructor(private val context: Context) {
     ) {
         val replies = active.filter {
             it.notification.channelId == REPLY && it.notification.group == ReplyGroup && it.tag != ReplyGroup
-        }.map { it.tag }
-        postingReplies.removeAll(replies.toSet())
-        val count = replies.count { it !in cancelled }
+        }.mapTo(mutableSetOf()) { it.tag }
+        postingReplies.removeAll(replies)
+        replies.removeAll(cancelled)
+        val count = replies.size
         val summary = active.firstOrNull { it.tag == ReplyGroup }
         val title = "jarvis · $count new"
         // An older, different request can still be queued even when the shade already looks right.
-        if (requestedGroupCount == count && (if (count == 0) summary == null
-                else summary?.notification?.extras?.getString(Notification.EXTRA_TITLE) == title)) return
+        val matches = if (count == 0) summary == null
+            else summary?.notification?.extras?.getString(Notification.EXTRA_TITLE) == title
+        if (requestedGroupCount == count && matches) return
         if (count == 0) {
             if (postingReplies.isNotEmpty()) return
             manager.cancel(ReplyGroup, 0)

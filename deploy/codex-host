@@ -515,6 +515,7 @@ def verify_notes_acl(config: CodexHostConfig) -> None:
             for host in (config.personal, config.google_neon, config.agy_neon)
         ),
     }
+
     def directories_to_check():
         for path, directories, _ in notes.walk():
             if path == notes / ".git/jarvis-mail" and "incoming" in directories:
@@ -528,14 +529,16 @@ def verify_notes_acl(config: CodexHostConfig) -> None:
                 "--default",
                 "--numeric",
                 "--omit-header",
+                "--absolute-names",
                 "--no-effective",
                 "--",
                 *paths,
             ],
-            check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
+        if result.returncode:
+            raise RuntimeError("could not read a shared notes directory ACL")
         # Without headers getfacl omits directories that have no default ACL.
         acls = [
             set(record.splitlines()) for record in result.stdout.strip().split("\n\n")

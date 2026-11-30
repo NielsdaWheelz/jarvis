@@ -22,6 +22,14 @@ git grep -I -h -e '' 1085a37 -- . ':!docs/**' ':!README.md' ':!uv.lock' \
 
 the root readme defines the product contract. each event starts a turn with the same capabilities. the agent decides what to do. effects that send mail or change a calendar event involving another person require owner input. postgres holds product state. the provider runtime, agent kernel, tool library and universal memory library each own separate mechanisms. removing an adapter requires checking its entry point and its caller across that boundary.
 
+## pinned findings through #190
+
+at `0da2d95`, the same count gives 74,638 first-party lines. the net reduction is 1,342, including concurrent product work. the remaining gap is 59,442. the python package alone occupies 45,445 lines, including its session configuration. even removing every other file would leave 30,249 lines above the ceiling. the achievable size of a rewrite remains open.
+
+- an owner submission has a request uuid. its attachment slots retain the ids and digests assigned on first acceptance. a citation slot belongs to one immutable reply. reopening it checks the source grant, recorded resource, part, digest and byte interval. a gmail draft retains its draft id as its provider message id changes. [retired attachment lookup](https://github.com/NielsdaWheelz/jarvis/pull/165) · [approved source reads](https://github.com/NielsdaWheelz/jarvis/pull/167) · [bounded projection](https://github.com/NielsdaWheelz/jarvis/pull/181)
+- a paid native read position belongs to its invocation and causal history. successful settlement records both the result and usage. an unverified drive copy holds an acknowledged provider file id. the owner can abandon it before verification. collapsing those commits would retire that action. installed occupancy of these historical states is unknown. [causal replay](https://github.com/NielsdaWheelz/jarvis/pull/180) · [read settlement](https://github.com/NielsdaWheelz/jarvis/pull/182) · [abandonment recovery](https://github.com/NielsdaWheelz/jarvis/pull/169)
+- replacing the kernel journal requires durable replay. consolidating browser and android readers must account for offline drafts, native sharing and accessible navigation. replacing schema history must preserve the recovery role's grants, bootstrap rows and supported stopped transfers. ownership checks, isolated restores and individual latency measurements cover only their exercised paths. [architecture](../architecture.md) · [restore qualification](https://github.com/NielsdaWheelz/jarvis/pull/162)
+
 ## candidates and verification gaps
 
 - on 2026-11-29, pr [#159](https://github.com/NielsdaWheelz/jarvis/pull/159) retired the schema `0020` planner and rewriter at `cf7a13a`, removing 1,111 first-party lines. migration `0021` and its retired-source guard remain in the schema history.

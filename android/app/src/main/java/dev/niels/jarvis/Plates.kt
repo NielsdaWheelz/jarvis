@@ -317,9 +317,7 @@ private fun SourceBody(slot: Int, source: JSONObject, mail: Boolean, fields: Lis
     if (coverage.string("kind") == "preview") Note("jarvis has only the preview of this mail")
     val omissions = coverage.optJSONArray("omissions")
     for (i in 0 until (omissions?.length() ?: 0)) omission(omissions!!.getString(i), observed, mail)?.let { Note(it) }
-    val matched = coverage.string("passage") == "matched"
     if (coverage.string("passage") == "missing") Note("exact passage unavailable")
-    val focus = source.optJSONObject("focus")
     val segments = source.objects("segments")
     segments.forEachIndexed { index, segment ->
         val part = segment.getString("part")
@@ -335,7 +333,7 @@ private fun SourceBody(slot: Int, source: JSONObject, mail: Boolean, fields: Lis
             if (gap != null) Note("jarvis did not fetch bytes ${gap.first}–${gap.second}", spoken = "jarvis did not fetch bytes ${gap.first} to ${gap.second}")
             val found = segment.string("observed_at")?.let(Instant::parse)
             if (found != null && at(found) != at(observed)) Note("as of ${at(found)}")
-            Segment(segment, focus.takeIf { matched })
+            Segment(segment)
         }
     }
     Note(if (mail) "as jarvis found it; gmail may have changed" else "as jarvis found it; the calendar may have changed")
@@ -416,30 +414,22 @@ private fun omission(entry: String, observed: Instant, mail: Boolean): String? {
 }
 
 /**
- * a segment's text, line endings made one. with a matched [focus] in it, the cited paragraph and the one after are
+ * a segment's text, line endings made one. with a highlighted passage, the cited paragraph and the one after are
  * quoted, the passage washed, and the lines around them folded.
  */
 @Composable
-private fun Segment(segment: JSONObject, focus: JSONObject?) {
+private fun Segment(segment: JSONObject) {
     val raw = segment.getString("text")
-    val start = segment.getLong("start")
-    val end = segment.getLong("end")
     fun plain(text: String) = text.replace("\r\n", "\n").replace('\r', '\n')
     val text = plain(raw)
-    val passage = remember(raw, focus) {
-        val bytes = raw.toByteArray(Charsets.UTF_8)
-        focus?.takeIf { it.string("part") == segment.string("part") && it.string("digest") == segment.string("digest") }?.let {
-            val from = maxOf(start, it.getLong("start"))
-            val to = minOf(end, it.getLong("end"))
-            if (from >= to || end - start != bytes.size.toLong()) null
-            else {
-                val firstByte = (from - start).toInt()
-                val prefix = bytes.decodeToString(0, firstByte)
-                val selected = bytes.decodeToString(firstByte, (to - start).toInt())
-                // A selection starting at the LF also covers the single displayed CRLF newline.
-                val first = plain(if (selected.startsWith('\n')) prefix.removeSuffix("\r") else prefix).length
-                first until first + plain(selected).length
-            }
+    val passage = remember(segment) {
+        segment.optJSONArray("highlight")?.let { range ->
+            val start = range.getInt(0)
+            val selected = raw.substring(start, range.getInt(1))
+            val prefix = raw.substring(0, start)
+            // Either half of CRLF selects the single displayed newline.
+            val first = plain(if (selected.startsWith('\n')) prefix.removeSuffix("\r") else prefix).length
+            first until first + plain(selected).length
         }
     }
     if (passage == null) {

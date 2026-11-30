@@ -91,6 +91,7 @@ from jarvis.messages import (
 from jarvis.ownership import Database, lock_conversation
 from jarvis.work_tools import WORK_MUTATION_IDS, validate_work_result
 from jarvis.workspace_mcp import WorkspaceError
+from jarvis.workspace_permissions import matches_workspace_email
 from jarvis.workspace_write_models import (
     CalendarWriteReceipt,
     CatalogWriteReceipt,
@@ -232,10 +233,14 @@ def _workspace_effect_targets(effect: FrozenWorkspaceWrite) -> set[str]:
         arguments = write.arguments()
         if (
             (write.product, write.name) == ("calendar", "create_event")
-            and arguments.get("calendarId") == "primary"
+            and (
+                arguments.get("calendarId") == "primary"
+                or matches_workspace_email(arguments.get("calendarId"), effect.account)
+            )
             and "eventId" not in arguments
         ):
-            # Google allocates the event id. Omitting calendarId also selects primary.
+            # Google allocates the event id. All three owner-calendar selectors
+            # reserve the same creation intent.
             del arguments["calendarId"]
         if write.product == "gmail" and write.name == "update_label":
             if isinstance(label_id := arguments.get("labelId"), str) and label_id:

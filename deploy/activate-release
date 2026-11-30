@@ -130,7 +130,7 @@ PYCODE
 unit="jarvis-activate-$4-$RANDOM"
 trap - EXIT
 result=0
-systemd-run --quiet --wait --collect --unit="$unit" --property=Type=exec \
+systemd-run --quiet --wait --collect --unit="$unit" --description="jarvis release activation $4" --property=Type=exec \
   /bin/bash -eu -o pipefail -c '
     release=$1
     commit=$2

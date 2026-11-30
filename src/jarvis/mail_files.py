@@ -16,17 +16,18 @@ import sys
 import tempfile
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Collection, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, BinaryIO, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Annotated, BinaryIO, Literal, Protocol
 from uuid import UUID, uuid4
 
 from pydantic import Field, ValidationError, field_validator
-from pydantic_core import SchemaValidator, core_schema
 
+from jarvis._mail_scan import BYTES_CHANGED, SECRET_FOUND, regular_file, verified_bytes
+from jarvis._mail_scan import MAIL_MAX_BYTES as MAIL_MAX_BYTES
 from jarvis._model import ClosedModel
-from jarvis._secrets import SECRET_MARKER, contains_secret
+from jarvis._secrets import contains_secret
 from jarvis._thread_io import finish_entered, joined_thread
 from jarvis.home_refs import DriveId
 from jarvis.read_tools import ATTACHMENT_MAX_BYTES
@@ -38,12 +39,9 @@ if TYPE_CHECKING:
 NATIVE_MAIL_ROOT = Path("/var/lib/jarvis-notes/.git/jarvis-mail")
 MAIL_STAGE_ROOT = Path("/var/lib/jarvis/mail-stage")
 MAIL_MAX_FILES = 10
-MAIL_MAX_BYTES = 25_000_000
 INTAKE_SECONDS = 60
 _MANIFEST_BYTES = 4_096
 _CHUNK_BYTES = 1024 * 1024
-_SECRET_FOUND = 10
-_BYTES_CHANGED = 11
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _MEDIA_TYPE = re.compile(
     r"(?:application|audio|font|haptics|image|model|text|video)/"
@@ -151,20 +149,6 @@ def _directory(path: Path | str, parent: int | None = None) -> Iterator[int]:
         os.close(fd)
 
 
-@contextmanager
-def _regular(directory: int, leaf: str) -> Iterator[BinaryIO]:
-    fd = os.open(
-        leaf,
-        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-        dir_fd=directory,
-    )
-    with os.fdopen(fd, "rb") as stream:
-        metadata = os.fstat(fd)
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-            raise OSError("expected one regular file")
-        yield stream
-
-
 def _copy(
     source: BinaryIO, output: BinaryIO, maximum: int, deadline: float
 ) -> tuple[int, str]:
@@ -187,7 +171,7 @@ def _native_manifest(root: Path, ref: NativeFileRef) -> MailFile:
     with (
         _directory(root) as directory,
         _directory(str(ref.id), directory) as publication,
-        _regular(publication, "manifest.json") as source,
+        regular_file(publication, "manifest.json") as source,
     ):
         data = source.read(_MANIFEST_BYTES + 1)
     if (
@@ -207,7 +191,7 @@ def native_file(root: Path, ref: NativeFileRef) -> Iterator[tuple[MailFile, Bina
     with (
         _directory(root) as directory,
         _directory(str(ref.id), directory) as entry,
-        _regular(entry, "original") as original,
+        regular_file(entry, "original") as original,
     ):
         yield descriptor, original
 
@@ -234,7 +218,7 @@ def publish_native(
                 raise ValueError("incoming request directory must be private")
         else:
             source_fd = entries.enter_context(_directory(source.parent))
-        stream = entries.enter_context(_regular(source_fd, source.name))
+        stream = entries.enter_context(regular_file(source_fd, source.name))
         temporary = Path(tempfile.mkdtemp(prefix=".prepare-", dir=root))
         try:
             group = os.fstat(directory).st_gid
@@ -338,7 +322,7 @@ class MailFiles:
         files: list[MailFile] = []
         slot, total = 1, 0
         try:
-            async with asyncio.timeout(INTAKE_SECONDS):
+            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
                 with _directory(self._stage) as root:
                     os.mkdir(str(action_id), mode=0o700, dir_fd=root)
                     try:
@@ -393,7 +377,7 @@ class MailFiles:
                                             )
                                         )
                                     if body is None:
-                                        with _regular(
+                                        with regular_file(
                                             staged, str(slot)
                                         ) as downloaded_file:
                                             await joined_thread(
@@ -410,8 +394,19 @@ class MailFiles:
                                         )
                                 files.append(descriptor)
                             os.fsync(staged)
-                        os.fsync(root)
-                        await self._inspect(action_id, files, deadline)
+                            os.fsync(root)
+                            slot = 1
+                            async with self._scanner(staged) as inspect:
+                                for slot, file in enumerate(files, 1):
+                                    reason = await inspect(file)
+                                    if reason is not None:
+                                        raise MailFileFailure(
+                                            FileUnavailable(slot=slot, reason=reason)
+                                        )
+                                    if time.monotonic() >= deadline:
+                                        raise TimeoutError("mail file scan timed out")
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("mail file scan timed out")
                     except BaseException:
                         await self.discard(action_id)
                         raise
@@ -464,58 +459,49 @@ class MailFiles:
             output.flush()
             os.fsync(fd)
 
-    async def _inspect(
-        self, action_id: UUID, files: list[MailFile], deadline: float
-    ) -> None:
-        # The Rust validator holds the GIL for the whole-file search.
-        secrets = json.dumps(self._secrets).encode()
-        with (
-            _directory(self._stage) as root,
-            _directory(str(action_id), root) as staged,
-        ):
-            for slot, descriptor in enumerate(files, 1):
-                try:
-                    async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
-                        with _regular(staged, str(slot)) as stream:
-                            worker = await asyncio.create_subprocess_exec(
-                                sys.executable,
-                                "-I",
-                                "-m",
-                                "jarvis.mail_files",
-                                "_scan",
-                                str(stream.fileno()),
-                                str(descriptor.size_bytes),
-                                descriptor.sha256,
-                                env={},
-                                stdin=asyncio.subprocess.PIPE,
-                                stdout=asyncio.subprocess.DEVNULL,
-                                stderr=asyncio.subprocess.DEVNULL,
-                                pass_fds=(stream.fileno(),),
-                            )
-                            try:
-                                await worker.communicate(secrets)
-                            finally:
-                                if worker.returncode is None:
-                                    with suppress(ProcessLookupError):
-                                        worker.kill()
-                                    await finish_entered(
-                                        asyncio.create_task(worker.wait())
-                                    )
-                    verdict = worker.returncode
-                    if verdict == _SECRET_FOUND:
-                        raise MailFileFailure(
-                            FileUnavailable(slot=slot, reason="secret")
-                        )
-                    if verdict == _BYTES_CHANGED:
-                        raise MailFileFailure(
-                            FileUnavailable(slot=slot, reason="digest_mismatch")
-                        )
-                    if verdict != 0 or time.monotonic() >= deadline:
-                        raise OSError("mail file scan failed")
-                except OSError as exc:
-                    raise MailFileFailure(
-                        FileUnavailable(slot=slot, reason="local_io")
-                    ) from exc
+    @asynccontextmanager
+    async def _scanner(
+        self, staged: int
+    ) -> AsyncIterator[Callable[[MailFile], Awaitable[str | None]]]:
+        """Check ordered slots in one child; a blocked matcher cannot stall the host."""
+        worker = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-m",
+            "jarvis._mail_scan",
+            str(staged),
+            env={},
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            pass_fds=(staged,),
+        )
+        try:
+            source, progress = worker.stdin, worker.stdout
+            assert source is not None and progress is not None
+            source.write(json.dumps(self._secrets).encode() + b"\n")
+
+            async def inspect(file: MailFile) -> str | None:
+                source.write(f"{file.size_bytes} {file.sha256}\n".encode())
+                await source.drain()
+                if await progress.read(1) == b"+":
+                    return None
+                verdict = await worker.wait()
+                if verdict == SECRET_FOUND:
+                    return "secret"
+                if verdict == BYTES_CHANGED:
+                    return "digest_mismatch"
+                raise OSError("mail file scan failed")
+
+            yield inspect
+            source.close()
+            if await worker.wait() != 0:
+                raise OSError("mail file scan failed")
+        finally:
+            if worker.returncode is None:
+                with suppress(ProcessLookupError):
+                    worker.kill()
+                await finish_entered(asyncio.create_task(worker.wait()))
 
     async def read(self, action_id: UUID, slot: int, expected: MailFile) -> bytes:
         if not 1 <= slot <= MAIL_MAX_FILES or expected.size_bytes > MAIL_MAX_BYTES:
@@ -527,17 +513,14 @@ class MailFiles:
             with (
                 _directory(self._stage) as directory,
                 _directory(str(action_id), directory) as action,
-                _regular(action, str(slot)) as stream,
+                regular_file(action, str(slot)) as stream,
             ):
-                data = stream.read(expected.size_bytes + 1)
+                data = verified_bytes(stream, expected.size_bytes, expected.sha256)
         except OSError as exc:
             raise MailFileFailure(
                 FileUnavailable(slot=slot, reason="local_io")
             ) from exc
-        if (
-            len(data) != expected.size_bytes
-            or hashlib.sha256(data).hexdigest() != expected.sha256
-        ):
+        if data is None:
             raise MailFileFailure(FileUnavailable(slot=slot, reason="digest_mismatch"))
         return data
 
@@ -566,32 +549,7 @@ class MailFiles:
         await joined_thread(remove_orphans)
 
 
-def _scan(fd: int, size: int, digest: str) -> int:
-    if not 0 <= size <= MAIL_MAX_BYTES:
-        return _BYTES_CHANGED
-    with os.fdopen(fd, "rb") as stream:
-        stream.seek(0)
-        data = stream.read(size + 1)
-    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
-        return _BYTES_CHANGED
-    secrets = cast(list[str], json.load(sys.stdin))
-    if any(secret and secret.encode() in data for secret in secrets):
-        return _SECRET_FOUND
-    matcher = SchemaValidator(
-        core_schema.str_schema(
-            pattern="(?i)" + SECRET_MARKER, regex_engine="rust-regex"
-        )
-    )
-    return (
-        _SECRET_FOUND
-        if matcher.isinstance_python(data.decode("utf-8", "replace"))
-        else 0
-    )
-
-
 def main() -> None:
-    if len(sys.argv) == 5 and sys.argv[1] == "_scan":
-        raise SystemExit(_scan(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]))
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare")

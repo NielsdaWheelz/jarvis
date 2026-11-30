@@ -159,6 +159,7 @@ def restore(location, generation, destination, started_utc, started):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with tempfile.TemporaryDirectory(dir=destination) as scratch:
                 stage = Path(scratch)
+                ciphertext = stage
                 if location == "r2":
                     config = kit / "restore.json"
                     require(
@@ -179,18 +180,18 @@ def restore(location, generation, destination, started_utc, started):
                         receipt and receipt["generation"] == generation,
                         "requested generation is not the held copy",
                     )
+                    ciphertext = held / generation
                     for file in ("manifest.age", "database.age", "reader.tar"):
                         require(
-                            measure(held / generation / file) == receipt["files"][file],
+                            measure(ciphertext / file) == receipt["files"][file],
                             f"held {file} differs from its verified copy",
                         )
-                    shutil.copyfile(
-                        held / generation / "manifest.age", stage / "manifest.age"
-                    )
+                    observed = receipt["files"]["database.age"]
+                    archive = ciphertext / "reader.tar"
 
                 phase = "decrypt and validate manifest"
                 manifest_path = stage / "manifest.json"
-                decrypt(kit, stage / "manifest.age", manifest_path)
+                decrypt(kit, ciphertext / "manifest.age", manifest_path)
                 manifest = json.loads(manifest_path.read_bytes())
                 image = manifest["reader_image"]
                 cut = datetime.fromisoformat(manifest["cut_utc"])
@@ -226,17 +227,11 @@ def restore(location, generation, destination, started_utc, started):
                         expected["bytes"],
                     )
                     archive = kit / "readers" / f"{image.removeprefix('sha256:')}.tar"
-                else:
-                    shutil.copyfile(
-                        held / generation / "database.age", stage / "database.age"
-                    )
-                    observed = measure(stage / "database.age")
-                    archive = held / generation / "reader.tar"
                 require(
                     observed == expected, "dump ciphertext differs from the manifest"
                 )
                 phase = "decrypt dump and load pinned reader"
-                decrypt(kit, stage / "database.age", stage / "database.dump")
+                decrypt(kit, ciphertext / "database.age", stage / "database.dump")
                 reader = ReaderImage(archive, image)
                 phase = "restore and verify isolated memory reads"
                 remaining = DEADLINE_SECONDS - (time.monotonic() - started)

@@ -152,10 +152,6 @@ export function openEditor(panel, path, original, digest, request) {
     const response = await request(url, { allowServerError: true, ...options });
     const payload = await response.json().catch(() => ({}));
     const data = payload?.detail && typeof payload.detail === "object" ? payload.detail : payload;
-    if (url === sendApproval && response.status === 422 &&
-        Array.isArray(payload?.detail) && payload.detail.some((error) =>
-          error.loc?.length === 2 && error.loc[0] === "body" && error.loc[1] === "version"))
-      return { state: "version_required" };
     if (receipt && (response.ok ? !receipt(data) : response.status >= 500 &&
         !(data?.state === "failed" && typeof data.reason === "string" && data.reason)))
       throw new Error("operation receipt unavailable");
@@ -163,7 +159,7 @@ export function openEditor(panel, path, original, digest, request) {
       let reason = data?.reason || (typeof data?.detail === "string" ? data.detail : null);
       if (response.status === 410) reason = "missing_draft";
       if (response.status === 413) reason = "attachment size limit exceeded";
-      return { state: "failed", reason: reason || "request failed (" + response.status + ")" };
+      return { state: "failed", status: response.status, reason: reason || "request failed (" + response.status + ")" };
     }
     return data;
   }
@@ -389,7 +385,7 @@ export function openEditor(panel, path, original, digest, request) {
       const checked = kind === "send" && navigator.onLine && !document.hidden
         ? await mailRequest(sendApproval, post({ version: "as_drafted" })) : null;
       if (closed) return;
-      const data = !checked || checked.state === "version_required"
+      const data = !checked || checked.status === 422
         ? await mailRequest(api) : checked.draft || checked;
       if (closed) return;
       if (data.state !== "ready") {

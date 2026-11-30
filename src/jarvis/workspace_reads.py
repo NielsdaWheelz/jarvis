@@ -30,6 +30,7 @@ from llm_tools import (
     ToolSpec,
     canonical_json_bytes,
 )
+from llm_tools.content import fit_text_chunk, projection_digest
 from llm_tools.schema import JsonObject
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -43,7 +44,7 @@ from jarvis.drive_connector import (
     metadata,
     permissions,
 )
-from jarvis.google_content import GoogleProjection
+from jarvis.google_content import projection_window
 from jarvis.home_pages import HOME_ORIGIN
 from jarvis.read_tools import (
     ATTACHMENT_MAX_BYTES,
@@ -387,6 +388,63 @@ class Chunk(Closed):
     end_offset: int
     total_bytes: int
     text: str
+
+    @property
+    def resume(self) -> Resume | None:
+        if self.end_offset == self.total_bytes:
+            return None
+        return Resume(offset=self.end_offset, digest=self.digest)
+
+    @classmethod
+    def project(
+        cls,
+        source: JsonObject,
+        projection: str,
+        observed_at: datetime,
+        value: object,
+        *,
+        text: bool,
+        offset: int,
+        expected_digest: str | None,
+        maximum: int,
+        envelope: Envelope | None = None,
+    ) -> Chunk:
+        window, total, content_hash = projection_window(
+            value, text=text, offset=offset, maximum=maximum
+        )
+        digest = projection_digest(source, projection, content_hash)
+        if expected_digest is not None and expected_digest != digest:
+            raise WorkspaceError("source_changed")
+        if offset > total:
+            raise WorkspaceError("invalid_cursor")
+        output_budget = GOOGLE_OUTPUT_BYTES - 2048
+        if envelope is not None:
+            output_budget -= len(canonical_json_bytes(envelope.model_dump()))
+        if output_budget <= 0:
+            raise WorkspaceError("partial")
+
+        def build(text: str, end: int, next_offset: int | None) -> JsonObject:
+            return {
+                "source": source,
+                "projection": projection,
+                "digest": digest,
+                "observed_at": observed_at.isoformat().replace("+00:00", "Z"),
+                "offset": offset,
+                "end_offset": end,
+                "total_bytes": total,
+                "text": text,
+                "next_offset": next_offset,
+            }
+
+        fitted = fit_text_chunk(
+            window,
+            offset=offset,
+            total_bytes=total,
+            max_bytes=maximum,
+            build=build,
+            max_output_bytes=output_budget,
+        )
+        return cls.model_validate({k: fitted[k] for k in cls.model_fields})
 
 
 class OwnerSavedDriveCopy(Closed):
@@ -1046,33 +1104,20 @@ class WorkspaceReads:
             }
             if self.client.foreground_endpoint == "v1":
                 source["endpoint"] = "v1"
-            projection = await joined_thread(
-                GoogleProjection.create,
+            chunk = await joined_thread(
+                Chunk.project,
                 source,
                 tool,
                 now,
                 body,
                 text=True,
+                offset=value.offset,
+                expected_digest=value.digest,
+                maximum=16_384,
             )
-            try:
-                if value.digest is not None and value.digest != projection.digest:
-                    raise WorkspaceError("source_changed")
-                if value.offset > projection.total_bytes:
-                    raise WorkspaceError("invalid_cursor")
-                chunk = projection.chunk(
-                    value.offset,
-                    16_384,
-                    max_output_bytes=GOOGLE_OUTPUT_BYTES - 2048,
-                )
-            finally:
-                projection.file.close()
-            advance = (
-                Resume(offset=chunk["next_offset"], digest=projection.digest)
-                if chunk["next_offset"] is not None
-                else None
-            )
+            advance = chunk.resume
             return DrivePage(
-                chunk=Chunk.model_validate({k: chunk[k] for k in Chunk.model_fields}),
+                chunk=chunk,
                 limitations=limits,
                 next=advance,
                 coverage=Coverage(
@@ -1558,38 +1603,22 @@ class WorkspaceReads:
                     observed_at=now,
                     link=link,
                 )
-        projection = await joined_thread(
-            GoogleProjection.create,
+        chunk = await joined_thread(
+            Chunk.project,
             source,
             message_projection(value.section),
             now,
             body,
             text=value.section in {"text", "raw", "body_part"},
+            offset=value.offset,
+            expected_digest=value.digest,
+            maximum=value.limit,
+            envelope=envelope,
         )
-        try:
-            if value.digest is not None and value.digest != projection.digest:
-                raise WorkspaceError("source_changed")
-            if value.offset > projection.total_bytes:
-                raise WorkspaceError("invalid_cursor")
-            envelope_bytes = (
-                len(canonical_json_bytes(envelope.model_dump())) if envelope else 0
-            )
-            output_budget = GOOGLE_OUTPUT_BYTES - 2048 - envelope_bytes
-            if output_budget <= 0:
-                raise WorkspaceError("partial")
-            chunk = projection.chunk(
-                value.offset, value.limit, max_output_bytes=output_budget
-            )
-        finally:
-            projection.file.close()
-        advance = (
-            Resume(offset=chunk["next_offset"], digest=chunk["digest"])
-            if chunk["next_offset"] is not None
-            else None
-        )
+        advance = chunk.resume
         if mail is not None and value.section == "message":
             # Only attest to file descriptors actually visible in this chunk.
-            visible = str(chunk["text"])
+            visible = chunk.text
             observed = observed.model_copy(
                 update={
                     "file_selectors": [
@@ -1613,7 +1642,7 @@ class WorkspaceReads:
         return Page(
             mail=observed,
             envelope=envelope,
-            chunk=Chunk.model_validate({k: chunk[k] for k in Chunk.model_fields}),
+            chunk=chunk,
             next=advance,
             coverage=Coverage(
                 state="partial"

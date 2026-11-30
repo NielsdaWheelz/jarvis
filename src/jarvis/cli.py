@@ -186,10 +186,7 @@ async def _memory_service(
     *,
     offline_key: SecretStr | None = None,
 ) -> AsyncIterator[MemoryService]:
-    reads = create_engine(
-        settings.database_url.get_secret_value(), memory_reads=ASSISTANT_MEMORY_READS
-    )
-    try:
+    async with settings.open_engine(memory_reads=ASSISTANT_MEMORY_READS) as reads:
         transport = (
             httpx.AsyncHTTPTransport(uds=str(settings.memory_socket_path), retries=0)
             if offline_key is None
@@ -220,8 +217,6 @@ async def _memory_service(
                 owner_scope=settings.owner_scope,
                 owner_archive_key=settings.owner_archive_key,
             )
-    finally:
-        await reads.dispose()
 
 
 @asynccontextmanager
@@ -328,8 +323,7 @@ async def initialize_state(
         except OSError as exc:
             raise StartupDefect("runtime state directory could not be created") from exc
     require_native_files(directory)
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
+    async with settings.open_engine() as engine:
         async with deployment_ownership(engine) as database:
             async with database.connect() as connection:
                 revision = await connection.scalar(
@@ -341,8 +335,6 @@ async def initialize_state(
                     + APPLICATION_SCHEMA_REVISION
                 )
             await MessageStore(database).initialize_paused(settings.owner_scope)
-    finally:
-        await engine.dispose()
 
 
 async def recover_startup_actions(
@@ -532,11 +524,10 @@ async def _serve(
     deny_same_identity_process_inspection()
     _validate_runtime_layout(settings, host)
     require_native_files(settings.runtime_state_directory)
-    engine = create_engine(settings.database_url.get_secret_value())
-    config = MemoryConfig.load(settings.memory_config_path)
-    agent_runtime = None
-    kernel_runtime = None
-    try:
+    async with settings.open_engine() as engine:
+        config = MemoryConfig.load(settings.memory_config_path)
+        agent_runtime = None
+        kernel_runtime = None
         async with deployment_ownership(
             engine, memory_admitted=config.jarvis_admitted
         ) as database:
@@ -820,13 +811,10 @@ async def _serve(
                     await kernel_runtime.close()
                 elif agent_runtime is not None:
                     await agent_runtime.close()
-    finally:
-        await engine.dispose()
 
 
 async def workspace_operator(settings: Settings, arguments: argparse.Namespace) -> None:
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
+    async with settings.open_engine() as engine:
         async with (
             deployment_ownership(engine) as database,
             httpx.AsyncClient(trust_env=False, follow_redirects=False) as http,
@@ -938,8 +926,6 @@ async def workspace_operator(settings: Settings, arguments: argparse.Namespace) 
                 print("the event cursor now names the verified pending label.")
                 return
             raise ValueError("unknown workspace maintenance command")
-    finally:
-        await engine.dispose()
 
 
 def _require_mail_cut(history: Sequence[RowMapping], receipt: Path) -> frozenset[UUID]:
@@ -956,14 +942,11 @@ async def release_parked(
 ) -> None:
     """Clear only the named parked markers while holding deployment ownership."""
 
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
+    async with settings.open_engine() as engine:
         async with deployment_ownership(engine) as database:
             await MessageStore(database).clear_parked(
                 source_conversation_id=settings.owner_scope, message_ids=message_ids
             )
-    finally:
-        await engine.dispose()
 
 
 async def stopped_native_cutover(
@@ -971,16 +954,13 @@ async def stopped_native_cutover(
 ) -> int:
     """Write the private stopped inventory without provider or connector work."""
     _validate_runtime_layout(settings, host)
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
+    async with settings.open_engine() as engine:
         async with deployment_ownership(engine) as database:
             return await cutover_native(
                 database,
                 directory=settings.runtime_state_directory,
                 conversation_id=settings.owner_scope,
             )
-    finally:
-        await engine.dispose()
 
 
 async def _require_paused(database: Database, settings: PausedSettings) -> None:
@@ -993,12 +973,9 @@ async def _require_paused(database: Database, settings: PausedSettings) -> None:
 
 async def check_paused(settings: PausedSettings) -> None:
     """Check stopped canonical pause without opening a provider or connector."""
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
+    async with settings.open_engine() as engine:
         async with deployment_ownership(engine) as database:
             await _require_paused(database, settings)
-    finally:
-        await engine.dispose()
 
 
 type AuthorityArea = Literal[
@@ -1067,8 +1044,7 @@ async def check_activation(
     """Classify unfinished execution authority without admitting any work."""
 
     deny_same_identity_process_inspection()
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
+    async with settings.open_engine() as engine:
         async with (
             deployment_ownership(engine) as database,
             httpx.AsyncClient(trust_env=False, follow_redirects=False) as http,
@@ -1180,8 +1156,6 @@ async def check_activation(
                         work=work,
                     ),
                 )
-    finally:
-        await engine.dispose()
 
 
 async def _quiet_source_start(
@@ -1491,8 +1465,7 @@ async def dream_once(
     """One bounded stopped manual dream, without changing its nightly marker."""
     _validate_runtime_layout(settings, host)
     config = MemoryConfig.load(settings.memory_config_path)
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
+    async with settings.open_engine() as engine:
         async with (
             deployment_ownership(
                 engine, memory_admitted=config.jarvis_admitted
@@ -1522,8 +1495,6 @@ async def dream_once(
             return await worker.run_at(
                 as_of=datetime.now(UTC), cancellation=CancellationToken()
             )
-    finally:
-        await engine.dispose()
 
 
 async def rebuild_memory(
@@ -1569,8 +1540,7 @@ async def rebuild_memory(
         memory_settings = settings.model_copy(
             update={"database_url": SecretStr(migration_url)}
         )
-    engine = create_engine(memory_settings.database_url.get_secret_value())
-    try:
+    async with memory_settings.open_engine() as engine:
         async with (
             maintenance_ownership(
                 engine, memory_admitted=config.jarvis_admitted
@@ -1624,16 +1594,11 @@ async def rebuild_memory(
                             f"memory rebuild embedding failed ({error.reason}); "
                             "derived work remains pending"
                         ) from None
-    finally:
-        await engine.dispose()
 
 
 async def memory_status(settings: MemoryStatusSettings) -> dict[str, object]:
     config = MemoryConfig.load(settings.memory_config_path)
-    engine = create_engine(
-        settings.database_url.get_secret_value(), memory_reads=ASSISTANT_MEMORY_READS
-    )
-    try:
+    async with settings.open_engine(memory_reads=ASSISTANT_MEMORY_READS) as engine:
         memory = MemoryService(
             library=MemoryStore(
                 engine,
@@ -1681,13 +1646,10 @@ async def memory_status(settings: MemoryStatusSettings) -> dict[str, object]:
                 for machine, account in sorted(MEMORY_IDENTITIES)
             ],
         }
-    finally:
-        await engine.dispose()
 
 
 async def retry_memory(settings: DatabaseSettings, conversation: str | None) -> None:
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
+    async with settings.open_engine() as engine:
         if conversation is None:
             async with (
                 deployment_ownership(engine) as database,
@@ -1730,8 +1692,6 @@ async def retry_memory(settings: DatabaseSettings, conversation: str | None) -> 
             if (await connection.execute(query)).all() != matches:
                 raise MemoryError("source_conflict")
             await MemoryStore.retry_capture(connection, identifier)
-    finally:
-        await engine.dispose()
 
 
 async def owner_chat_operator(arguments: argparse.Namespace) -> None:

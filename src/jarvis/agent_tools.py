@@ -23,12 +23,13 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
-    ConfigDict,
     Field,
     ValidationInfo,
     field_validator,
     model_validator,
 )
+
+from jarvis._model import ClosedModel
 
 if TYPE_CHECKING:
     from jarvis.agent_control import AgentController
@@ -101,11 +102,7 @@ AGENT_POLICY_EPOCH = "jarvis-agent-control-v5"
 _STORED_EVIDENCE = object()
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class _Wire(_Closed):
+class _Wire(ClosedModel):
     @model_validator(mode="before")
     @classmethod
     def absent_is_not_null(cls, value: object) -> object:
@@ -117,12 +114,12 @@ class _Wire(_Closed):
         return value
 
 
-class AgentTarget(_Closed):
+class AgentTarget(ClosedModel):
     machine: AgentLabel
     handle: AgentHandle
 
 
-class AgentTargetInput(_Closed):
+class AgentTargetInput(ClosedModel):
     target: AgentTarget
 
 
@@ -130,7 +127,7 @@ class AgentInfoInput(AgentTargetInput):
     pass
 
 
-class AgentListInput(_Closed):
+class AgentListInput(ClosedModel):
     machine: AgentLabel | None = None
     group: str | None = Field(default=None, min_length=1, max_length=64)
     unassigned: bool = False
@@ -157,7 +154,7 @@ def _launch_option(value: str | None, info: ValidationInfo) -> str | None:
     return value
 
 
-class AgentStartInput(_Closed):
+class AgentStartInput(ClosedModel):
     machine: AgentLabel
     profile: AgentProfile
     name: AgentName | None = None
@@ -192,7 +189,7 @@ class AgentCloseInput(AgentTargetInput):
     terminal_only: bool = False
 
 
-class AgentDelegateInput(_Closed):
+class AgentDelegateInput(ClosedModel):
     machine: AgentLabel | None = None
     profile: AgentProfile | None = None
     cwd: str | None = Field(default=None, min_length=1, max_length=4096)
@@ -571,19 +568,19 @@ class WireTerminalClose(_Wire):
     terminal: Literal["closed", "not_closed", "unknown"]
 
 
-class AgentWriteTarget(_Closed):
+class AgentWriteTarget(ClosedModel):
     target: AgentTarget
     ref: AgentReference
     name: str | None = None
     profile: str | None = None
 
 
-class AgentPlacement(_Closed):
+class AgentPlacement(ClosedModel):
     machine: AgentLabel
     machine_id: AgentMachineId
 
 
-class AgentSessionResult(_Closed):
+class AgentSessionResult(ClosedModel):
     target: AgentTarget
     name: str
     provider: str | None = None
@@ -593,7 +590,7 @@ class AgentSessionResult(_Closed):
     status: TerminalStatus
 
 
-class AgentPeerResult(_Closed):
+class AgentPeerResult(ClosedModel):
     machine: AgentLabel
     ok: bool
     observedAt: str | None = None
@@ -602,17 +599,17 @@ class AgentPeerResult(_Closed):
     error: str | None = None
 
 
-class AgentListResult(_Closed):
+class AgentListResult(ClosedModel):
     partial: bool
     peers: tuple[AgentPeerResult, ...]
 
 
-class AgentInfoResult(_Closed):
+class AgentInfoResult(ClosedModel):
     target: AgentTarget
     terminal: AgentSessionResult
 
 
-class AgentReadResult(_Closed):
+class AgentReadResult(ClosedModel):
     target: AgentTarget
     text: str
     source: Literal["terminal"]
@@ -620,7 +617,7 @@ class AgentReadResult(_Closed):
     truncated: bool
 
 
-class AgentStartResult(_Closed):
+class AgentStartResult(ClosedModel):
     machine: AgentLabel
     target: AgentTarget | None = None
     captured: bool
@@ -628,19 +625,19 @@ class AgentStartResult(_Closed):
     failure: str | None = None
 
 
-class AgentControlResult(_Closed):
+class AgentControlResult(ClosedModel):
     target: AgentTarget
     method: Literal["terminal"]
     outcome: Literal["written", "unknown"]
 
 
-class AgentCloseResult(_Closed):
+class AgentCloseResult(ClosedModel):
     target: AgentTarget
     interrupt: Literal["written", "not_sent", "unknown"]
     terminal: Literal["closed", "not_closed", "unknown"]
 
 
-class AgentError(_Closed):
+class AgentError(ClosedModel):
     type: Literal["AgentFailure"] = "AgentFailure"
     code: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")
     dispatch: Literal["not_sent", "sent", "unknown"]
@@ -650,7 +647,7 @@ class AgentError(_Closed):
     close: AgentCloseResult | None = None
 
 
-class AgentDelegateReceipt(_Closed):
+class AgentDelegateReceipt(ClosedModel):
     job_id: UUID
     state: Literal["accepted"] = "accepted"
 
@@ -658,7 +655,7 @@ class AgentDelegateReceipt(_Closed):
 type JobDisposition = Literal["answered", "failed", "interrupted", "unknown"]
 
 
-class JobTerminal(_Closed):
+class JobTerminal(ClosedModel):
     terminal: AgentReference
     handle: AgentHandle
 
@@ -745,13 +742,13 @@ class WireJobAck(_Wire):
     pass
 
 
-class JobOutcome(_Closed):
+class JobOutcome(ClosedModel):
     state: JobDisposition
     answer: str | None = None
     reason: str | None = None
 
 
-class DelegationState(_Closed):
+class DelegationState(ClosedModel):
     registration_receipt: AgentDelegateReceipt
     machine: AgentLabel
     submission: Literal["unentered", "entered", "confirmed"] = "unentered"
@@ -760,7 +757,7 @@ class DelegationState(_Closed):
     ack_pending: bool = False
 
 
-class AgentActionEvidence(_Closed):
+class AgentActionEvidence(ClosedModel):
     type: Literal["agent_control_v5"] = "agent_control_v5"
     observed: (
         WireFailure | WireStartResult | AgentWriteResult | AgentCloseReceipt | None

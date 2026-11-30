@@ -22,8 +22,9 @@ from llm_tools import (
     ToolResult,
     ToolSpec,
 )
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
+from jarvis._model import ClosedModel
 from jarvis.read_tools import Preview
 from jarvis.work_tools import HostUtc
 
@@ -52,21 +53,17 @@ type FailureCode = Literal[
 ]
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class MailAcknowledgment(_Closed):
+class MailAcknowledgment(ClosedModel):
     message_id: ProviderId
     phase: Literal["ready", "entered"]
 
 
-class MailResidual(_Closed):
+class MailResidual(ClosedModel):
     total: Annotated[int, Field(strict=True, gt=0)]
     recheck_at: HostUtc
 
 
-class MailProgress(_Closed):
+class MailProgress(ClosedModel):
     grant_id: UUID
     label_id: ProviderId
     ack: MailAcknowledgment | None
@@ -89,14 +86,14 @@ class MailProgress(_Closed):
         )
 
 
-class SourceError(_Closed):
+class SourceError(ClosedModel):
     episode_id: UUID
     code: FailureCode
     since: HostUtc
     retry_count: Annotated[int, Field(strict=True, ge=1, le=5)]
 
 
-class EmailAdded(_Closed):
+class EmailAdded(ClosedModel):
     kind: Literal["email_added"] = "email_added"
     account: ProviderId
     observed_at: HostUtc
@@ -118,12 +115,12 @@ class EmailAdded(_Closed):
         return self
 
 
-class SourceStream(_Closed):
+class SourceStream(ClosedModel):
     kind: Literal["gmail"] = "gmail"
     resource_id: Literal[""] = ""
 
 
-class SourceStatus(_Closed):
+class SourceStatus(ClosedModel):
     kind: Literal["source_status"] = "source_status"
     account: ProviderId
     observed_at: HostUtc
@@ -135,7 +132,7 @@ class SourceStatus(_Closed):
     coverage: Literal["current_only", "unknown_gap", "unavailable"]
 
 
-class RestoredInterval(_Closed):
+class RestoredInterval(ClosedModel):
     kind: Literal["gmail_restore_interval"] = "gmail_restore_interval"
     account: ProviderId
     cut_at: HostUtc
@@ -147,19 +144,19 @@ class RestoredInterval(_Closed):
 type EventPayload = EmailAdded | SourceStatus | RestoredInterval
 
 
-class EventsConfigureInput(_Closed):
+class EventsConfigureInput(ClosedModel):
     enabled: Annotated[bool, Field(strict=True)]
 
 
-class EventsConfigureSuccess(_Closed):
+class EventsConfigureSuccess(ClosedModel):
     enabled: Annotated[bool, Field(strict=True)]
 
 
-class EventsStatusInput(_Closed):
+class EventsStatusInput(ClosedModel):
     pass
 
 
-class AckRepair(_Closed):
+class AckRepair(ClosedModel):
     account: ProviderId
     grant_id: UUID
     message_id: ProviderId
@@ -170,7 +167,7 @@ class AckRepair(_Closed):
     )
 
 
-class EventsStatusSuccess(_Closed):
+class EventsStatusSuccess(ClosedModel):
     account: ProviderId | None
     observed_at: HostUtc
     paused: bool
@@ -198,7 +195,7 @@ class EventsStatusSuccess(_Closed):
     failing: bool
 
 
-class AccountUnavailable(_Closed):
+class AccountUnavailable(ClosedModel):
     type: Literal["AccountUnavailable"] = "AccountUnavailable"
 
 

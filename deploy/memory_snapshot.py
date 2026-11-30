@@ -72,12 +72,20 @@ def lo_write_permission(role_expression):
     return f"({allowed})"
 
 
+async def set_inventory_output_format(conn):
+    await conn.execute(
+        text("""
+            SELECT pg_catalog.set_config('TimeZone', 'UTC', true),
+                   pg_catalog.set_config('DateStyle', 'ISO, YMD', true),
+                   pg_catalog.set_config('IntervalStyle', 'postgres', true),
+                   pg_catalog.set_config('extra_float_digits', '3', true),
+                   pg_catalog.set_config('bytea_output', 'hex', true)
+        """)
+    )
+
+
 async def table_inventory(conn, *, projections=None):
-    await conn.execute(text("SET LOCAL TIME ZONE 'UTC'"))
-    await conn.execute(text("SET LOCAL DateStyle TO 'ISO, YMD'"))
-    await conn.execute(text("SET LOCAL IntervalStyle TO postgres"))
-    await conn.execute(text("SET LOCAL extra_float_digits TO 3"))
-    await conn.execute(text("SET LOCAL bytea_output TO hex"))
+    await set_inventory_output_format(conn)
     projections = projections or {}
     return {
         table: await row_inventory(

@@ -273,28 +273,26 @@ async def require_native_data(database: Database, *, conversation_id: str) -> No
             )
         component = set(await causal_component_ids(connection, work.resumable))
         if component:
-            invocations = (
-                (
-                    await connection.execute(
-                        select(native_invocation)
-                        .join(
-                            native_attempt,
-                            native_attempt.c.id == native_invocation.c.attempt_id,
-                        )
-                        .where(
-                            native_attempt.c.conversation_id == conversation_id,
-                            native_invocation.c.tool_id == "web.search",
-                            native_invocation.c.validation == "accepted",
-                        )
-                    )
+            invocations = await connection.execute(
+                select(
+                    native_invocation.c.id,
+                    native_invocation.c.read_position,
+                    native_invocation.c.proposal,
                 )
-                .mappings()
-                .all()
+                .join(
+                    native_attempt,
+                    native_attempt.c.id == native_invocation.c.attempt_id,
+                )
+                .where(
+                    native_attempt.c.conversation_id == conversation_id,
+                    native_invocation.c.tool_id == "web.search",
+                    native_invocation.c.validation == "accepted",
+                )
             )
             positions = tuple(
-                row["read_position"] or "native-invocation:" + str(row["id"])
-                for row in invocations
-                if component.intersection(map(UUID, row["proposal"]["input_ids"]))
+                position or "native-invocation:" + str(identifier)
+                for identifier, position, proposal in invocations
+                if component.intersection(map(UUID, proposal["input_ids"]))
             )
             unknown_web = (
                 await connection.execute(

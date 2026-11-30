@@ -133,7 +133,7 @@ class DueWindow:
 
 class ScheduleError(ValueError):
     def __init__(self, code: Literal["invalid_zone", "out_of_range"]) -> None:
-        self.code = code
+        self.code: Literal["invalid_zone", "out_of_range"] = code
         super().__init__(code)
 
 

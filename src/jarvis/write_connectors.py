@@ -26,7 +26,6 @@ from jarvis.workspace_write_models import (
     FrozenDriveCreate,
     FrozenDriveRevise,
     FrozenWorkspaceWrite,
-    SubmissionSource,
 )
 
 if TYPE_CHECKING:
@@ -40,9 +39,8 @@ type WorkspaceReceipt = (
 def submission_source_id(frozen: FrozenWorkspaceWrite) -> UUID | None:
     effect = frozen.effect
     return (
-        effect.source.value.submission_id
+        effect.source.submission_id
         if isinstance(effect, FrozenDriveCreate | FrozenDriveRevise)
-        and isinstance(effect.source.value, SubmissionSource)
         else None
     )
 

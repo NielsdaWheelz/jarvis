@@ -917,25 +917,24 @@ class PostgresNativeJournal:
 
     async def record_reply(self, invocation_id: str, receipt: NativeReply) -> None:
         async with self.database.begin() as connection:
-            current = (
-                (
-                    await connection.execute(
-                        select(native_invocation).where(
-                            native_invocation.c.id == UUID(invocation_id)
-                        )
+            invocation = UUID(invocation_id)
+            attempt_id = (
+                await connection.execute(
+                    select(native_invocation.c.attempt_id).where(
+                        native_invocation.c.id == invocation
                     )
                 )
-                .mappings()
-                .one()
-            )
-            await _locked_attempt(
-                connection, self.owner, str(current["attempt_id"]), live=False
-            )
+            ).scalar_one()
+            await _locked_attempt(connection, self.owner, str(attempt_id), live=False)
             row = (
                 (
                     await connection.execute(
-                        select(native_invocation)
-                        .where(native_invocation.c.id == UUID(invocation_id))
+                        select(
+                            native_invocation.c.tool_id,
+                            native_invocation.c.action_id,
+                            native_invocation.c.reply_receipt,
+                        )
+                        .where(native_invocation.c.id == invocation)
                         .with_for_update()
                     )
                 )
@@ -1062,7 +1061,7 @@ class PostgresNativeJournal:
                 return
             await connection.execute(
                 update(native_invocation)
-                .where(native_invocation.c.id == row["id"])
+                .where(native_invocation.c.id == invocation)
                 .values(
                     **links, reply_receipt=value, reply_recorded_at=datetime.now(UTC)
                 )

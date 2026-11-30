@@ -50,7 +50,6 @@ from jarvis.event_tools import (
 from jarvis.input_framing import host_input
 from jarvis.messages import append_waking_input, latest_control
 from jarvis.ownership import Database, lock_conversation
-from jarvis.workspace_mcp import WorkspaceError
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +76,7 @@ class Failure:
     retry_at: datetime | None = None
     blocked: bool = False
     poll_again: bool = False
-    issue: WorkspaceError | None = None
+    stop_after_retries: bool = False
 
 
 def source_identity(identity: tuple[object, ...]) -> str:
@@ -445,8 +444,7 @@ class EventStore:
         *,
         complete: bool = False,
         failure: Failure | None = None,
-        partial: Sequence[WorkspaceError] = (),
-        episode: UUID | None = None,
+        partial: bool = False,
     ) -> bool:
         published = False
         async with self._database.begin() as connection:
@@ -502,9 +500,7 @@ class EventStore:
                     else min(5, previous.retry_count + 1)
                 )
                 error = SourceError(
-                    episode_id=(episode or uuid4())
-                    if previous is None
-                    else previous.episode_id,
+                    episode_id=uuid4() if previous is None else previous.episode_id,
                     code=failure.code,
                     since=now if previous is None else previous.since,
                     retry_count=count,
@@ -512,12 +508,7 @@ class EventStore:
                 values["error"] = error.model_dump(mode="json")
                 values["next_poll_at"] = (
                     None
-                    if failure.blocked
-                    or (
-                        count >= 5
-                        and failure.issue is not None
-                        and failure.issue.kind == "temporary"
-                    )
+                    if failure.blocked or (count >= 5 and failure.stop_after_retries)
                     else now + timedelta(seconds=POLL_SECONDS)
                     if failure.poll_again
                     else max(

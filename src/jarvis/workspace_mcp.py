@@ -142,7 +142,6 @@ class WorkspaceRequest:
     operation: str
     grant_id: UUID
     target_key: str
-    arrival_episode: UUID | None
 
 
 def workspace_target_key(grant_id: UUID, arguments: Mapping[str, object]) -> str:
@@ -1420,7 +1419,6 @@ class WorkspaceMcpClient:
                     "tools/list",
                     grant_id,
                     workspace_target_key(grant_id, {}),
-                    None,
                 )
             raise
 
@@ -1446,7 +1444,7 @@ class WorkspaceMcpClient:
             before_send=before_send,
             write=write,
             max_response_bytes=max_response_bytes,
-            arrival_episode=None,
+            arrival=False,
             download=None,
             pinned=False,
         )
@@ -1459,7 +1457,7 @@ class WorkspaceMcpClient:
         *,
         grant_id: UUID,
         invocation_id: str,
-        arrival_episode: UUID | None = None,
+        arrival: bool = False,
         before_send: Fence | None = None,
         max_response_bytes: int = _METADATA_BYTES,
         download: tuple[BinaryIO, int] | None = None,
@@ -1474,7 +1472,7 @@ class WorkspaceMcpClient:
             before_send=before_send,
             write=tool in _TYPED_WRITES,
             max_response_bytes=max_response_bytes,
-            arrival_episode=arrival_episode,
+            arrival=arrival,
             download=download,
             pinned=True,
         )
@@ -1490,7 +1488,7 @@ class WorkspaceMcpClient:
         before_send: Fence | None,
         write: bool,
         max_response_bytes: int,
-        arrival_episode: UUID | None,
+        arrival: bool,
         download: tuple[BinaryIO, int] | None,
         pinned: bool,
     ) -> Obj:
@@ -1499,7 +1497,6 @@ class WorkspaceMcpClient:
             tool,
             grant_id,
             workspace_target_key(grant_id, arguments),
-            arrival_episode,
         )
         generation = self._generation(grant_id, product)
         entered = False
@@ -1507,14 +1504,14 @@ class WorkspaceMcpClient:
             require_agent_operation(product, tool)
             if not invocation_id or (pinned and tool not in _SCHEMA_PINS):
                 raise WorkspaceError("unsupported", known_no_effect=True)
-            if arrival_episode is not None and (
+            if arrival and (
                 product != "gmail" or (write and tool != "unlabel_message")
             ):
                 raise WorkspaceError("denied", known_no_effect=True)
             if (
                 pinned
                 and tool == "unlabel_message"
-                and (arrival_episode is None or before_send is None)
+                and (not arrival or before_send is None)
             ):
                 raise WorkspaceError("denied", known_no_effect=True)
             if download is not None:
@@ -1534,7 +1531,7 @@ class WorkspaceMcpClient:
             if len(encoded) > _MAX_REQUEST_BYTES or max_response_bytes <= 0:
                 raise WorkspaceError("unsupported", known_no_effect=True)
             args = _decode(encoded)
-            interactive = self.approvals is not None and arrival_episode is None
+            interactive = self.approvals is not None and not arrival
             try:
                 spec = (await self._tools(product, grant_id, interactive)).get(tool)
             except WorkspaceError as error:

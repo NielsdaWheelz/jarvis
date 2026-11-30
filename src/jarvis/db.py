@@ -183,7 +183,7 @@ _workspace_grant_text = func.regexp_replace(
 workspace_action_grant = case(
     (
         func.pg_input_is_valid(_workspace_grant_text, "uuid"),
-        _workspace_grant_text.cast(UUID),
+        _workspace_grant_text.cast(UUID(as_uuid=True)),
     ),
 )
 

@@ -7,7 +7,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,68 +22,51 @@ DATABASE_URL = "postgresql+psycopg://jarvis_backup@127.0.0.1:5432/jarvis"
 
 
 def upload_database(bucket, key, snapshot_id, recipient):
-    dump_error = None
-
-    def copy_dump():
-        nonlocal dump_error
-        try:
-            with age.stdin, traverse.stdin:
-                while block := dump.stdout.read(128 * 1024):
-                    age.stdin.write(block)
-                    traverse.stdin.write(block)
-        except Exception as error:
-            dump_error = error
-
-    processes = []
-    with ExitStack() as stack:
+    with ExitStack() as children:
 
         def start(command, **pipes):
-            proc = stack.enter_context(
+            child = children.enter_context(
                 subprocess.Popen(command, stderr=subprocess.DEVNULL, **pipes)
             )
-            processes.append(proc)
-            return proc
+            children.callback(child.kill)
+            return child
 
-        try:
-            dump = start(
-                [
-                    POSTGRES_BIN / "pg_dump",
-                    "-Fc",
-                    "--snapshot",
-                    snapshot_id,
-                    "--exclude-table-data=public.gmail_usage",
-                    "--no-password",
-                ],
-                stdout=subprocess.PIPE,
-            )
-            age = start(
-                ["age", "--encrypt", "--recipient", recipient],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-            )
-            traverse = start(
-                [POSTGRES_BIN / "pg_restore", "--exit-on-error", "--file=/dev/null"],
-                stdin=subprocess.PIPE,
-            )
-            pump = threading.Thread(target=copy_dump)
-            pump.start()
+        dump = start(
+            [
+                POSTGRES_BIN / "pg_dump",
+                "-Fc",
+                "--snapshot",
+                snapshot_id,
+                "--exclude-table-data=public.gmail_usage",
+                "--no-password",
+            ],
+            stdout=subprocess.PIPE,
+        )
+        traverse = start(
+            [POSTGRES_BIN / "pg_restore", "--exit-on-error", "--file=/dev/null"],
+            stdin=subprocess.PIPE,
+        )
+        validator_fd = traverse.stdin.fileno()
+        stream = start(
+            ["tee", f"/dev/fd/{validator_fd}"],
+            stdin=dump.stdout,
+            stdout=subprocess.PIPE,
+            pass_fds=(validator_fd,),
+        )
+        dump.stdout.close()
+        traverse.stdin.close()
+        age = start(
+            ["age", "--encrypt", "--recipient", recipient],
+            stdin=stream.stdout,
+            stdout=subprocess.PIPE,
+        )
+        stream.stdout.close()
 
-            def require_valid_dump():
-                pump.join()
-                if dump_error or any(process.wait() for process in processes):
-                    raise RuntimeError("dump, encryption or traversal failed")
+        def require_valid_dump():
+            if any(child.wait() for child in (dump, stream, age, traverse)):
+                raise RuntimeError("dump, encryption or traversal failed")
 
-            try:
-                return bucket.put_dump(key, age.stdout, require_valid_dump)
-            finally:
-                for process in processes:
-                    if process.poll() is None:
-                        process.kill()
-                pump.join()
-        finally:
-            for process in processes:
-                if process.poll() is None:
-                    process.kill()
+        return bucket.put_dump(key, age.stdout, require_valid_dump)
 
 
 async def backup(config):

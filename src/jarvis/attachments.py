@@ -24,10 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from jarvis._atomic_json import sync_directory
 from jarvis._thread_io import joined_thread
 from jarvis.actions import (
-    action_replay_result,
+    StoredAction,
     complete_local_action,
-    require_locked_action,
+    local_mutation,
 )
+from jarvis.attachment_tools import SUBMISSION_ABANDON_SPEC
 from jarvis.db import (
     action,
     attachment,
@@ -506,13 +507,15 @@ class AttachmentStore:
         self, action_id: UUID, identifier: UUID
     ) -> ReadResponse[ToolResult]:
         async with self._database.begin() as connection:
-            stored = await require_locked_action(connection, action_id)
-            if stored.tool_name != "submission.abandon" or stored.payload.get(
-                "id"
-            ) != str(identifier):
-                raise CustodyConflict("AbandonmentChanged")
-            if (replay := action_replay_result(stored)) is not None:
-                return ReadResponse(replay, 0)
+            stored = await local_mutation(
+                connection,
+                self._scope,
+                action_id,
+                SUBMISSION_ABANDON_SPEC.id,
+                {"id": str(identifier)},
+            )
+            if not isinstance(stored, StoredAction):
+                return ReadResponse(stored, 0)
             row = await self._row(connection, identifier, lock=True)
             filing_status = None
             if row is not None and row["filing_action_id"] is not None:

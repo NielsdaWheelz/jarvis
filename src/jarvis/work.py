@@ -22,11 +22,11 @@ from sqlalchemy import RowMapping, case, delete, func, insert, or_, select, upda
 
 from jarvis.actions import (
     ActionPersistenceDefect,
-    action_replay_result,
+    StoredAction,
     complete_local_action,
-    require_locked_action,
+    local_mutation,
 )
-from jarvis.db import message, work
+from jarvis.db import work
 from jarvis.input_framing import host_input
 from jarvis.messages import append_waking_input, latest_control
 from jarvis.ownership import Database, lock_conversation
@@ -191,31 +191,19 @@ class WorkStore:
         self, action_id: UUID, tool_id: ToolId, arguments: BaseModel
     ) -> ToolResult:
         async with self._database.begin() as connection:
-            await lock_conversation(connection, self._conversation_id)
-            stored = await require_locked_action(connection, action_id)
-            replay = action_replay_result(stored)
-            if replay is not None:
-                return replay
-            if not isinstance(
+            if tool_id not in WORK_MUTATION_IDS or not isinstance(
                 arguments, WorkCreateInput | WorkUpdateInput | WorkDeleteInput
             ):
                 raise ActionPersistenceDefect("work mutation has foreign input")
-            scope = await connection.scalar(
-                select(message.c.source_conversation_id).where(
-                    message.c.id == stored.origin_message_id
-                )
+            stored = await local_mutation(
+                connection,
+                self._conversation_id,
+                action_id,
+                tool_id,
+                arguments.model_dump(mode="json"),
             )
-            if (
-                tool_id not in WORK_MUTATION_IDS
-                or stored.tool_name != tool_id
-                or stored.payload != arguments.model_dump(mode="json")
-                or stored.status != "executing"
-                or stored.attempts < 1
-                or scope != self._conversation_id
-            ):
-                raise ActionPersistenceDefect(
-                    "work mutation differs from its entered action"
-                )
+            if not isinstance(stored, StoredAction):
+                return stored
             now = datetime.now(UTC)
             identifier = (
                 action_id

@@ -12,30 +12,26 @@ from uuid import UUID, uuid4
 from llm_agent_kernel import input_batch
 from llm_tools import (
     PromptSections,
-    ToolId,
     ToolResult,
     canonical_json_bytes,
     render_prompt,
 )
-from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.actions import (
-    ActionPersistenceDefect,
-    action_replay_result,
+    StoredAction,
     complete_local_action,
-    require_locked_action,
+    local_mutation,
 )
 from jarvis.db import action, event_cursor, message
 from jarvis.event_tools import (
-    EVENT_MUTATION_IDS,
+    EVENT_CONFIGURE_SPEC,
     POLL_SECONDS,
     AccountUnavailable,
     AckRepair,
     EventPayload,
-    EventsConfigureInput,
     EventsConfigureSuccess,
     EventsStatusSuccess,
     FailureCode,
@@ -530,32 +526,17 @@ class EventStore:
         self.notify_changed()
         return True
 
-    async def mutate(
-        self, action_id: UUID, tool_id: ToolId, arguments: BaseModel
-    ) -> ToolResult:
+    async def configure(self, action_id: UUID, enabled: bool) -> ToolResult:
         async with self._database.begin() as connection:
-            await lock_conversation(connection, self._conversation_id)
-            stored = await require_locked_action(connection, action_id)
-            replay = action_replay_result(stored)
-            if replay is not None:
-                return replay
-            scope = await connection.scalar(
-                select(message.c.source_conversation_id).where(
-                    message.c.id == stored.origin_message_id
-                )
+            stored = await local_mutation(
+                connection,
+                self._conversation_id,
+                action_id,
+                EVENT_CONFIGURE_SPEC.id,
+                {"enabled": enabled},
             )
-            if (
-                not isinstance(arguments, EventsConfigureInput)
-                or tool_id not in EVENT_MUTATION_IDS
-                or stored.tool_name != tool_id
-                or stored.payload != arguments.model_dump(mode="json")
-                or stored.status != "executing"
-                or stored.attempts < 1
-                or scope != self._conversation_id
-            ):
-                raise ActionPersistenceDefect(
-                    "source configuration differs from its entered action"
-                )
+            if not isinstance(stored, StoredAction):
+                return stored
             now = datetime.now(UTC)
             current = await self._load_cursor(connection, locked=True)
             if current is None:
@@ -564,8 +545,8 @@ class EventStore:
                     "error": AccountUnavailable().model_dump(mode="json"),
                 }
             else:
-                values: dict[str, object] = {"enabled": arguments.enabled}
-                if arguments.enabled and current.next_poll_at is None:
+                values: dict[str, object] = {"enabled": enabled}
+                if enabled and current.next_poll_at is None:
                     values["next_poll_at"] = now
                 await connection.execute(
                     update(event_cursor)
@@ -574,11 +555,11 @@ class EventStore:
                 )
                 result = {
                     "type": "Success",
-                    "value": EventsConfigureSuccess(
-                        enabled=arguments.enabled
-                    ).model_dump(mode="json"),
+                    "value": EventsConfigureSuccess(enabled=enabled).model_dump(
+                        mode="json"
+                    ),
                 }
-            validate_event_result(tool_id, result)
+            validate_event_result(EVENT_CONFIGURE_SPEC.id, result)
             await complete_local_action(connection, stored, result, now)
         self.notify_changed()
         return result

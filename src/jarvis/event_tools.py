@@ -237,9 +237,7 @@ EVENT_READ_IDS = frozenset((EVENT_STATUS_SPEC.id,))
 
 class EventToolStore(Protocol):
     async def status(self) -> EventsStatusSuccess: ...
-    async def mutate(
-        self, action_id: UUID, tool_id: ToolId, arguments: BaseModel
-    ) -> ToolResult: ...
+    async def configure(self, action_id: UUID, enabled: bool) -> ToolResult: ...
 
 
 def events_family(store: EventToolStore) -> ToolFamily:
@@ -250,9 +248,7 @@ def events_family(store: EventToolStore) -> ToolFamily:
             return HandlerSuccess(await store.status(), actual_attempts=0)
         if context.effect_id is None or context.position != context.effect_id:
             raise RuntimeError("event control position must equal its action id")
-        result = await store.mutate(
-            UUID(str(context.effect_id)), EVENT_CONFIGURE_SPEC.id, value
-        )
+        result = await store.configure(UUID(str(context.effect_id)), value.enabled)
         if result["type"] == "Failure":
             raise DeclaredToolFailure(
                 AccountUnavailable.model_validate(result["error"]), actual_attempts=0

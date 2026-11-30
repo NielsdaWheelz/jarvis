@@ -665,6 +665,9 @@ private fun DeliveringMessage(discussion: ReadState<JSONObject>, id: String?, me
 
 // a drive item: a file until it reads as a folder
 
+private val ReadState<JSONObject>.canAttachDriveFile: Boolean
+    get() = error == null && data?.opt("can_attach") == true
+
 @Composable
 private fun DrivePlate(route: Route.DriveFile, nav: Nav, api: HomeApi, reload: Pair<Int, Int>) {
     val path = "/api/drive/${route.subject}/${route.id}"
@@ -696,7 +699,8 @@ private fun FolderPlate(route: Route.DriveFile, item: JSONObject, meta: ReadStat
     val exit = driveDestination(item.string("url"))
     val listing = rememberListing(api, "folder=${route.id}", reload, route.subject)
     Sheet("folder", name, keys = {
-        SortButton(Sort.About, "write to jarvis about this folder", { nav.about(DiscussionRef.DriveFile(route.subject, route.id, null)) })
+        if (meta.canAttachDriveFile)
+            SortButton(Sort.About, "write to jarvis about this folder", { nav.about(DiscussionRef.DriveFile(route.subject, route.id, null)) })
         if (exit != null) SortButton(Sort.Exit, "open in drive", { openOutside(context, exit.first, "drive", problem) })
     }) {
         val trail = item.objects("trail")
@@ -784,7 +788,7 @@ private fun FilePlate(route: Route.DriveFile, item: JSONObject?, meta: ReadState
             else if (page > 1) SortButton(Sort.Before, "show page ${page - 1}", { page-- })
             if (!missing && page < pages) SortButton(Sort.After, "show page ${page + 1}", { page++ })
         }
-        if (item != null) {
+        if (meta.canAttachDriveFile) {
             val paged = pdf && pages > 1 && !missing
             SortButton(Sort.About, if (paged) "write to jarvis about page $page" else "write to jarvis about this file", {
                 nav.about(DiscussionRef.DriveFile(route.subject, route.id, if (paged) page else null))

@@ -44,6 +44,7 @@ class DriveGrant:
     subject: str
     generation: str
     access_token: str
+    can_attach: bool
 
 
 class _Origin(Protocol):
@@ -214,9 +215,11 @@ class DriveReader:
             raise HTTPException(404, "drive_inaccessible")
         return grant
 
-    async def _check_grant(self, original: DriveGrant) -> None:
-        if (await self._authorized(original.subject)).generation != original.generation:
+    async def _check_grant(self, original: DriveGrant) -> DriveGrant:
+        current = await self._authorized(original.subject)
+        if current.generation != original.generation:
             raise HTTPException(424, "drive_disconnected")
+        return current
 
     async def _json[T: BaseModel](
         self,
@@ -401,9 +404,10 @@ class DriveReader:
                 parent = ancestor.parent
             else:
                 path_partial = True
-        await self._check_grant(grant)
+        current = await self._check_grant(grant)
         return {
             **item.public(),
+            "can_attach": current.can_attach,
             "version": item.version,
             "preview": item.mimeType in _PREVIEWS
             and bool(item.capabilities and item.capabilities.canDownload),

@@ -14,6 +14,7 @@ from jarvis._atomic_json import read_private_json, replace_private_json
 from jarvis.connectors import GoogleTokenManager
 from jarvis.home_drive import DriveGrant, DriveReader
 from jarvis.settings import Settings
+from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_mcp import WorkspaceError
 from jarvis.workspace_write_models import DraftEditorStamp
 
@@ -82,14 +83,13 @@ def owner_drive_reader(
         if current is None:
             return None
 
-        def same_subject() -> bool:
-            selected = agent.enrollment()
+        def viewer_allowed(selected: WorkspaceEnrollment | None) -> bool:
             return selected is None or (
                 (selected.subject, selected.account)
                 == (current.subject, current.account)
             )
 
-        if not same_subject():
+        if not viewer_allowed(agent.enrollment()):
             return None
         try:
             token = await human.credential(current.grant_id, None)
@@ -101,9 +101,15 @@ def owner_drive_reader(
                 429 if quota else 503,
                 "drive_rate_limited" if quota else "drive_unavailable",
             ) from exc
-        if not same_subject():
+        selected = agent.enrollment()
+        if not viewer_allowed(selected):
             return None
-        return DriveGrant(current.subject, str(current.grant_id), token.access_token)
+        return DriveGrant(
+            current.subject,
+            str(current.grant_id),
+            token.access_token,
+            can_attach=selected is not None,
+        )
 
     key = settings.connector_encryption_secret.get_secret_value().encode()
     return DriveReader(

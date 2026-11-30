@@ -6,7 +6,6 @@ import asyncio
 import base64
 import binascii
 import hashlib
-import json
 import math
 import plistlib
 import re
@@ -30,6 +29,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from llm_tools import ExecutionContext
 
 from jarvis._atomic_json import read_private_json, replace_private_json
+from jarvis._json import decode_json
 from jarvis._thread_io import joined_thread
 from jarvis.google_content import OriginalTooLarge as OriginalTooLarge
 from jarvis.google_content import ProviderContentTooLarge as _ProviderTooLarge
@@ -932,38 +932,14 @@ async def provider_json_body(
                     )
                 await joined_thread(body.write, chunk)
             body.seek(0)
-            value: object = await joined_thread(
-                json.load,
-                body,
-                parse_constant=_reject_constant,
-                object_pairs_hook=_strict_object,
-            )
+            value = await joined_thread(lambda: decode_json(body.read()))
     except OSError:
         raise ConnectorFailure("provider_unavailable", attempts=attempts) from None
-    except (
-        UnicodeDecodeError,
-        json.JSONDecodeError,
-        RecursionError,
-        ValueError,
-    ):
+    except (ValueError, RecursionError):
         raise _MalformedProviderBody(attempts=attempts) from None
     if not isinstance(value, dict):
         raise _MalformedProviderBody(attempts=attempts)
     return cast("dict[str, object]", value)
-
-
-def _reject_constant(value: str) -> None:
-    del value
-    raise ValueError("non-finite JSON number")
-
-
-def _strict_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    value: dict[str, object] = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError("duplicate provider JSON key")
-        value[key] = item
-    return value
 
 
 def provider_string(value: Mapping[str, object], key: str) -> str:

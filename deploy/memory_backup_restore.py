@@ -27,6 +27,7 @@ from reader_image import ReaderImage
 from jarvis._atomic_json import read_private_json, replace_private_json, sync_directory
 
 DEADLINE_SECONDS = 7200
+HELD_FILES = ("manifest.age", "database.age", "reader.tar")
 
 
 def require(condition, message):
@@ -34,17 +35,14 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def encrypted_directory(path):
+def volume_info(path):
     device = (
         subprocess.check_output(["df", "-P", path], text=True)
         .splitlines()[1]
         .split(maxsplit=1)[0]
     )
-    return (
-        plistlib.loads(
-            subprocess.check_output(["diskutil", "info", "-plist", device])
-        ).get("FileVault")
-        is True
+    return plistlib.loads(
+        subprocess.check_output(["diskutil", "info", "-plist", device])
     )
 
 
@@ -91,7 +89,23 @@ def full_sync(fd):
     fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
 
 
-def retain(kit, generation, stage, image_archive):
+def held_identity(directory):
+    # Generation names and hashes also match a byte-for-byte owner reimport.
+    if not directory.is_dir() or not private(directory, 0o700):
+        return None
+    if {path.name for path in directory.iterdir()} != set(HELD_FILES):
+        return None
+    identity = {}
+    for name in (".", *HELD_FILES):
+        path = directory / name
+        if name != "." and (not path.is_file() or not private(path, 0o600)):
+            return None
+        item = path.lstat()
+        identity[name] = [item.st_dev, item.st_ino, item.st_ctime_ns]
+    return identity
+
+
+def select_held(kit, generation, stage, image_archive, *, apfs):
     directory = kit / "held"
     directory.mkdir(mode=0o700, exist_ok=True)
     require(private(directory, 0o700), "held storage must be owner-private")
@@ -104,35 +118,56 @@ def retain(kit, generation, stage, image_archive):
         if generation.split("-")[0] <= previous.split("-")[0]:
             # A prior attempt may have replaced the pointer just before a failed sync.
             sync_directory(directory, full_sync)
-            return previous
+            return previous, None
+    candidate = directory / generation
+    existing = candidate.exists() or candidate.is_symlink()
+    if existing:
+        require(
+            held_identity(candidate) is not None,
+            f"held/{generation} is occupied; move it aside before retrying",
+        )
     with tempfile.TemporaryDirectory(dir=directory) as scratch:
-        staged = Path(scratch)
+        staged = candidate if existing else Path(scratch)
         files = {}
-        for source, name in (
-            (stage / "database.age", "database.age"),
-            (stage / "manifest.age", "manifest.age"),
-            (image_archive, "reader.tar"),
-        ):
+        for name in HELD_FILES:
+            source = image_archive if name == "reader.tar" else stage / name
             target = staged / name
-            shutil.copyfile(source, target)
+            if not existing:
+                shutil.copyfile(source, target)
             with target.open("rb") as stream:
                 os.fsync(stream.fileno())
             files[name] = measure(target)
-            require(files[name] == measure(source), "held ciphertext or image mismatch")
+            require(
+                files[name] == measure(source),
+                f"held/{generation}/{name} differs; move the conflicting copy aside"
+                if existing
+                else "held ciphertext or image mismatch",
+            )
         sync_directory(staged)
-        candidate = directory / generation
-        if candidate.is_dir():
-            # A previous interrupted promotion can leave an unselected directory.
-            shutil.rmtree(candidate)
-        os.rename(staged, candidate)
+        selection = {"generation": generation, "files": files}
+        if not existing:
+            os.rename(staged, candidate)
+            if apfs and candidate.stat().st_dev == kit.stat().st_dev:
+                selection["owned"] = held_identity(candidate)
+                require(
+                    selection["owned"] is not None,
+                    "new held copy changed before selection",
+                )
         sync_directory(directory)
         # Flush the held volume through the pointer bytes, then through its rename.
-        replace_private_json(
-            selected, {"generation": generation, "files": files}, sync=full_sync
-        )
-    if receipt is not None:
-        shutil.rmtree(directory / previous)
-    return generation
+        replace_private_json(selected, selection, sync=full_sync)
+    return generation, receipt
+
+
+def retire_held(directory, owned):
+    if not directory.exists() and not directory.is_symlink():
+        return True
+    if not owned or held_identity(directory) != owned:
+        return False
+    for name in HELD_FILES:
+        (directory / name).unlink()
+    directory.rmdir()
+    return True
 
 
 def restore(location, generation, destination, started_utc, started):
@@ -147,8 +182,10 @@ def restore(location, generation, destination, started_utc, started):
         "owner kit and age identity must be private",
     )
     require(kit.is_dir() and (kit / "identity").is_file(), "invalid owner kit")
+    kit_volume = volume_info(kit)
     require(
-        encrypted_directory(kit) and encrypted_directory(destination.parent),
+        kit_volume.get("FileVault") is True
+        and volume_info(destination.parent).get("FileVault") is True,
         "owner kit and restore directory must be on filevault volumes",
     )
     destination.mkdir(mode=0o700)
@@ -181,7 +218,7 @@ def restore(location, generation, destination, started_utc, started):
                         "requested generation is not the held copy",
                     )
                     ciphertext = held / generation
-                    for file in ("manifest.age", "database.age", "reader.tar"):
+                    for file in HELD_FILES:
                         require(
                             measure(ciphertext / file) == receipt["files"][file],
                             f"held {file} differs from its verified copy",
@@ -252,7 +289,18 @@ def restore(location, generation, destination, started_utc, started):
                 )
                 if location == "r2":
                     phase = "verify and select held recovery copy"
-                    report["held_generation"] = retain(kit, generation, stage, archive)
+                    apfs = kit_volume.get("FilesystemType") == "apfs"
+                    report["held_generation"], previous = select_held(
+                        kit, generation, stage, archive, apfs=apfs
+                    )
+                    if previous:
+                        phase = "retire previous held recovery copy"
+                        path = Path("held") / previous["generation"]
+                        report["preserved_held_path"] = str(path)
+                        if retire_held(
+                            kit / path, previous.get("owned") if apfs else None
+                        ):
+                            del report["preserved_held_path"]
         report["result"] = "verified"
     except Exception as error:
         report.update(

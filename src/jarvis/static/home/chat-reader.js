@@ -1,6 +1,6 @@
 import MarkdownIt from "./markdown-it-15.0.3/markdown-it.mjs";
 import { el, link } from "./home-dom.js";
-import { address } from "./home-address.js";
+import { address, tablePath } from "./home-address.js";
 
 const markdown = new MarkdownIt("commonmark", { html: true, linkify: false }).enable("table");
 // A lone delimiter has no cells. cmark-gfm ends the table here; other ordinary
@@ -60,10 +60,34 @@ export function parseMessage(text) {
       const block = lines.slice(first, after).join("\n");
       const digest = crypto.subtle.digest("SHA-256", new TextEncoder().encode(block))
         .then(bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join(""));
-      tables.push({ start, digest });
+      tables.push({ start, lines: `${first + 1}-${after}`, digest });
     } else if (token.type === "table_close") tables.at(-1).end = start + 1;
   }
   return { tokens, tables };
+}
+
+export async function resolveTable(text, tables, route) {
+  if (route.lines.includes("-")) {
+    const table = tables.find(item => item.lines === route.lines);
+    return { table: table && await table.digest === route.digest ? table : null, choices: [] };
+  }
+  const matches = [];
+  for (const table of tables) if (await table.digest === route.digest) matches.push(table);
+  if (!matches.length) return { table: null, choices: [] };
+
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  const [first, last] = matches[0].lines.split("-").map(Number);
+  const block = "\n" + lines.slice(first - 1, last).join("\n") + "\n";
+  const message = "\n" + normalized + "\n";
+  if (matches.length === 1 && message.indexOf(block) === message.lastIndexOf(block))
+    return { table: matches[0], choices: [] };
+
+  return { table: null, choices: matches.map(table => {
+    let previous = Number(table.lines.split("-")[0]) - 2;
+    while (previous >= 0 && !lines[previous].trim()) previous--;
+    return { lines: table.lines, context: lines[previous]?.trim().slice(0, 80) };
+  }) };
 }
 
 function inline(parent, tokens, m, prefix) {
@@ -126,12 +150,11 @@ export function showTableControls() {
   document.querySelectorAll(".chat-table").forEach(sizeTable);
 }
 
-export function renderMarkdown(m, parsed, tableNumber = null) {
+export function renderMarkdown(m, parsed, selected = null) {
   const root = el("div", undefined, "chat-markdown");
   const stack = [root];
-  const selected = tableNumber === null ? null : parsed.tables[tableNumber - 1];
   const start = selected?.start ?? 0, end = selected?.end ?? parsed.tokens.length;
-  let number = tableNumber || 0;
+  let number = 0;
   for (let i = start; i < end; i++) {
     const token = parsed.tokens[i], parent = stack.at(-1);
     if (token.type === "table_open") {
@@ -143,10 +166,11 @@ export function renderMarkdown(m, parsed, tableNumber = null) {
       if (!selected) {
         const anchor = el("a", "expand table");
         anchor.hidden = true;
+        const source = parsed.tables[number - 1];
+        // Browser history restores focus within this rendering; copied links use the message source.
         anchor.dataset.readerAnchor = "table-" + number;
-        const path = "/m/" + m.id + "/table/" + number + "/";
-        parsed.tables[number - 1].digest.then(hash => {
-          anchor.href = path + hash;
+        source.digest.then(hash => {
+          anchor.href = tablePath(m.id, source.lines, hash);
           sizeTable(box);
         });
         box.append(anchor);

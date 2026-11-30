@@ -1,5 +1,6 @@
 import { el, link, button } from "./home-dom.js";
-import { parseMessage, renderMarkdown, updateCitations } from "./chat-reader.js";
+import { tablePath } from "./home-address.js";
+import { parseMessage, renderMarkdown, resolveTable, updateCitations } from "./chat-reader.js";
 
 function evidence(value, time) {
   const body = document.createDocumentFragment();
@@ -66,7 +67,7 @@ function evidence(value, time) {
   return body;
 }
 
-export function bindInspection({ object, request, time, restore, restoring, refresh }) {
+export function bindInspection({ object, request, time, restore, restoring, refresh, changeState }) {
   let active = null;
   function close() {
     if (!active) return;
@@ -100,7 +101,7 @@ export function bindInspection({ object, request, time, restore, restoring, refr
     }
     const view = active;
     // Poll source access while open. An unchanged response keeps the reader's selection and position.
-    if ((route.kind === "table" && view.rendered === "table") || view.pending) return;
+    if ((route.kind === "table" && ["table", "choices"].includes(view.rendered)) || view.pending) return;
     view.pending = true;
     const api = "/api/messages/" + route.message + (route.kind === "source" ? "/sources/" + route.number : "");
     try {
@@ -111,12 +112,26 @@ export function bindInspection({ object, request, time, restore, restoring, refr
       if (view !== active || document.hidden) return;
       if (route.kind === "table" && data) {
         const parsed = parseMessage(data.text);
-        const digest = await parsed.tables[route.number - 1]?.digest;
+        const { table, choices } = await resolveTable(data.text, parsed.tables, route);
         if (view !== active || document.hidden) return;
-        if (digest === route.digest) {
-          view.content.replaceChildren(renderMarkdown(data, parsed, route.number));
+        if (table) {
+          if (route.lines !== table.lines) {
+            const destination = tablePath(route.message, table.lines, route.digest);
+            changeState({ canvasSelection: destination }, location.pathname === path ? destination : undefined);
+            view.path = destination;
+          }
+          view.content.replaceChildren(renderMarkdown(data, parsed, table));
           view.rendered = "table";
           restore();
+          return;
+        }
+        if (choices.length) {
+          view.content.replaceChildren(el("p", "the same table text occurs more than once. choose its location in the message."));
+          for (const choice of choices) {
+            const label = "lines " + choice.lines + (choice.context ? " · after " + choice.context : "");
+            view.content.append(link(label, tablePath(route.message, choice.lines, route.digest)));
+          }
+          view.rendered = "choices";
           return;
         }
       }

@@ -607,9 +607,7 @@ def create_home_app(
     app.add_api_route("/t/{identifier}", shell, methods=["GET"])
     app.add_api_route("/m/{identifier}", shell, methods=["GET"])
     app.add_api_route("/m/{identifier}/source/{slot}", shell, methods=["GET"])
-    app.add_api_route(
-        "/m/{identifier}/table/{ordinal}/{digest}", shell, methods=["GET"]
-    )
+    app.add_api_route("/m/{identifier}/table/{lines}/{digest}", shell, methods=["GET"])
     app.add_api_route("/f/{identifier}", shell, methods=["GET"])
     app.add_api_route("/files", shell, methods=["GET"])
     app.add_api_route("/files/{subject}/{identifier}", shell, methods=["GET"])

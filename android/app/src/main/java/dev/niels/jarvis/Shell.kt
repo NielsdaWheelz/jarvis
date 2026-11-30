@@ -245,8 +245,10 @@ internal fun Shell(
             } else follow(route, name)
         },
         resolve = { route ->
-            // Resolving an upload or an unpinned work belongs to the visit that issued the read.
-            if (trail.routes === visit) change(name = plateNames[plateKey(visit.lastIndex, top)]) { trail.resolve(route) }
+            if (trail.routes === visit) {
+                val name = if (route is Route.Message) null else plateNames[plateKey(visit.lastIndex, top)]
+                change(route as? Route.Message, name) { trail.resolve(route) }
+            }
         },
         about = { ref ->
             if (drafts.locked && plateOpen) {

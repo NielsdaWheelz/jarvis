@@ -10,6 +10,8 @@ import androidx.compose.runtime.setValue
 import androidx.browser.customtabs.CustomTabsIntent
 import net.openid.appauth.browser.BrowserSelector
 
+internal data class TableSource(val lines: String, val digest: String)
+
 internal sealed interface Route {
     data object Home : Route
     data object Artifacts : Route
@@ -17,7 +19,7 @@ internal sealed interface Route {
     data object Files : Route
     data class Message(val id: String) : Route
     data class Source(val reply: String, val slot: Int) : Route
-    data class Table(val message: String, val ordinal: Int, val digest: String) : Route
+    data class Table(val message: String, val source: TableSource) : Route
     data class Mail(val messageId: String, val actionId: String, val historical: Boolean) : Route
     data class Todo(val id: String) : Route
     data class File(val id: String, val page: Long?) : Route
@@ -53,11 +55,14 @@ internal object Routes {
         val segments = path.removePrefix("/").split('/')
         val name = segments.getOrNull(1) ?: return null
         if (segments[0] == "m" && segments.size >= 4 && uuid.matches(name) && query == null) {
-            val ordinal = segments[3].toIntOrNull()?.takeIf { it > 0 && it.toString() == segments[3] } ?: return null
+            val position = segments[3]
             return when {
-                segments[2] == "source" && segments.size == 4 -> Route.Source(name, ordinal)
-                segments[2] == "table" && segments.size == 5 && Regex("[0-9a-f]{64}").matches(segments[4]) ->
-                    Route.Table(name, ordinal, segments[4])
+                segments[2] == "source" && segments.size == 4 -> position.toIntOrNull()
+                    ?.takeIf { it > 0 && it.toString() == position }?.let { Route.Source(name, it) }
+                segments[2] == "table" && segments.size == 5 &&
+                    Regex("[1-9][0-9]{0,9}(?:-[1-9][0-9]{0,9})?").matches(position) &&
+                    Regex("[0-9a-f]{64}").matches(segments[4]) ->
+                    Route.Table(name, TableSource(position, segments[4]))
                 else -> null
             }
         }
@@ -100,7 +105,7 @@ internal object Routes {
             Route.Files -> appendPath("files")
             is Route.Message -> appendPath("m").appendPath(route.id)
             is Route.Source -> appendPath("m").appendPath(route.reply).appendPath("source").appendPath(route.slot.toString())
-            is Route.Table -> appendPath("m").appendPath(route.message).appendPath("table").appendPath(route.ordinal.toString()).appendPath(route.digest)
+            is Route.Table -> appendPath("m").appendPath(route.message).appendPath("table").appendPath(route.source.lines).appendPath(route.source.digest)
             is Route.Mail -> appendPath("mail").appendPath(route.messageId)
                 .appendPath(if (route.historical) "revision" else "draft").appendPath(route.actionId)
             is Route.Todo -> appendPath("t").appendPath(route.id)
@@ -155,7 +160,10 @@ internal class Trail private constructor(routes: List<Route>) {
 
     fun leaf(page: Page) { routes = listOf(page.root) }
     fun follow(route: Route) { routes = routes + route }
-    fun resolve(route: Route) { routes = routes.dropLast(1) + route }
+    fun resolve(route: Route) {
+        val parent = routes.dropLast(1)
+        routes = if (route is Route.Message && parent.lastOrNull() == route) parent else parent + route
+    }
     fun back() {
         if (routes.size > 1) routes = routes.dropLast(1) else leaf(Page.Conversation)
     }

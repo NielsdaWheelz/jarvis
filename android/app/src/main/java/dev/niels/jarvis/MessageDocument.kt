@@ -47,12 +47,18 @@ private fun columnCount(line: String): Int {
 }
 internal val Node.children: Sequence<Node> get() = generateSequence(firstChild) { it.next }
 
+internal sealed interface TableSelection {
+    data class Open(val table: TableBlock) : TableSelection
+    data class Choose(val choices: List<Pair<TableSource, String?>>) : TableSelection
+    data object Missing : TableSelection
+}
+
 internal class MessageDocument(text: String) {
+    private val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
     val markers = mutableSetOf<Int>()
     val root: Node
-    val tables = linkedMapOf<TableBlock, Pair<Int, String>>()
+    val tables = linkedMapOf<TableBlock, Pair<Int, TableSource>>()
     init {
-        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
         root = parser.parse(normalized)
         val lines = normalized.split('\n')
         fun index(node: Node) {
@@ -60,12 +66,36 @@ internal class MessageDocument(text: String) {
             if (node is Link) sourceMarker.matchEntire(node.destination)?.groupValues?.get(1)?.toIntOrNull()?.let(markers::add)
             if (node is TableBlock) {
                 val spans = node.sourceSpans
-                val source = lines.subList(spans.first().lineIndex, spans.last().lineIndex + 1).joinToString("\n")
-                val hash = MessageDigest.getInstance("SHA-256").digest(source.toByteArray())
-                tables[node] = tables.size + 1 to hash.joinToString("") { "%02x".format(it) }
+                val first = spans.first().lineIndex
+                val after = spans.last().lineIndex + 1
+                val block = lines.subList(first, after).joinToString("\n")
+                val hash = MessageDigest.getInstance("SHA-256").digest(block.toByteArray())
+                tables[node] = tables.size + 1 to TableSource("${first + 1}-$after", hash.joinToString("") { "%02x".format(it) })
             }
             node.children.forEach(::index)
         }
         index(root)
+    }
+
+    fun resolve(source: TableSource): TableSelection {
+        if ('-' in source.lines) {
+            val table = tables.entries.find { it.value.second == source }?.key ?: return TableSelection.Missing
+            return TableSelection.Open(table)
+        }
+        val matches = tables.filterValues { it.second.digest == source.digest }.keys
+        if (matches.isEmpty()) return TableSelection.Missing
+
+        val lines = normalized.split('\n')
+        val spans = matches.first().sourceSpans
+        val block = lines.subList(spans.first().lineIndex, spans.last().lineIndex + 1).joinToString("\n", "\n", "\n")
+        val message = "\n$normalized\n"
+        if (matches.size == 1 && message.indexOf(block) == message.lastIndexOf(block))
+            return TableSelection.Open(matches.first())
+
+        return TableSelection.Choose(matches.map { table ->
+            val first = table.sourceSpans.first().lineIndex
+            val before = lines.subList(0, first).lastOrNull { it.isNotBlank() }?.trim()?.take(80)
+            tables.getValue(table).second to before
+        })
     }
 }

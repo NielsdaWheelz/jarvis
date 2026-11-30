@@ -4,7 +4,11 @@ const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const conversationRoute = new RegExp("^/(m|t)/(" + uuid + ")$");
 const mailRoute = new RegExp("^/mail/(" + uuid + ")/(revision|draft)/(" + uuid + ")$");
 const artifactRoute = /^\/artifacts\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\/([0-9a-f]{40}|[0-9a-f]{64}))?$/;
-const inspection = new RegExp("^/m/(" + uuid + ")/(source|table)/([1-9][0-9]*)(?:/([0-9a-f]{64}))?$");
+const sourceRoute = new RegExp("^/m/(" + uuid + ")/source/([1-9][0-9]*)$");
+const tableRoute = new RegExp("^/m/(" + uuid + ")/table/([1-9][0-9]{0,9}(?:-[1-9][0-9]{0,9})?)/([0-9a-f]{64})$");
+export function tablePath(message, lines, digest) {
+  return `/m/${message}/table/${lines}/${digest}`;
+}
 export function address(path) {
   if (!path) return null;
   const url = new URL(path, location.origin);
@@ -18,11 +22,11 @@ export function address(path) {
       if (pathname === "/artifacts") return { kind: "artifacts" };
       const view = artifactRoute.exec(pathname);
       if (view && view[1].length <= 64) return { kind: "view", slug: view[1], rev: view[2] };
-      const inspected = inspection.exec(pathname);
-      if (inspected && Number.isSafeInteger(Number(inspected[3])) &&
-          (inspected[2] === "table") === Boolean(inspected[4])) {
-        return { message: inspected[1], kind: inspected[2], number: Number(inspected[3]), digest: inspected[4] };
-      }
+      const source = sourceRoute.exec(pathname);
+      if (source && Number.isSafeInteger(Number(source[2])))
+        return { kind: "source", message: source[1], number: Number(source[2]) };
+      const table = tableRoute.exec(pathname);
+      if (table) return { kind: "table", message: table[1], lines: table[2], digest: table[3] };
     }
     const chat = conversationRoute.exec(pathname);
     if (chat) return { kind: chat[1] === "m" ? "message" : "todo", id: chat[2] };

@@ -251,10 +251,8 @@ internal class Drafts private constructor(private val context: Context) {
                 problem = null
             }
         } catch (error: Exception) {
-            // A manifest replacement can succeed before its readback fails.
-            withContext(NonCancellable + Dispatchers.IO) {
-                writes.withLock { reclaim(load() ?: before) }
-            }
+            val selected = checkNotNull(draft)
+            withContext(NonCancellable + Dispatchers.IO) { reclaim(selected) }
             throw error
         }
     }

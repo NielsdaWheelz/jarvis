@@ -72,11 +72,6 @@ class Edition(CatalogRecord):
     published_at: Annotated[str, AfterValidator(_utc_stamp)] | None
 
 
-def validate_current(slug: str, current: str, revisions: list[str]) -> None:
-    if current not in revisions or len(set(revisions)) != len(revisions):
-        raise ValueError(f"{slug} has an invalid current or duplicate edition")
-
-
 class PublishedWork(CatalogRecord):
     current: Revision
     editions: list[Edition]
@@ -92,7 +87,9 @@ class CatalogFile(CatalogRecord):
         if self.home is not None and self.home not in self.works:
             raise ValueError("selected home is missing from the catalog")
         for slug, work in self.works.items():
-            validate_current(slug, work.current, [item.rev for item in work.editions])
+            revisions = {edition.rev for edition in work.editions}
+            if work.current not in revisions or len(revisions) != len(work.editions):
+                raise ValueError(f"{slug} has an invalid current or duplicate edition")
         return self
 
 

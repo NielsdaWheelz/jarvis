@@ -27,6 +27,15 @@ the second checkout's four preliminary commits are preserved in
 `rehearsal-disposition/bootstrap-00318f3.bundle`, based on `a6760f6`.
 record disposal when the rehearsal wrapper's open-user check clears.
 
+two receipt-list checkouts at `49c01fa` also remain on macbook.
+`rehearsal-_1kz5flr/checkout` was the failed trial and
+`rehearsal-pz01jawe/checkout` was the passing trial. both disposable
+containers were removed. at 05:44 utc on 2026-11-30, the rehearsal wrapper
+still found open handles from the docker desktop vm on both checkouts.
+retry scoped removal when the handles clear. the receipts are under
+`~/.local/state/jarvis/simplification/1085a37/receipt-list/` in
+`scratch-cleanup.json` and `coordinator-cleanup.json`.
+
 resolved when a read-only inventory establishes each named resource's current
 status, any remaining disposable resources are removed through scoped operational
 cleanup, and disposition is recorded. preserve canonical application state and

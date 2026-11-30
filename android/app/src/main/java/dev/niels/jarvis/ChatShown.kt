@@ -49,6 +49,16 @@ internal class ChatMessage(val json: JSONObject) {
     val id get() = stamp.id
     private val source = json.getString("source")
     val owner = json.getString("role") == "owner"
+    val systemAuthor = json.string("display_author") == "system"
+    val speaker = if (systemAuthor) "system" else if (owner) "you" else "jarvis"
+    val systemStatus = when (json.string("system_status")) {
+        "reply_unpublished" -> "system · reply could not be published"
+        "processing_paused" -> "system · processing paused"
+        "delivery_unknown" -> "system · delivery unconfirmed"
+        "turn_failed" -> "system · turn failed"
+        "turn_stopped" -> "system · turn stopped"
+        else -> null
+    }
     val tracked = json.getString("role") == "assistant" && source != "native_progress"
     val terminal = source == "native_final" || source == "native_failure"
 }

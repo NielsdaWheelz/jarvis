@@ -1120,6 +1120,8 @@ a {
 #messages > [data-role="owner"] > .stamp time { margin-inline-start: 0; }
 #messages > [data-role="owner"] > .chat-markdown { grid-area: 1 / 2; color: var(--hand); }
 #messages > [data-role="owner"] > .things { grid-area: 2 / 2; }
+#messages > [data-role="owner"] > .system-status { grid-column: 2; }
+.system-author { margin-inline-end: .5em; }
 #messages > [data-role="owner"] > .chat-markdown:empty + .things { grid-row: 1; margin-block-start: 0; }
 /* the owner's hand has its own ink. what the owner quotes or pastes is not in it */
 #messages > [data-role="owner"] > .chat-markdown a[href] { color: inherit; text-decoration-color: currentColor; }

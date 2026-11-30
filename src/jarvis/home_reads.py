@@ -28,6 +28,7 @@ from jarvis.mail_revisions import (
     read_verified_compose,
     unavailable_revision,
 )
+from jarvis.native_protocol import FINAL_CONTENT_REJECTED
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_history import PROPOSAL_REVISIONS
 from jarvis.workspace_write_models import FrozenDiscard, FrozenWorkspaceWrite
@@ -77,6 +78,17 @@ _MESSAGES = f"""
 SELECT m.id,
        CASE WHEN m.source='workspace_block' THEN 'assistant' ELSE m.role END AS role,
        m.source, {_CHAT_TIME} AS at, m.text,
+       m.home->>'display_author' AS display_author,
+       CASE WHEN m.role='owner' AND m.route_owner='main'
+                 AND m.processing_parked_at IS NOT NULL THEN
+           CASE WHEN m.trace->>'failure_code'=:content_rejected
+                     OR m.trace->'reply_unpublished'='true'::jsonb
+                THEN 'reply_unpublished' ELSE 'processing_paused' END
+         WHEN t.state='unknown' AND t.result->>'status'='unknown'
+              THEN 'delivery_unknown'
+         WHEN t.state='settled' AND t.result->>'status'='failed' THEN 'turn_failed'
+         WHEN t.state='settled' AND t.result->>'status'='cancelled' THEN 'turn_stopped'
+       END AS system_status,
        CASE WHEN b.id IS NOT NULL THEN jsonb_build_object(
          'id', b.id, 'revision', b.revision, 'product', b.product,
          'operation', b.operation, 'reason', b.reason, 'recorded_state', b.state,
@@ -117,6 +129,8 @@ SELECT m.id,
              AND f.origin_message_id = m.id
        ), '[]') AS files
 FROM message m
+LEFT JOIN agy_chat_turn t ON m.role='owner' AND m.route_owner='antigravity_personal'
+ AND t.app_turn_id=m.id AND t.conversation_id=m.source_conversation_id
 LEFT JOIN workspace_block b ON b.id=m.id
 LEFT JOIN action saved
   ON m.role='assistant' AND m.source IN ('native_final','native_failure')
@@ -363,6 +377,7 @@ async def conversation_page(
             "scope": scope,
             "at": at,
             "id": identifier,
+            "content_rejected": FINAL_CONTENT_REJECTED,
             "mail_implementation": WORKSPACE_MAIL_IMPLEMENTATION,
             "editor_epoch": str(editor_epoch) if editor_epoch else None,
         },
@@ -450,6 +465,7 @@ async def visible_messages(
         {
             "scope": scope,
             "ids": identifiers,
+            "content_rejected": FINAL_CONTENT_REJECTED,
             "mail_implementation": WORKSPACE_MAIL_IMPLEMENTATION,
             "editor_epoch": str(editor_epoch) if editor_epoch else None,
         },

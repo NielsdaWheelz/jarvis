@@ -6,7 +6,7 @@ import logging
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from llm_agent_kernel import CancellationToken, NativeDefect
 from provider_runtime.agent_runtime import (
@@ -14,7 +14,16 @@ from provider_runtime.agent_runtime import (
     AgentQuotaExhausted,
     codex_wire_request_fit,
 )
-from sqlalchemy import ColumnElement, RowMapping, case, func, literal, select, update
+from sqlalchemy import (
+    ColumnElement,
+    RowMapping,
+    case,
+    func,
+    insert,
+    literal,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.codex_config import NATIVE_ROUTES
@@ -26,12 +35,13 @@ from jarvis.db import (
     proven_native_delivery,
 )
 from jarvis.messages import (
+    UNPUBLISHED_REPLY_SOURCE,
+    append_waking_input,
     latest_control,
     native_fault_retry_used,
     native_retry_evidence,
     queue_native_retry,
 )
-from jarvis.native_failure_notice import record_parking_notice
 from jarvis.native_journal import (
     SealedNativeTurn,
     lock_native_attempt,
@@ -43,7 +53,7 @@ from jarvis.native_protocol import (
     RenderedTerminal,
 )
 from jarvis.native_publication import publish_product
-from jarvis.ownership import Database, lock_conversation
+from jarvis.ownership import Database, lock_conversation, memory_is_admitted
 
 if TYPE_CHECKING:
     from provider_runtime.agent_runtime.neon_control import NeonFirstSampleRefusal
@@ -267,6 +277,7 @@ async def _fail_inputs(
     attempt_id: str | None,
     route: str | None = None,
     continuation: Literal["capacity", "full"] | None = None,
+    reply_unpublished: bool = False,
 ) -> None:
     """Reserve one new execution, or wait for capacity without taking it."""
     parked: dict[UUID, RowMapping] = {}
@@ -307,6 +318,10 @@ async def _fail_inputs(
         else:
             failure = reason
         trace = {**row["trace"], "failure_code": failure}
+        if reply_unpublished:
+            trace["reply_unpublished"] = True
+        else:
+            trace.pop("reply_unpublished", None)
         if attempt_id is not None:
             trace["native_attempt_id"] = attempt_id
         trace.pop("waiting_action_ids", None)
@@ -321,13 +336,17 @@ async def _fail_inputs(
                 trace=trace,
             )
         )
-    await record_parking_notice(
-        connection,
-        scope=owner.scope_id,
-        origins=tuple(parked),
-        reason=reason,
-        timestamp=timestamp,
-        attempt_id=attempt_id,
+    await connection.execute(
+        insert(message).values(
+            id=uuid4(),
+            role="host",
+            source="native_failure",
+            source_conversation_id=owner.scope_id,
+            text="native processing paused",
+            processed_at=timestamp,
+            memory_admitted=memory_is_admitted(connection),
+            trace={"native_attempt_id": attempt_id} if attempt_id is not None else {},
+        )
     )
 
 
@@ -659,6 +678,8 @@ async def fail_native_product(
             return ProductSettlement()
         if attempt["terminal_at"] is None:
             raise NativeDefect("provider failure settlement requires its original seal")
+        status = "failed" if inputs else "stale"
+        product: dict[str, object] = {"status": status, "reason": reason}
         if attempt["recovery_pending"]:
             await _fail_inputs(
                 connection,
@@ -666,15 +687,46 @@ async def fail_native_product(
                 inputs,
                 reason,
                 attempt_id=attempt_id,
+                reply_unpublished=content_error is not None,
             )
-        status = "failed" if inputs else "stale"
+            followup_inputs = tuple(
+                identifier
+                for identifier, row in inputs.items()
+                if row["source"] != UNPUBLISHED_REPLY_SOURCE
+            )
+            if content_error is not None and followup_inputs:
+                parent = (
+                    await connection.execute(
+                        select(native_input_delivery.c.message_id)
+                        .where(
+                            native_input_delivery.c.attempt_id == attempt["id"],
+                            native_input_delivery.c.message_id.in_(followup_inputs),
+                        )
+                        .order_by(native_input_delivery.c.ordinal)
+                        .limit(1)
+                    )
+                ).scalar_one()
+                event = await append_waking_input(
+                    connection,
+                    role="host",
+                    source=UNPUBLISHED_REPLY_SOURCE,
+                    text="the final response could not be published",
+                    source_conversation_id=owner.scope_id,
+                    source_message_id=attempt_id,
+                    created_at=timestamp,
+                    parent_request_id=parent,
+                )
+                product["followup_input"] = {
+                    "id": str(event.message.id),
+                    "affected_input_ids": sorted(map(str, followup_inputs)),
+                }
         await connection.execute(
             update(native_attempt)
             .where(native_attempt.c.id == attempt["id"])
             .values(
                 fenced_at=attempt["fenced_at"] or timestamp,
                 recovery_pending=False,
-                product_outcome={"status": status, "reason": reason},
+                product_outcome=product,
             )
         )
         return ProductSettlement(

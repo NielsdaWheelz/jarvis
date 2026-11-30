@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -60,17 +61,18 @@ from jarvis.native_journal import PostgresNativeJournal, dispatch_reply
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
     Answered,
-    Failed,
+    ExternalReconciliationWait,
     JarvisTerminal,
     Partial,
     render_terminal,
 )
-from jarvis.native_publication import publish_product
+from jarvis.native_publication import NativeContentDefect, publish_product
 from jarvis.ownership import Database, lock_conversation
 
 if TYPE_CHECKING:
     from jarvis.native_runtime import NativeInputs, NativeRunner
 
+LOGGER = logging.getLogger(__name__)
 _PERMISSION_SECONDS = 120
 ACP_REQUEST_SCHEMA = "jarvis-interactive-request.v1"
 HOST_CONFIG = Path("/etc/jarvis/antigravity-personal.json")
@@ -255,7 +257,14 @@ async def resolve_unknown(
                             agy_chat_turn.c.conversation_id == scope,
                             agy_chat_turn.c.state == "queued",
                         )
-                        .values(state="settled", result={"status": "cancelled"})
+                        .values(
+                            state="settled",
+                            result={
+                                "status": "cancelled",
+                                "response_id": None,
+                                "input_outcomes": [],
+                            },
+                        )
                         .returning(agy_chat_turn.c.app_turn_id)
                     )
                 )
@@ -267,6 +276,19 @@ async def resolve_unknown(
                 .where(message.c.id.in_(queued))
                 .values(request_state="stopped", processed_at=func.now())
             )
+        await connection.execute(
+            update(message)
+            .where(
+                message.c.id == turn_id,
+                message.c.source_conversation_id == scope,
+                message.c.role == "owner",
+                message.c.route_owner == "antigravity_personal",
+                message.c.request_state == "waiting",
+                message.c.wait_reason == "configuration",
+                message.c.processing_parked_at.is_(None),
+            )
+            .values(request_state="stopped", wait_reason=None, processed_at=func.now())
+        )
         await connection.execute(
             update(agy_chat_turn)
             .where(agy_chat_turn.c.app_turn_id == turn_id)
@@ -298,6 +320,7 @@ def turn_owns_attempt() -> ColumnElement[bool]:
             turn.conversation_id == attempt.conversation_id,
             message.c.source_conversation_id == turn.conversation_id,
             message.c.route_owner == "antigravity_personal",
+            message.c.role == "owner",
             delivery.mode == "interactive",
             attempt.request_fingerprint == turn.request_digest,
             attempt.request
@@ -354,7 +377,10 @@ async def run_owner_chat(runner: NativeRunner, cancellation: CancellationToken) 
     owner = runner.owner
     async with owner.database.begin() as connection:
         await lock_conversation(connection, owner.scope_id)
-        if await connection.scalar(latest_control(owner.scope_id)) == "pause":
+        if (
+            cancellation.cancelled
+            or await connection.scalar(latest_control(owner.scope_id)) == "pause"
+        ):
             return False
         if (
             await connection.scalar(
@@ -516,18 +542,22 @@ async def run_owner_chat(runner: NativeRunner, cancellation: CancellationToken) 
     finally:
         cancelled.cancel()
         await asyncio.gather(cancelled, return_exceptions=True)
-    if adapter.detached_before_arm:
+    if adapter.deferred_before_arm or (
+        result.status == "cancelled" and cancellation.cancelled
+    ):
         async with owner.database.begin() as connection:
             await lock_conversation(connection, owner.scope_id)
-            await connection.execute(
+            deferred = await connection.scalar(
                 update(agy_chat_turn)
                 .where(
                     agy_chat_turn.c.app_turn_id == item.id,
                     agy_chat_turn.c.state == "prepared",
                 )
                 .values(state="queued")
+                .returning(agy_chat_turn.c.app_turn_id)
             )
-        return False
+        if deferred is not None:
+            return False
     await settle(runner, item.id, result)
     await runner.memory.publish()
     return True
@@ -553,55 +583,68 @@ async def settle(
             .mappings()
             .one()
         )
-        if turn["state"] in ("settled", "unknown"):
+        if turn["state"] not in ("prepared", "possibly_sent"):
             return
-        if turn["attempt_id"] is not None and not turn["owns_attempt"]:
-            raise NativeDefect("subscriber turn does not own its native attempt")
-        row = (
-            (await connection.execute(select(message).where(message.c.id == turn_id)))
-            .mappings()
-            .one()
-        )
-        final = result.value
-        if not isinstance(final, JarvisTerminal):
-            explanation = {
-                "unknown": (
-                    "connection lost. agy may have acted. "
-                    "check the recorded results before retrying."
-                ),
-                "cancelled": "the agy turn stopped.",
-                "failed": "agy could not finish this turn.",
-            }[result.status]
-            final = JarvisTerminal(
-                response=Failed(
-                    type="failed",
-                    explanation=explanation,
-                    present=None,
-                    artifact_links=[],
-                ),
-                sources=[],
-                input_outcomes=[],
-            )
-        if result.status != "completed":
-            await cancel_unentered_actions(connection, (turn_id,), datetime.now(UTC))
         claim = turn["attempt_id"]
-        # A prompt blocked before issuance has no native attempt or tool evidence.
-        product_attempt = str(claim or turn_id)
-        rendered = render_terminal(final)
-        outcomes, response_id = await publish_product(
-            connection,
-            owner,
-            product_attempt,
-            {turn_id: row},
-            final,
-            rendered,
-            workspace=runner.workspace,
-            interactive=True,
-        )
+        if claim is not None and not turn["owns_attempt"]:
+            raise NativeDefect("subscriber turn does not own its native attempt")
+        status, failure = result.status, result.failure
+        outcomes: list[dict[str, object]] = []
+        response_id = None
+        if status == "completed":
+            final = result.value
+            if claim is None or not isinstance(final, JarvisTerminal):
+                raise NativeDefect("completed subscriber turn lacks its armed finish")
+            row = (
+                (
+                    await connection.execute(
+                        select(message).where(message.c.id == turn_id)
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            try:
+                async with connection.begin_nested():
+                    outcomes, response_id = await publish_product(
+                        connection,
+                        owner,
+                        str(claim),
+                        {turn_id: row},
+                        final,
+                        render_terminal(final),
+                        workspace=runner.workspace,
+                        interactive=True,
+                    )
+            except NativeContentDefect:
+                status, failure = "failed", "product_content_rejected"
+                LOGGER.warning(
+                    "subscriber publication failed: attempt=%s reason=%s",
+                    claim,
+                    failure,
+                )
+        if status != "completed":
+            now = datetime.now(UTC)
+            await cancel_unentered_actions(connection, (turn_id,), now)
+            unknown = status == "unknown"
+            await connection.execute(
+                update(message)
+                .where(
+                    message.c.id == turn_id,
+                    message.c.source_conversation_id == owner.scope_id,
+                    message.c.role == "owner",
+                    message.c.route_owner == "antigravity_personal",
+                )
+                .values(
+                    request_state="waiting" if unknown else "stopped",
+                    wait_reason="configuration" if unknown else None,
+                    processed_at=None if unknown else now,
+                )
+            )
         result_record = {
-            "status": result.status,
+            "status": status,
             "response_id": response_id,
-            "failure": result.failure,
+            "failure": failure,
             "input_outcomes": outcomes,
         }
         if claim is not None:
@@ -624,7 +667,7 @@ async def settle(
             update(agy_chat_turn)
             .where(agy_chat_turn.c.app_turn_id == turn_id)
             .values(
-                state="unknown" if result.status == "unknown" else "settled",
+                state="unknown" if status == "unknown" else "settled",
                 stop_reason=result.stop_reason,
                 result=result_record,
             )
@@ -643,7 +686,7 @@ class ChatTurn:
     ) -> None:
         self.runner = runner
         self.stop = asyncio.Event()
-        self.detached_before_arm = False
+        self.deferred_before_arm = False
         self.owner = runner.owner
         self.item = item
         self.submission_id = cast(str, item.source_message_id)
@@ -739,15 +782,15 @@ class ChatTurn:
                     agy_chat_turn.c.app_turn_id == self.item.id
                 )
             )
+            if state != "prepared":
+                raise NativeDefect("subscriber turn no longer has dispatch authority")
             if (
-                state != "prepared"
-                or self.checkpoint.cancellation.cancelled
+                self.checkpoint.cancellation.cancelled
+                or not self.runner.owner_attached()
                 or await connection.scalar(latest_control(scope)) == "pause"
             ):
-                raise NativeDefect("subscriber turn no longer has dispatch authority")
-            if not self.runner.owner_attached():
-                self.detached_before_arm = True
-                raise NativeDefect("owner detached before subscriber prompt")
+                self.deferred_before_arm = True
+                raise NativeDefect("subscriber prompt deferred before submission")
             if self.binding is None:
                 binding_id = uuid4()
                 await connection.execute(
@@ -912,8 +955,6 @@ class ChatTurn:
     async def validate_finish(self, arguments: dict[str, object]) -> JarvisTerminal:
         final = JarvisTerminal.from_seal(NATIVE_OUTPUT_NAME, arguments)
         references = {item.input_id for item in final.input_outcomes}
-        if references != {str(self.item.id)}:
-            raise ValueError("finish must account for exactly its owner message")
         references.update(item.request_id for item in final.sources)
         if (present := getattr(final.response, "present", None)) is not None:
             references.add(present.request_id)
@@ -925,8 +966,22 @@ class ChatTurn:
             references.add(response.todo_result.request_id)
         if references - {str(self.item.id)}:
             raise ValueError("finish references a different request")
+        async with self.owner.database.connect() as connection:
+            delivered = await connection.scalar(
+                select(agy_chat_turn.c.app_turn_id).where(
+                    agy_chat_turn.c.app_turn_id == self.item.id,
+                    agy_chat_turn.c.conversation_id == self.owner.scope_id,
+                    agy_chat_turn.c.attempt_id == self.attempt_id,
+                    turn_owns_attempt(),
+                )
+            )
+        if delivered is None:
+            raise ValueError("finish requires the delivered owner input")
         actions = {
-            UUID(ref) for item in final.input_outcomes for ref in item.action_refs
+            UUID(ref)
+            for item in final.input_outcomes
+            if isinstance(item, ExternalReconciliationWait)
+            for ref in item.action_refs
         }
         if (
             isinstance(response, Answered | Partial)

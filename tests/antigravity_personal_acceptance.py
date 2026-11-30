@@ -309,7 +309,12 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("answer to start", history)
                     self.assertIn("answer to resume", history)
                     self.assertIn("answer to ask first", history)
-                    self.assertIn("agy may have acted", history)
+                    lost = next(
+                        item
+                        for item in json.loads(history)["items"]
+                        if item["text"] == "lose the connection"
+                    )
+                    self.assertEqual(lost["system_status"], "delivery_unknown")
                     self.assertNotIn("must never show", history)
                     self.assertNotIn("answer to wait", history)
 

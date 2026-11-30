@@ -151,8 +151,6 @@ for line in sys.stdin:
                 {
                     "input_id": turn_id,
                     "disposition": "complete",
-                    "wait_reason": None,
-                    "action_refs": [],
                 }
             ],
         }

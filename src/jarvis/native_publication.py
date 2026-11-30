@@ -41,7 +41,8 @@ from jarvis.messages import (
 from jarvis.native_journal import lock_native_attempt
 from jarvis.native_protocol import (
     Answered,
-    InputOutcome,
+    ExternalReconciliationWait,
+    InputDisposition,
     JarvisNativeMessage,
     JarvisTerminal,
     Partial,
@@ -415,11 +416,8 @@ async def publish_product(
     # The native final consumes its delivered event. Only an explicit
     # continuation can ask the scheduler to open it again.
     for identifier in inputs.keys() - statuses.keys():
-        statuses[identifier] = InputOutcome(
-            input_id=str(identifier),
-            disposition="complete",
-            wait_reason=None,
-            action_refs=[],
+        statuses[identifier] = InputDisposition(
+            input_id=str(identifier), disposition="complete"
         )
     timestamp = datetime.now(UTC)
     conclusion_id = uuid4() if rendered.content is not None else None
@@ -508,17 +506,17 @@ async def publish_product(
             "waiting": "waiting",
             "stop": "stopped",
         }[disposition.disposition]
+        wait_reason = (
+            None
+            if isinstance(disposition, InputDisposition)
+            else disposition.wait_reason
+        )
         if interactive and state == "pending":
             state = "waiting"
-            disposition = InputOutcome(
-                input_id=str(identifier),
-                disposition="waiting",
-                wait_reason="owner_input",
-                action_refs=[],
-            )
-        refs: set[UUID] = set(map(UUID, disposition.action_refs))
-        wait_reason = disposition.wait_reason
-        if wait_reason == "external_reconciliation":
+            wait_reason = "owner_input"
+        refs: set[UUID] = set()
+        if isinstance(disposition, ExternalReconciliationWait):
+            refs = set(map(UUID, disposition.action_refs))
             component = await causal_component_ids(connection, (identifier,))
             actions = (
                 (
@@ -533,7 +531,7 @@ async def publish_product(
                 .all()
             )
             by_id = {item["id"]: item for item in actions}
-            if not refs or not refs.issubset(by_id):
+            if not refs.issubset(by_id):
                 raise NativeContentDefect("waiting disposition named a foreign action")
             # A delayed outcome may already have been published while main
             # was finishing. Its own event carries this causal continuation.

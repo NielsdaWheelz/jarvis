@@ -169,9 +169,10 @@ async def owed_messages(connection: AsyncConnection, scope: str) -> list[UUID]:
     return list(ids)
 
 
-async def _new_state(
+async def conversation_attention(
     connection: AsyncConnection, scope: str, ids: list[UUID]
-) -> tuple[list[UUID], int]:
+) -> Record:
+    owed = await owed_messages(connection, scope)
     row = (
         await connection.execute(
             text(f"""
@@ -185,7 +186,7 @@ async def _new_state(
             {"scope": scope, "ids": ids},
         )
     ).one()
-    return row.ids, row.total
+    return dict(new=row.ids, new_total=row.total, owed=owed, owed_total=len(owed))
 
 
 async def shown_totals(connection: AsyncConnection, scope: str) -> dict[str, int]:
@@ -295,9 +296,8 @@ def _dated_workspace_block(block: Record | None) -> Record | None:
 
 
 def _source_metadata(
-    row: Record, grant: WorkspaceEnrollment | None
+    slots: object, grant: WorkspaceEnrollment | None
 ) -> list[Record] | None:
-    slots = row["sources"]
     if slots is None:
         return None
     if not isinstance(slots, list):
@@ -333,14 +333,25 @@ async def source_slot(
     )
 
 
-async def conversation(
+def _chat_item(
+    row: RowMapping, proposals: list[Record], grant: WorkspaceEnrollment | None
+) -> Record:
+    return {
+        **row,
+        "workspace_block": _dated_workspace_block(row["workspace_block"]),
+        "sources": _source_metadata(row["sources"], grant),
+        "proposals": proposals,
+    }
+
+
+async def conversation_page(
     connection: AsyncConnection,
     scope: str,
-    before: str | None,
+    before: str | None = None,
     *,
     editor_epoch: UUID | None = None,
     source_grant: WorkspaceEnrollment | None = None,
-) -> Record:
+) -> tuple[list[Record], str | None]:
     at, identifier = _cursor(before) if before is not None else (None, None)
     result = await connection.execute(
         text(
@@ -356,28 +367,15 @@ async def conversation(
             "editor_epoch": str(editor_epoch) if editor_epoch else None,
         },
     )
-    rows = [dict(row) for row in result.mappings()]
+    rows = result.mappings().all()
     page = rows[:50]
     before = None
     if len(rows) > 50:
         last = page[-1]
         before = f"{last['at'].isoformat()}~message~{last['id']}"
-    ids = [item["id"] for item in page]
-    proposals = await _proposals(connection, scope, ids)
-    for item in page:
-        item["workspace_block"] = _dated_workspace_block(item["workspace_block"])
-        item["sources"] = _source_metadata(item, source_grant)
-        item["proposals"] = proposals[item["id"]]
-    owed = await owed_messages(connection, scope)
-    new, new_total = await _new_state(connection, scope, ids)
-    return {
-        "items": page[::-1],
-        "next_before": before,
-        "new": new,
-        "new_total": new_total,
-        "owed": owed,
-        "owed_total": len(owed),
-    }
+    proposals = await _proposals(connection, scope, [row["id"] for row in page])
+    items = [_chat_item(row, proposals[row["id"]], source_grant) for row in page]
+    return items[::-1], before
 
 
 async def todo_results(
@@ -460,12 +458,7 @@ async def visible_message(
     if row is None:
         return None
     proposals = await _proposals(connection, scope, [identifier])
-    return {
-        **row,
-        "workspace_block": _dated_workspace_block(row["workspace_block"]),
-        "sources": _source_metadata(dict(row), source_grant),
-        "proposals": proposals[identifier],
-    }
+    return _chat_item(row, proposals[identifier], source_grant)
 
 
 async def artifact_discussion(

@@ -54,7 +54,7 @@ from jarvis.db import (
     native_input_delivery,
     native_invocation,
 )
-from jarvis.home_reads import conversation
+from jarvis.home_reads import conversation_page
 from jarvis.messages import StoredMessage, cancel_unentered_actions, latest_control
 from jarvis.native_journal import PostgresNativeJournal, dispatch_reply, publish_product
 from jarvis.native_protocol import (
@@ -840,8 +840,7 @@ class ChatTurn:
             if call.arguments:
                 raise ValueError("jarvis_history takes no arguments")
             async with self.owner.database.connect() as connection:
-                view = await conversation(connection, self.owner.scope_id, None)
-            items = cast(list[dict[str, object]], view["items"])
+                items, _ = await conversation_page(connection, self.owner.scope_id)
             records = jsonable_encoder(items[-12:])
             return {
                 "content": [

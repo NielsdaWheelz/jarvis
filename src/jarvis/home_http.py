@@ -39,7 +39,8 @@ from jarvis.home_pages import (
 from jarvis.home_reads import (
     artifact_discussion,
     clear_shown,
-    conversation,
+    conversation_attention,
+    conversation_page,
     mail_revision,
     record_shown,
     shown_totals,
@@ -302,13 +303,13 @@ def create_home_app(
                 await conn.execute(
                     text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 )
-                result = await conversation(
-                    conn,
-                    scope,
-                    before,
-                    editor_epoch=editor_epoch,
-                    source_grant=grant,
+                items, next_before = await conversation_page(
+                    conn, scope, before, editor_epoch=editor_epoch, source_grant=grant
                 )
+                attention = await conversation_attention(
+                    conn, scope, [item["id"] for item in items]
+                )
+                result = {"items": items, "next_before": next_before, **attention}
         except ValueError as exc:
             raise HTTPException(422, "invalid cursor") from exc
         if before is None:

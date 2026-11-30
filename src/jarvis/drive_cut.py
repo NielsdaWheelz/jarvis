@@ -1,12 +1,9 @@
 """Verified, one-time mapping of stopped attachment custody into Drive."""
 
-from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
-
-from jarvis._atomic_json import read_private_json
 
 DRIVE_CUSTODY_SCHEMA = "0027"
 DriveIdentifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,255}$")]
@@ -75,35 +72,3 @@ class DriveCutManifest(BaseModel):
         if self.parent in files:
             raise ValueError("attachment destination cannot be the import folder")
         return self
-
-
-def load_stopped_drive_map(
-    inventory: Path, *, spool: Path, google_state: Path
-) -> DriveCutManifest:
-    """Bind the conserved bytes and selected subject before applying any DDL."""
-    from hashlib import file_digest
-
-    document = read_private_json(inventory)
-    grant = read_private_json(google_state)
-    manifest = DriveCutManifest.model_validate(document)
-    if (
-        grant is None
-        or grant.get("status") != "connected"
-        or grant.get("subject") != manifest.subject
-    ):
-        raise ValueError("attachment map belongs to another google subject")
-    for item in manifest.entries:
-        if item.prior_state != "pending":
-            continue
-        source = spool / f"{item.source_uuid}.{item.sha256}"
-        try:
-            with source.open("rb") as stream:
-                matches = (
-                    source.stat().st_size == item.size
-                    and file_digest(stream, "sha256").hexdigest() == item.sha256
-                )
-        except OSError:
-            matches = False
-        if not matches:
-            raise ValueError(f"attachment {item.source_uuid} spool bytes do not match")
-    return manifest

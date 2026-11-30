@@ -23,12 +23,6 @@ from memory_snapshot import (
     row_inventory,
     schema_inventory,
 )
-from one_main_snapshot import (
-    CONVERTED_WORK_ROWS,
-    WORK_COLUMNS,
-    cut_inventory,
-    stopped_workspace_grant,
-)
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
@@ -38,7 +32,6 @@ from jarvis.db import (
     create_engine,
     normalize_database_url,
 )
-from jarvis.drive_cut import DRIVE_CUSTODY_SCHEMA, load_stopped_drive_map
 from jarvis.owner_gmail_state import (
     owner_gmail_directory,
     read_editor_stamp,
@@ -50,8 +43,6 @@ ROOT = Path("/opt/jarvis")
 STATE = Path("/var/lib/jarvis")
 DECLARATIONS = Path("/etc/jarvis")
 POSTGRES_BIN = Path("/usr/lib/postgresql/16/bin")
-SHOWN_CUT = (DRIVE_CUSTODY_SCHEMA, "0028")
-ONE_MAIN_CUT = ("0028", "0029")
 
 
 def require(condition, reason):
@@ -191,263 +182,6 @@ async def inventory(conn, scope):
     }
 
 
-async def require_phone_cut(conn, facts, original):
-    require(
-        {k: v for k, v in facts.items() if k not in {"tables", "schema"}}
-        == {k: v for k, v in original.items() if k not in {"tables", "schema"}},
-        "phone cut changed database identity, grants, sequences, or canonical control",
-    )
-    changed = {"public.alembic_version", "public.home_notice"}
-    require(
-        {k: v for k, v in facts["tables"].items() if k not in changed}
-        == {k: v for k, v in original["tables"].items() if k not in changed}
-        and await row_inventory(
-            conn,
-            """(SELECT id,kind,message_id,action_id,created_at,
-                       provider_id AS discord_message_id FROM public.home_notice)""",
-            "1",
-        )
-        == original["tables"]["public.home_notice"],
-        "phone cut changed existing rows or notice delivery identities",
-    )
-    require(
-        await conn.scalar(
-            text("""
-            SELECT EXISTS(SELECT FROM pg_constraint
-                WHERE conrelid='home_notice'::regclass
-                  AND conname='ck_home_notice_provider' AND convalidated)
-            AND EXISTS(SELECT FROM pg_indexes WHERE schemaname='public'
-                AND indexname='ix_home_notice_pending'
-                AND indexdef LIKE '%WHERE (provider_id IS NULL)')
-            AND has_column_privilege(
-                'jarvis_runtime', 'home_notice', 'provider', 'UPDATE')
-            AND has_column_privilege(
-                'jarvis_runtime', 'home_notice', 'provider_id', 'UPDATE')
-            AND NOT has_column_privilege(
-                'jarvis_runtime', 'home_notice', 'kind', 'UPDATE')
-            AND NOT EXISTS(SELECT FROM home_notice
-                WHERE (provider_id IS NOT NULL AND provider IS DISTINCT FROM 'discord')
-                   OR (provider_id IS NULL AND kind <> 'reply'))
-        """)
-        ),
-        "converted notice provider, pending rows or grants differ from the stopped cut",
-    )
-
-
-async def shown_target_facts(conn, facts, original):
-    require(
-        {k: v for k, v in facts.items() if k not in {"tables", "schema"}}
-        == {k: v for k, v in original.items() if k not in {"tables", "schema"}},
-        "shown cut changed database identity, roles, sequences, or canonical control",
-    )
-    added = {"public.alembic_version", "public.owner_shown"}
-    require(
-        {k: v for k, v in facts["tables"].items() if k not in added}
-        == {k: v for k, v in original["tables"].items() if k not in added},
-        "shown cut changed existing rows",
-    )
-    require(
-        await conn.scalar(
-            text("""
-                SELECT NOT EXISTS (
-                    SELECT FROM message m LEFT JOIN owner_shown s ON m.id = s.message_id
-                    WHERE (m.role = 'assistant') <> (s.message_id IS NOT NULL)
-                       OR s.via <> 'cutover'
-                )
-                AND (SELECT count(DISTINCT shown_at) <= 1 FROM owner_shown)
-                AND has_table_privilege('jarvis_runtime', 'owner_shown', 'SELECT')
-                AND has_table_privilege('jarvis_runtime', 'owner_shown', 'INSERT')
-                AND NOT has_table_privilege('jarvis_runtime', 'owner_shown',
-                                            'DELETE,TRUNCATE')
-                AND NOT has_any_column_privilege(
-                    'jarvis_runtime', 'owner_shown', 'UPDATE')
-                AND NOT EXISTS (
-                    SELECT FROM pg_roles WHERE rolname = 'jarvis_backup'
-                      AND (NOT has_table_privilege(oid, 'owner_shown', 'SELECT')
-                        OR has_table_privilege(oid, 'owner_shown', 'DELETE,TRUNCATE')
-                        OR has_any_column_privilege(
-                            oid, 'owner_shown', 'INSERT,UPDATE'))
-                )
-            """)
-        ),
-        "shown cut needs a complete cutover batch and the receipt grants",
-    )
-    # Each migration supplies its own transaction time. The qualified batch
-    # compares only receipt identity and kind and checks its shared time above.
-    return {
-        **facts,
-        "tables": {
-            **facts["tables"],
-            "public.owner_shown": await row_inventory(
-                conn, "(SELECT message_id, via FROM public.owner_shown)", "1"
-            ),
-        },
-    }
-
-
-async def workspace_obligations(conn, state):
-    """Inventory exact stopped predecessor obligations without entering an executor."""
-    rows = await conn.execute(
-        text("""
-        SELECT 'action' AS kind, id::text AS id, tool_name AS operation, status
-        FROM action
-        WHERE status IN ('queued','awaiting_approval','executing','uncertain')
-          AND (tool_name LIKE 'gmail.%' OR tool_name LIKE 'calendar.%'
-               OR tool_name IN ('events.configure','attachment.retain'))
-        UNION ALL
-        SELECT 'paid_read', position, contract->>'tool_id', state
-        FROM read_position
-        WHERE state <> 'completed' AND contract->>'replay_policy' = 'BilledOnce'
-          AND (contract->>'tool_id' LIKE 'gmail.%'
-               OR contract->>'tool_id' LIKE 'calendar.%'
-               OR contract->>'tool_id' IN ('attachment.retain','events.status'))
-        UNION ALL
-        SELECT 'attempt', id::text, 'native', 'unsealed' FROM native_attempt
-        WHERE product_outcome IS NULL AND
-              (fenced_at IS NULL OR recovery_pending OR terminal_at IS NOT NULL)
-        UNION ALL
-        SELECT 'import', id::text, 'attachment.retain', state FROM attachment
-        WHERE source->>'kind'='gmail' AND state='pending'
-        ORDER BY 1,2
-    """)
-    )
-    obligations = [dict(row) for row in rows.mappings()]
-    if any(
-        r["operation"] == "gmail.send_draft" and r["status"] == "uncertain"
-        for r in obligations
-    ):
-        # This only accepts the predecessor's inventory-bound, send-specific
-        # receipt. No live reconcilers are part of the successor.
-        from jarvis.gmail_cut import CUT_RECEIPT, verified_cut_ids
-
-        history = (
-            (
-                await conn.execute(
-                    text("""
-            SELECT id,tool_name,status,attempts,arguments,result FROM action
-            WHERE tool_name IN ('gmail.create_draft','gmail.update_draft',
-                                'gmail.send_draft')
-              AND NOT (execution_contract ? 'mail') ORDER BY created_at,id
-        """)
-                )
-            )
-            .mappings()
-            .all()
-        )
-        known = verified_cut_ids(history, state / "runtime" / CUT_RECEIPT) or ()
-        settled = {str(identifier) for identifier in known}
-        obligations = [
-            r
-            for r in obligations
-            if not (
-                r["kind"] == "action"
-                and r["operation"] == "gmail.send_draft"
-                and r["status"] == "uncertain"
-                and r["id"] in settled
-            )
-        ]
-    stage = state / "mail-stage"
-    if stage.exists():
-        obligations.extend(
-            {
-                "kind": "stage",
-                "id": entry.name,
-                "operation": "gmail",
-                "status": "staged",
-            }
-            for entry in sorted(stage.iterdir())
-        )
-    return obligations
-
-
-def require_clear_workspace(obligations):
-    require(
-        not obligations,
-        "workspace cut held for predecessor disposition: "
-        + json.dumps(obligations, ensure_ascii=True, separators=(",", ":")),
-    )
-
-
-async def require_workspace_target(conn, facts, original):
-    changed = {"public.alembic_version", "public.work", "public.gmail_usage"}
-    require(
-        {k: v for k, v in facts.items() if k not in {"schema", "tables"}}
-        == {k: v for k, v in original.items() if k not in {"schema", "tables"}}
-        and {k: v for k, v in facts["tables"].items() if k not in changed}
-        == {k: v for k, v in original["tables"].items() if k not in changed}
-        and facts["tables"]["public.gmail_usage"][0] == 0
-        and not await conn.scalar(
-            text("SELECT EXISTS(SELECT FROM work WHERE workspace_check IS NOT NULL)")
-        )
-        and await row_inventory(
-            conn,
-            """(SELECT id,title,state,content,due_date,wake_id,
-                wake_at,repeat,wake_local_date,created_at,updated_at
-                FROM public.work)""",
-            "1",
-        )
-        == original["tables"]["public.work"],
-        "workspace cut altered predecessor rows, authority, control or usage baseline",
-    )
-
-
-async def one_main_source_facts(conn, scope, state):
-    return {
-        "inventory": await cut_inventory(conn, scope, stopped_workspace_grant(state)),
-        "converted_work": await row_inventory(conn, CONVERTED_WORK_ROWS, "1"),
-        # The process-bound Google forms die with their owning writer. Any
-        # associated entered effect is still represented in the inventory.
-        "live_forms": "both writers stopped",
-    }
-
-
-def require_clear_one_main(document):
-    entries = document["inventory"]["incompatible"]
-    require(
-        not entries,
-        "one-main cut held for predecessor disposition: "
-        + json.dumps(entries, ensure_ascii=True, separators=(",", ":")),
-    )
-
-
-async def require_one_main_target(conn, facts, manifest):
-    original = manifest["original_facts"]
-    changed = {"public.alembic_version", "public.work", "public.workspace_block"}
-    require(
-        {k: v for k, v in facts.items() if k not in {"tables", "schema"}}
-        == {k: v for k, v in original.items() if k not in {"tables", "schema"}}
-        and {k: v for k, v in facts["tables"].items() if k not in changed}
-        == {k: v for k, v in original["tables"].items() if k not in changed}
-        and facts["tables"]["public.workspace_block"][0] == 0
-        and await row_inventory(conn, f"(SELECT {WORK_COLUMNS} FROM public.work)", "1")
-        == manifest["one_main"]["converted_work"],
-        "one-main cut changed evidence, quota, cursor, or converted schedule",
-    )
-    require(
-        await conn.scalar(
-            text("""
-            SELECT has_table_privilege('jarvis_runtime','workspace_block','SELECT')
-               AND has_table_privilege('jarvis_runtime','workspace_block','INSERT')
-               AND NOT has_table_privilege('jarvis_runtime','workspace_block',
-                                           'DELETE,TRUNCATE')
-               AND has_column_privilege('jarvis_runtime','workspace_block',
-                                        'revision','UPDATE')
-               AND NOT has_column_privilege('jarvis_runtime','workspace_block',
-                                            'id','UPDATE')
-               AND NOT EXISTS (
-                   SELECT FROM pg_roles WHERE rolname='jarvis_backup'
-                       AND (NOT has_table_privilege(oid,'workspace_block','SELECT')
-                          OR has_table_privilege(oid,'workspace_block',
-                                                 'DELETE,TRUNCATE')
-                          OR has_any_column_privilege(oid,'workspace_block',
-                                                    'INSERT,UPDATE'))
-               )
-        """)
-        ),
-        "workspace block grants differ from the target",
-    )
-
-
 def write_snapshot(destination, evidence, system_stop, args, sql_snapshot):
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not destination.exists(), "snapshot exists; verify it or inspect it")
@@ -584,15 +318,6 @@ def check_private_inputs(snapshot, manifest, *, mapping_stage="source"):
         ),
         "authority differs from the stopped declarations or google state",
     )
-    if (manifest["source"]["schema"], manifest["target"]["schema"]) == ("0022", "0023"):
-        sender = Path("connectors/fcm-sender.json")
-        require(
-            copy_digest(DECLARATIONS / "fcm.env")
-            == copy_digest(snapshot / "declarations/fcm.env")
-            and copy_digest(STATE / sender)
-            == copy_digest(snapshot / "private-state" / sender),
-            "firebase authority differs from the stopped copy",
-        )
 
 
 def restored_compatibility(proof, target_mapping):
@@ -643,7 +368,7 @@ def restored_compatibility(proof, target_mapping):
         return json.loads((root / "result.json").read_bytes())
 
 
-async def inspect_restored(operation, snapshot, proof, map_sha256, codex_host_config):
+async def inspect_restored(operation, snapshot, proof, codex_host_config):
     editor = owner_gmail_directory(OWNER_GMAIL_DIRECTORY)
     require(
         read_editor_stamp(editor) is None,
@@ -684,119 +409,16 @@ async def inspect_restored(operation, snapshot, proof, map_sha256, codex_host_co
         "wrong rehearsal target release",
     )
     migration_url = normalize_database_url(os.environ["JARVIS_MIGRATION_DATABASE_URL"])
-    migrating_drive = operation == "migrate-restored-drive"
-    migrating_one_main = operation == "migrate-restored-one-main"
-    migrating = migrating_drive or migrating_one_main
     original = rehearsal_binding(manifest)
     source_proof = proof / "restored-source.json"
-    if migrating:
-        url = make_url(migration_url)
-        require(
-            [url.host, url.port or 5432, url.database] != manifest["database"]
-            and json.loads(source_proof.read_bytes()) == original,
-            "migration rehearsal requires a verified, separate restored database",
-        )
-    if migrating_one_main:
-        require(
-            (manifest["source"]["schema"], target["schema"]) == ONE_MAIN_CUT,
-            "unexpected one-main restore/migration transition",
-        )
-        require_clear_one_main(manifest["one_main"])
-    if migrating_drive:
-        require(target["schema"] == DRIVE_CUSTODY_SCHEMA, "wrong drive target")
-        drive_map = proof / "drive-cut.json"
-        require(
-            file_digest(drive_map) == map_sha256,
-            "drive attachment map differs from the approved digest",
-        )
-        verified_map = load_stopped_drive_map(
-            drive_map,
-            spool=snapshot / "private-state" / "runtime" / "uploads",
-            google_state=snapshot
-            / "private-state"
-            / "connectors"
-            / "google-oauth-state.json",
-        )
     engine = create_engine(migration_url)
     try:
         async with maintenance_ownership(engine) as db, db.begin() as conn:
-            mode = "READ WRITE" if migrating else "READ ONLY"
             await conn.execute(
-                text(f"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, {mode}")
+                text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             )
             version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
             facts = await inventory(conn, manifest["owner_scope"])
-            if migrating:
-                require(
-                    version == manifest["source"]["schema"]
-                    and facts == manifest["original_facts"],
-                    "restored source differs from the stopped database",
-                )
-
-                def upgrade(connection):
-                    cfg = Config(
-                        str(Path(__file__).resolve().parents[1] / "alembic.ini")
-                    )
-                    cfg.attributes["connection"] = connection
-                    if migrating_drive:
-                        cfg.attributes["drive_cut"] = verified_map.model_dump(
-                            mode="json"
-                        )
-                    else:
-                        cfg.attributes["workspace_grant"] = stopped_workspace_grant(
-                            snapshot / "private-state"
-                        )
-                    command.upgrade(cfg, target["schema"])
-
-                await conn.run_sync(upgrade)
-                require(
-                    await conn.scalar(text("SELECT version_num FROM alembic_version"))
-                    == target["schema"],
-                    "migration rehearsal did not reach the target schema",
-                )
-                return
-            if (manifest["source"]["schema"], target["schema"]) == ("0023", "0024"):
-                if version == "0023":
-                    observed = await workspace_obligations(
-                        conn, snapshot / "private-state"
-                    )
-                    require(
-                        observed == manifest.get("workspace_obligations"),
-                        "restored workspace obligations differ from the stopped source",
-                    )
-                    require_clear_workspace(observed)
-                elif version == "0024":
-                    await require_workspace_target(
-                        conn, facts, manifest["original_facts"]
-                    )
-            if (manifest["source"]["schema"], target["schema"]) == ONE_MAIN_CUT:
-                require_clear_one_main(manifest["one_main"])
-                if version == "0028":
-                    require(
-                        await one_main_source_facts(
-                            conn, manifest["owner_scope"], snapshot / "private-state"
-                        )
-                        == manifest["one_main"],
-                        "restored one-main obligations differ from the stopped source",
-                    )
-                elif version == "0029":
-                    await require_one_main_target(conn, facts, manifest)
-            if operation == "record-rehearsal" and (
-                manifest["source"]["schema"],
-                version,
-            ) == ("0022", "0023"):
-                await require_phone_cut(conn, facts, manifest["original_facts"])
-            if (
-                operation == "record-rehearsal"
-                and (
-                    manifest["source"]["schema"],
-                    version,
-                )
-                == SHOWN_CUT
-            ):
-                facts = await shown_target_facts(
-                    conn, facts, manifest["original_facts"]
-                )
         proof.mkdir(mode=0o700, exist_ok=True)
         if operation == "verify-restored-source":
             require(
@@ -817,17 +439,6 @@ async def inspect_restored(operation, snapshot, proof, map_sha256, codex_host_co
             "target_facts_sha256": json_digest(facts),
             "compatibility": restored_compatibility(proof, target_mapping),
         }
-        if version == DRIVE_CUSTODY_SCHEMA:
-            drive_map = proof / "drive-cut.json"
-            load_stopped_drive_map(
-                drive_map,
-                spool=snapshot / "private-state" / "runtime" / "uploads",
-                google_state=snapshot
-                / "private-state"
-                / "connectors"
-                / "google-oauth-state.json",
-            )
-            document["drive_map_sha256"] = file_digest(drive_map)
         check_qualification(document, manifest)
         replace_private_json(proof / "qualification.json", document)
     finally:
@@ -901,14 +512,6 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                 and mapping_sha256 != file_digest(DECLARATIONS / "codex-host.json")
             ):
                 evidence["target_codex_host_sha256"] = mapping_sha256
-            workspace_cut = (source["schema"], target["schema"]) == ("0023", "0024")
-            one_main_cut = (source["schema"], target["schema"]) == ONE_MAIN_CUT
-            if one_main_cut and version == "0028":
-                evidence["one_main"] = await one_main_source_facts(conn, scope, STATE)
-            if workspace_cut and version == "0023":
-                evidence["workspace_obligations"] = await workspace_obligations(
-                    conn, STATE
-                )
             if operation == "snapshot" and not destination.exists():
                 require(
                     not (destination.parent / "applying").exists(),
@@ -926,10 +529,6 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                     },
                     snapshot_id,
                 )
-                if workspace_cut:
-                    require_clear_workspace(evidence["workspace_obligations"])
-                if one_main_cut:
-                    require_clear_one_main(evidence["one_main"])
                 return
             manifest = json.loads((destination / "SNAPSHOT.json").read_bytes())
             require(
@@ -972,29 +571,10 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                 require(
                     facts == manifest["original_facts"], "stopped source facts changed"
                 )
-            if workspace_cut:
-                require_clear_workspace(manifest["workspace_obligations"])
-            if one_main_cut:
-                require_clear_one_main(manifest["one_main"])
             if operation in {"snapshot", "verify"}:
                 return
             document = json.loads(qualification.read_bytes())
             check_qualification(document, manifest)
-            verified_drive_map = None
-            if target["schema"] == DRIVE_CUSTODY_SCHEMA:
-                drive_map = qualification.with_name("drive-cut.json")
-                require(
-                    file_digest(drive_map) == document.get("drive_map_sha256"),
-                    "drive attachment map differs from rehearsal",
-                )
-                verified_drive_map = load_stopped_drive_map(
-                    drive_map,
-                    spool=STATE / "runtime" / "uploads",
-                    google_state=destination
-                    / "private-state"
-                    / "connectors"
-                    / "google-oauth-state.json",
-                )
             if operation == "verify-rehearsal":
                 return
             require(
@@ -1006,26 +586,10 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                 def upgrade(connection):
                     cfg = Config(str(target_dir / "alembic.ini"))
                     cfg.attributes["connection"] = connection
-                    if verified_drive_map is not None:
-                        cfg.attributes["drive_cut"] = verified_drive_map.model_dump(
-                            mode="json"
-                        )
-                    if one_main_cut:
-                        cfg.attributes["workspace_grant"] = stopped_workspace_grant(
-                            STATE
-                        )
                     command.upgrade(cfg, target["schema"])
 
                 await conn.run_sync(upgrade)
                 facts = await inventory(conn, scope)
-            if workspace_cut:
-                await require_workspace_target(conn, facts, manifest["original_facts"])
-            if (source["schema"], target["schema"]) == ("0022", "0023"):
-                await require_phone_cut(conn, facts, manifest["original_facts"])
-            if (source["schema"], target["schema"]) == SHOWN_CUT:
-                facts = await shown_target_facts(
-                    conn, facts, manifest["original_facts"]
-                )
             require(
                 await conn.scalar(text("SELECT version_num FROM alembic_version"))
                 == target["schema"]
@@ -1041,8 +605,6 @@ def main():
     os.umask(0o077)
     if len(sys.argv) >= 2 and sys.argv[1] in {
         "verify-restored-source",
-        "migrate-restored-drive",
-        "migrate-restored-one-main",
         "record-rehearsal",
     }:
         parser = argparse.ArgumentParser(
@@ -1051,14 +613,8 @@ def main():
         parser.add_argument("operation")
         parser.add_argument("snapshot", type=Path)
         parser.add_argument("proof", type=Path)
-        parser.add_argument("--map-sha256")
         parser.add_argument("--codex-host-config", type=Path)
         args = parser.parse_args()
-        require(
-            (args.operation == "migrate-restored-drive")
-            == (args.map_sha256 is not None),
-            "the restored drive migration requires its approved map digest",
-        )
         require(
             args.codex_host_config is None or args.operation == "record-rehearsal",
             "the target Codex host mapping applies only to recording the rehearsal",
@@ -1068,7 +624,6 @@ def main():
                 args.operation,
                 args.snapshot.resolve(),
                 args.proof.resolve(),
-                args.map_sha256,
                 args.codex_host_config,
             )
         )

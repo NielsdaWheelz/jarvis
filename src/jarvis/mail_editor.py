@@ -40,7 +40,7 @@ class ResolveSave(ClosedModel):
 
 
 class SendReview(ClosedModel):
-    version: Sha256
+    version: Sha256 | Literal["as_drafted"]
 
 
 class SendChoice(ClosedModel):
@@ -318,13 +318,17 @@ class MailEditor:
 
     async def review_send(self, target: EditableDraft, review: SendReview) -> Payload:
         draft = await self.current(target)
-        if draft["state"] != "ready" or draft["version"] != review.version:
+        addressed = any(draft.get(field) for field in ("to", "cc", "bcc"))
+        if review.version == "as_drafted":
+            if draft["state"] != "ready" or not draft["as_drafted"] or not addressed:
+                return {"draft": draft}
+        elif draft["state"] != "ready" or draft["version"] != review.version:
             raise EditorFailure(409, "stale_version")
-        if not any(draft[field] for field in ("to", "cc", "bcc")):
+        if not addressed:
             raise EditorFailure(422, "invalid_envelope")
         identifier = uuid4()
         expires = int((datetime.now(UTC) + timedelta(minutes=5)).timestamp())
-        value = f"{identifier}.{review.version}.{expires}"
+        value = f"{identifier}.{draft['version']}.{expires}"
         return {
             "draft": draft,
             "approval": {

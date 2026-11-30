@@ -888,6 +888,7 @@ class Token(Closed):
             if size > GOOGLE_OUTPUT_BYTES:
                 break
             sizes.append(size)
+        terminal: R | None = None
         for count in reversed(range(1, len(sizes))):
             end = self.offset + count
             advance, why = None, reason
@@ -901,7 +902,14 @@ class Token(Closed):
                     why = "continuation_size_limit"
             page = frame(end, advance, why)
             if _page_size(page) + sizes[count] <= GOOGLE_OUTPUT_BYTES:
-                return page.model_copy(update={"items": items[self.offset : end]})
+                result = page.model_copy(update={"items": items[self.offset : end]})
+                if end == len(items) or advance is not None:
+                    return result
+                # A shorter offset can still fit the independent cursor bound.
+                if terminal is None:
+                    terminal = result
+        if terminal is not None:
+            return terminal
         if self.offset < len(items):
             reason = "item_exceeds_result_limit"
         return _bounded_page(frame(self.offset, None, reason))
@@ -1103,7 +1111,9 @@ class WorkspaceReads:
 
     async def read_drive(self, tool: str, value: Closed) -> DrivePage:
         result = await self._drive_page(tool, value)
-        return result if result.chunk is not None else _bounded_page(result)
+        if isinstance(value, Collection) or result.chunk is not None:
+            return result
+        return _bounded_page(result)
 
     async def _drive_page(self, tool: str, value: Closed) -> DrivePage:
         if not tool.startswith("drive."):
@@ -1267,7 +1277,9 @@ class WorkspaceReads:
 
         def frame(end: int, advance: Resume | None, reason: str | None) -> DrivePage:
             if end == len(items):
-                successor = cursor.model_copy(update={"members": [*cursor.members, *keys]})
+                successor = cursor.model_copy(
+                    update={"members": [*cursor.members, *keys]}
+                )
                 advance, reason = successor.remote(data.get("nextPageToken"), reason)
             return DrivePage(
                 items=[],

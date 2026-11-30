@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
 from uuid import UUID, uuid4
 
 from llm_agent_kernel import input_batch
@@ -31,10 +30,12 @@ from jarvis.event_tools import (
     POLL_SECONDS,
     AccountUnavailable,
     AckRepair,
+    EmailAdded,
     EventPayload,
     EventsConfigureSuccess,
     EventsStatusSuccess,
     FailureCode,
+    MailAcknowledgment,
     MailProgress,
     RestoredInterval,
     SourceError,
@@ -55,14 +56,6 @@ class Cursor:
     next_poll_at: datetime | None
     last_success_at: datetime | None
     error: SourceError | None
-
-
-@dataclass(frozen=True, slots=True)
-class Observation:
-    source: Literal["email_event", "event_status"]
-    identity: tuple[object, ...]
-    payload: EventPayload
-    created_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,9 +302,9 @@ class EventStore:
                 raise ValueError("restored source account has no cursor")
             inserted = await self._publish(
                 connection,
-                Observation("event_status", identity, payload, restored_at),
+                payload,
+                identity,
                 restored_at,
-                account=account,
             )
         if inserted:
             self.notify_input()
@@ -320,29 +313,18 @@ class EventStore:
     async def _publish(
         self,
         connection: AsyncConnection,
-        observation: Observation,
+        payload: EventPayload,
+        identity: tuple[object, ...],
         now: datetime,
-        *,
-        account: str | None = None,
     ) -> bool:
-        expected = {
-            "email_added": "email_event",
-            "source_status": "event_status",
-            "gmail_restore_interval": "event_status",
-        }
-        if observation.source != expected[
-            observation.payload.kind
-        ] or observation.payload.account != (
-            self.account if account is None else account
-        ):
-            raise ValueError("source publication has foreign kind or account")
-        identity = source_identity(observation.identity)
+        source = "email_event" if isinstance(payload, EmailAdded) else "event_status"
+        source_id = source_identity(identity)
         if (
             await connection.scalar(
                 select(message.c.id).where(
-                    message.c.source == observation.source,
+                    message.c.source == source,
                     message.c.source_conversation_id == self._conversation_id,
-                    message.c.source_message_id == identity,
+                    message.c.source_message_id == source_id,
                 )
             )
             is not None
@@ -351,13 +333,13 @@ class EventStore:
         appended = await append_waking_input(
             connection,
             role="host",
-            text=canonical_json_bytes(
-                observation.payload.model_dump(mode="json")
-            ).decode(),
-            source=observation.source,
+            text=canonical_json_bytes(payload.model_dump(mode="json")).decode(),
+            source=source,
             source_conversation_id=self._conversation_id,
-            source_message_id=identity,
-            created_at=observation.created_at,
+            source_message_id=source_id,
+            created_at=(payload.source_at or payload.observed_at)
+            if isinstance(payload, EmailAdded)
+            else now,
         )
         frame = PromptSections(
             (
@@ -377,43 +359,33 @@ class EventStore:
         self,
         connection: AsyncConnection,
         cursor: Cursor,
-        phase: Literal["outage", "recovered", "gap"],
-        tag: object,
+        error: SourceError,
         now: datetime,
         *,
-        error: SourceError | None = None,
+        recovered: bool = False,
     ) -> bool:
-        stream = SourceStream()
+        phase = "recovered" if recovered else "outage"
         payload = SourceStatus(
             account=cursor.account_id,
             observed_at=now,
-            stream=stream,
+            stream=SourceStream(),
             phase=phase,
-            episode_id=None if error is None else error.episode_id,
-            code="CursorExpired"
-            if phase == "gap"
-            else error.code
-            if phase == "outage" and error is not None
-            else None,
+            episode_id=error.episode_id,
+            code=None if recovered else error.code,
             last_complete_at=cursor.last_success_at,
-            coverage="current_only"
-            if phase == "recovered"
-            else "unknown_gap"
-            if phase == "gap"
-            else "unavailable",
+            coverage="current_only" if recovered else "unavailable",
         )
+        tag = str(error.episode_id)
+        if not recovered and cursor.error is not None:
+            tag = f"{tag}:{error.code}:{now.isoformat()}"
         return await self._publish(
             connection,
-            Observation(
-                "event_status",
-                (
-                    cursor.account_id,
-                    stream.kind,
-                    stream.resource_id,
-                    {"phase": phase, "tag": tag},
-                ),
-                payload,
-                now,
+            payload,
+            (
+                payload.account,
+                payload.stream.kind,
+                payload.stream.resource_id,
+                {"phase": phase, "tag": tag},
             ),
             now,
         )
@@ -421,13 +393,12 @@ class EventStore:
     async def commit_progress(
         self,
         cursor: Cursor,
-        progress: MailProgress,
-        observations: Sequence[Observation] = (),
+        progress: MailProgress | EmailAdded,
         *,
         complete: bool = False,
         failure: Failure | None = None,
         partial: bool = False,
-    ) -> bool:
+    ) -> MailProgress | None:
         published = False
         async with self._database.begin() as connection:
             await lock_conversation(connection, self._conversation_id)
@@ -436,7 +407,7 @@ class EventStore:
                 or cursor.account_id != self.account
                 or await self._paused(connection)
             ):
-                return False
+                return None
             current = await self._load_cursor(connection, locked=True)
             if (
                 current is None
@@ -445,11 +416,16 @@ class EventStore:
                 or current.next_poll_at is None
                 or not self.publication_allowed()
             ):
-                return False
+                return None
             now = datetime.now(UTC)
-            for observation in observations:
-                published = (
-                    await self._publish(connection, observation, now) or published
+            if isinstance(progress, EmailAdded):
+                if progress.account != cursor.account_id:
+                    raise ValueError("source publication has foreign account")
+                published = await self._publish(
+                    connection, progress, (progress.account, progress.message_id), now
+                )
+                progress = cursor.progress.with_state(
+                    MailAcknowledgment(message_id=progress.message_id, phase="ready")
                 )
             values: dict[str, object] = {
                 "progress": progress.model_dump(mode="json"),
@@ -465,10 +441,9 @@ class EventStore:
                         await self._status_fact(
                             connection,
                             current,
-                            "recovered",
-                            str(current.error.episode_id),
+                            current.error,
                             now,
-                            error=current.error,
+                            recovered=True,
                         )
                         or published
                     )
@@ -499,20 +474,8 @@ class EventStore:
                     )
                 )
                 if previous is None or previous.code != error.code:
-                    tag = (
-                        str(error.episode_id)
-                        if previous is None
-                        else f"{error.episode_id}:{error.code}:{now.isoformat()}"
-                    )
                     published = (
-                        await self._status_fact(
-                            connection,
-                            current,
-                            "outage",
-                            tag,
-                            now,
-                            error=error,
-                        )
+                        await self._status_fact(connection, current, error, now)
                         or published
                     )
             await connection.execute(
@@ -523,7 +486,7 @@ class EventStore:
         if published:
             self.notify_input()
         self.notify_changed()
-        return True
+        return progress
 
     async def configure(self, action_id: UUID, enabled: bool) -> ToolResult:
         async with self._database.begin() as connection:

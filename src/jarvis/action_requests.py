@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from typing import Annotated, Any
 
 from llm_tools import (
     Available,
+    PolicyEpoch,
     PromptDocument,
+    ReplayPolicy,
     ToolBinding,
     ToolEffect,
-    ToolFamily,
+    ToolId,
+    ToolLimits,
     ToolSpec,
 )
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,64 +33,70 @@ class ActionRequest[InputT: BaseModel](BaseModel):
     arguments: InputT
 
 
-def action_request_spec(spec: ToolSpec[Any, Any, Any]) -> ToolSpec[Any, Any, Any]:
-    """The write declaration captured on every action by the main tool plan."""
-    return replace(
-        spec,
-        input_type=ActionRequest[spec.input_type],
-        documentation=PromptDocument(
-            spec.documentation.text
+def request_spec[I: BaseModel, S, E](
+    *,
+    id: ToolId,
+    summary: str,
+    documentation: PromptDocument,
+    input_type: type[I],
+    success_type: type[S],
+    error_type: type[E],
+    effect: ToolEffect,
+    limits: ToolLimits,
+) -> ToolSpec[Any, S, E]:
+    """Declare the accepted input directly. Only durable actions carry a request."""
+    public_input: type[Any] = input_type
+    if effect is ToolEffect.Write:
+        public_input = ActionRequest[input_type]
+        documentation = PromptDocument(
+            documentation.text
             + "\nrequest_ref names a delivered live owner or host request. "
             "existing_action_ref is null for a new invocation, even when its "
             "arguments equal earlier work. use an explicit recorded action "
             "reference to recover its original result or pending status within "
             "the same causal component. arguments is the exact operation input."
-        ),
-        limits=replace(
-            spec.limits,
-            max_input_bytes=spec.limits.max_input_bytes + 256,
-        ),
-    )
-
-
-def bind_action_requests(family: ToolFamily) -> ToolFamily:
-    bindings: list[ToolBinding[Any, Any, Any]] = []
-    for binding in family.bindings:
-        if binding.spec.effect is not ToolEffect.Write:
-            bindings.append(binding)
-            continue
-        if not isinstance(binding.execute, Available):
-            raise ValueError("Write must have an available handler")
-        handler = binding.execute.handler
-
-        async def execute(
-            value: ActionRequest[Any],
-            context: Any,
-            *,
-            original: Callable[..., Awaitable[Any]] = handler,
-        ) -> Any:
-            return await original(value.arguments, context)
-
-        bindings.append(
-            replace(
-                binding,
-                spec=action_request_spec(binding.spec),
-                execute=Available(execute),
-                policy_inputs={
-                    **binding.policy_inputs,
-                    "action_authority": "jarvis.action.v2",
-                    "action_request_revision": "jarvis-action-request.v2",
-                },
-            )
         )
-    return ToolFamily(
-        family.namespace, tuple(binding.spec for binding in bindings), tuple(bindings)
+        limits = replace(limits, max_input_bytes=limits.max_input_bytes + 256)
+    return ToolSpec(
+        id,
+        summary,
+        documentation,
+        public_input,
+        success_type,
+        error_type,
+        effect,
+        limits,
     )
 
 
-__all__ = [
-    "ActionRequest",
-    "CanonicalUuid",
-    "action_request_spec",
-    "bind_action_requests",
-]
+def request_binding[I, S, E](
+    *,
+    spec: ToolSpec[I, S, E],
+    handler: Callable[..., Awaitable[Any]],
+    replay_policy: ReplayPolicy,
+    implementation_revision: str,
+    policy_epoch: PolicyEpoch,
+    policy_inputs: Mapping[str, object],
+) -> ToolBinding[I, S, E]:
+    """Dispatch a bound operation under its declared request authority."""
+    if spec.effect is ToolEffect.Write:
+
+        async def execute(value: ActionRequest[Any], context: Any) -> Any:
+            return await handler(value.arguments, context)
+
+        callback = execute
+        policy_inputs = {
+            **policy_inputs,
+            "action_authority": "jarvis.action.v2",
+            "action_request_revision": "jarvis-action-request.v2",
+        }
+    else:
+        callback = handler
+    return ToolBinding(
+        spec,
+        Available(callback),
+        replay_policy,
+        implementation_revision,
+        policy_epoch,
+        policy_inputs,
+    )

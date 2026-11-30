@@ -6,7 +6,6 @@ from typing import Annotated, Any, Literal, Protocol
 from uuid import UUID
 
 from llm_tools import (
-    Available,
     DeclaredToolFailure,
     ExecutionContext,
     HandlerSuccess,
@@ -14,7 +13,6 @@ from llm_tools import (
     PolicyEpoch,
     PromptDocument,
     ReplayPolicy,
-    ToolBinding,
     ToolEffect,
     ToolFamily,
     ToolId,
@@ -25,6 +23,7 @@ from llm_tools import (
 from pydantic import AfterValidator, Field, model_validator
 
 from jarvis._model import ClosedModel
+from jarvis.action_requests import request_binding, request_spec
 from jarvis.read_tools import Preview
 from jarvis.work_tools import HostUtc
 
@@ -199,7 +198,7 @@ class AccountUnavailable(ClosedModel):
     type: Literal["AccountUnavailable"] = "AccountUnavailable"
 
 
-EVENT_CONFIGURE_SPEC = ToolSpec(
+EVENT_CONFIGURE_SPEC = request_spec(
     id=ToolId("events.configure"),
     summary="enable or disable gmail observation.",
     documentation=PromptDocument(
@@ -255,9 +254,9 @@ def events_family(store: EventToolStore) -> ToolFamily:
         )
 
     bindings = tuple(
-        ToolBinding(
+        request_binding(
             spec=spec,
-            execute=Available(execute),
+            handler=execute,
             replay_policy=ReplayPolicy.ReDispatchable,
             implementation_revision="jarvis-" + str(spec.id).replace(".", "-") + "-v3",
             policy_epoch=PolicyEpoch("jarvis-events-v3"),

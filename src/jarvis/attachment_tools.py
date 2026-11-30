@@ -22,7 +22,7 @@ from llm_tools import (
 from pydantic import Field, TypeAdapter
 
 from jarvis._model import ClosedModel
-from jarvis.action_requests import CanonicalUuid
+from jarvis.action_requests import CanonicalUuid, request_binding, request_spec
 from jarvis.read_tools import ATTACHMENT_MAX_BYTES, ReadResponse
 
 
@@ -90,9 +90,7 @@ SUBMISSION_OPEN_SPEC = ToolSpec[SubmissionInput, SubmissionFile, SubmissionError
     effect=ToolEffect.Read,
     limits=ToolLimits(1024, 4096, 0, 60.0),
 )
-SUBMISSION_ABANDON_SPEC = ToolSpec[
-    SubmissionInput, AbandonedSubmission, SubmissionError
-](
+SUBMISSION_ABANDON_SPEC = request_spec(
     id=ToolId("submission.abandon"),
     summary="remove only the locally staged upload with express owner authority.",
     documentation=PromptDocument(
@@ -157,9 +155,9 @@ def submission_family(store: SubmissionStore) -> ToolFamily:
                     policy_epoch=PolicyEpoch("jarvis-submission-v1"),
                     policy_inputs={},
                 ),
-                ToolBinding(
+                request_binding(
                     spec=SUBMISSION_ABANDON_SPEC,
-                    execute=Available(abandon_upload),
+                    handler=abandon_upload,
                     replay_policy=ReplayPolicy.ReDispatchable,
                     implementation_revision="jarvis-submission-abandon-v1",
                     policy_epoch=PolicyEpoch("jarvis-submission-v1"),

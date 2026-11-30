@@ -13,7 +13,6 @@ from pydantic import ValidationError
 from sqlalchemy import RowMapping, case, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from jarvis.action_requests import action_request_spec
 from jarvis.actions import ActionPersistenceDefect, recorded_action_result
 from jarvis.db import action, message
 from jarvis.home_notices import enqueue_notice
@@ -35,7 +34,7 @@ _CALENDAR_WRITES = {
 _DRAFT_WRITES = {
     (
         GMAIL_CREATE_DRAFT_SPEC.id,
-        action_request_spec(GMAIL_CREATE_DRAFT_SPEC).tool_contract_revision,
+        GMAIL_CREATE_DRAFT_SPEC.tool_contract_revision,
     ),
     (
         "gmail.prepare_replacement",

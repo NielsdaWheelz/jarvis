@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from uuid import UUID
 
 from llm_tools import (
-    Available,
     ExecutionContext,
     HandlerSuccess,
     PolicyEpoch,
@@ -30,6 +29,7 @@ from pydantic import (
 )
 
 from jarvis._model import ClosedModel
+from jarvis.action_requests import request_binding, request_spec
 from jarvis.mail_files import (
     MAIL_MAX_FILES,
     FileUnavailable,
@@ -231,7 +231,7 @@ def _workspace_spec(
     success_type: type[BaseModel],
     limits: ToolLimits,
 ) -> ToolSpec[Any, Any, Any]:
-    return ToolSpec(
+    return request_spec(
         id=ToolId(name),
         summary=summary,
         documentation=PromptDocument(documentation),
@@ -299,9 +299,9 @@ def _workspace_binding(
     ) -> HandlerSuccess[Any]:
         return await execute_workspace_write(writes, context)
 
-    return ToolBinding(
+    return request_binding(
         spec=spec,
-        execute=Available(execute),
+        handler=execute,
         replay_policy=ReplayPolicy.BilledOnce,
         implementation_revision=workspace_implementation(spec.id),
         policy_epoch=PolicyEpoch("jarvis-workspace-main-v2"),

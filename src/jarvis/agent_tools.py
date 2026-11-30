@@ -8,16 +8,13 @@ from typing import TYPE_CHECKING, Annotated, Literal, cast
 from uuid import UUID
 
 from llm_tools import (
-    Available,
     PolicyEpoch,
     PromptDocument,
     ReplayPolicy,
-    ToolBinding,
     ToolEffect,
     ToolFamily,
     ToolId,
     ToolLimits,
-    ToolSpec,
 )
 from pydantic import (
     AfterValidator,
@@ -30,6 +27,7 @@ from pydantic import (
 )
 
 from jarvis._model import ClosedModel
+from jarvis.action_requests import request_binding, request_spec
 
 if TYPE_CHECKING:
     from jarvis.agent_control import AgentController
@@ -906,7 +904,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
     )
     specs = tuple(
-        ToolSpec(
+        request_spec(
             id=ToolId("agent." + verb),
             summary=summary,
             documentation=PromptDocument(common + summary),
@@ -921,9 +919,9 @@ def agent_family(controller: AgentController) -> ToolFamily:
         for verb, summary, _ in rows
     )
     bindings = tuple(
-        ToolBinding(
+        request_binding(
             spec=spec,
-            execute=Available(row[2]),
+            handler=row[2],
             replay_policy=ReplayPolicy.ReDispatchable
             if spec.effect is ToolEffect.Read or spec.id == AGENT_DELEGATE_ID
             else ReplayPolicy.BilledOnce,

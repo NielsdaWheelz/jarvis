@@ -23,7 +23,6 @@ from llm_tools import (
 )
 from llm_tools.schema import JsonObject
 
-from jarvis.action_requests import bind_action_requests
 from jarvis.actions import ActionStore
 from jarvis.admission import JarvisOwner
 from jarvis.agent_control import AgentController
@@ -178,14 +177,12 @@ def build_tool_composition(
     )
     catalog = ToolCatalog.compose(
         (
-            bind_action_requests(agent_family(agents)),
+            agent_family(agents),
             *(
-                bind_action_requests(
-                    ToolFamily(
-                        reads.namespace,
-                        reads.declarations + writes.declarations,
-                        reads.bindings + writes.bindings,
-                    )
+                ToolFamily(
+                    reads.namespace,
+                    reads.declarations + writes.declarations,
+                    reads.bindings + writes.bindings,
                 )
                 for reads, writes in (
                     (gmail_reads, gmail_writes),
@@ -205,9 +202,9 @@ def build_tool_composition(
             ),
             memory_family(memory),
             receipt_family(owner),
-            bind_action_requests(work_family(work)),
-            bind_action_requests(events_family(events)),
-            bind_action_requests(submission_family(attachments)),
+            work_family(work),
+            events_family(events),
+            submission_family(attachments),
         )
     )
     if any(

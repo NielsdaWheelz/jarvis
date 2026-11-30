@@ -199,7 +199,6 @@ class Section[S: str](LocalPage):
                 or self.text_view is not None
                 or self.offset
                 or self.digest is not None
-                or self.limit != 16384
             ):
                 raise ValueError(
                     "attachment requires its file selector and returns a whole file"
@@ -1747,10 +1746,10 @@ _READS: tuple[tuple[str, type[Closed], str], ...] = (
         "attachment names, types and part_ids, with exact owner-saved matches. "
         "owner_saved_drive_copy identifies a retained Drive file. Use drive.download "
         "and compare its size and sha256 with the retained values to verify its bytes. "
-        "section=attachment takes a file part_id "
-        "from the envelope or MIME manifest. If Google supplies its bytes, it returns "
-        "an attempt-local file and a private owner download link. When Google "
-        "cannot produce RAW, the owner can attach their own file to the chat for "
+        "section=attachment takes a file part_id from the envelope or MIME manifest. "
+        "limit sizes inline pages. If Google supplies the attachment, it returns the "
+        "whole file at an attempt-local path and a private owner download link. "
+        "When Google cannot produce RAW, the owner can attach a copy to chat for "
         "submission.open. minimal, metadata_only, full_content and unspecified return "
         "Google's selected fields as JSON. full_content includes all returned file "
         "metadata. Continue paged sections with offset and digest.",

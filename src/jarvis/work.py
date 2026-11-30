@@ -373,26 +373,23 @@ class WorkStore:
     async def recompute_calendar_wakes(self) -> None:
         async with self._database.begin() as connection:
             await lock_conversation(connection, self._conversation_id)
-            rows = (
-                (
-                    await connection.execute(
-                        select(work)
-                        .where(work.c.wake_local_date.is_not(None))
-                        .order_by(work.c.id)
-                        .with_for_update()
-                    )
-                )
-                .mappings()
-                .all()
+            rows = await connection.execute(
+                select(work.c.id, work.c.repeat, work.c.wake_local_date, work.c.wake_at)
+                .where(work.c.wake_local_date.is_not(None))
+                .order_by(work.c.id)
+                .with_for_update()
             )
-            for row in rows:
-                rule = _REPEAT.validate_python(row["repeat"])
+            for work_id, repeat, local_date, wake_at in rows:
+                rule = _REPEAT.validate_python(repeat)
                 if isinstance(rule, IntervalRule):
                     raise ValueError("interval work has a civil cursor")
-                resolved = resolve_occurrence(rule, row["wake_local_date"])
-                await connection.execute(
-                    update(work).where(work.c.id == row["id"]).values(wake_at=resolved)
-                )
+                resolved = resolve_occurrence(rule, local_date)
+                if wake_at.astimezone(UTC) != resolved:
+                    await connection.execute(
+                        update(work)
+                        .where(work.c.id == work_id)
+                        .values(wake_at=resolved)
+                    )
 
     async def publish_due(self, as_of: datetime) -> UUID | None:
         if as_of.tzinfo is None or as_of.utcoffset() is None:

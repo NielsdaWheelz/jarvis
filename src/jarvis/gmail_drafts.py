@@ -54,13 +54,6 @@ _PLAIN_ALTERNATIVE_MARKUP = re.compile(
     r"""(?:[ \t\r\n]+dir=(?:"(?:ltr|rtl|auto)"|'(?:ltr|rtl|auto)'|ltr|rtl|auto))?"""
     r"[ \t\r\n]*>|<br[ \t\r\n]*/?>)*"
 )
-_ROUTING_HEADERS = {
-    "reply-to",
-    "x-envelope-from",
-    "x-envelope-to",
-    "x-original-to",
-    "errors-to",
-}
 
 
 def gmail_effect_id(creation_id: UUID) -> str:
@@ -296,20 +289,11 @@ def _envelope_snapshot(
     files: tuple[MailFile, ...],
     editor: bool,
 ) -> GmailSnapshot:
-    if message.defects or any(
-        header.lower() in _ROUTING_HEADERS or header.lower().startswith("resent-")
-        for header in message.keys()
-    ):
+    if message.defects:
         raise ValueError("unsupported Gmail routing")
     sender = Mailbox(name=None, address=account).address
     from_ = _mailboxes(message, "From")
-    sent_by = _mailboxes(message, "Sender")
-    if (
-        len(from_) != 1
-        or from_[0].address != sender
-        or (sent_by and (len(sent_by) != 1 or sent_by[0].address != sender))
-        or ("Sender" in message and not sent_by)
-    ):
+    if len(from_) != 1 or from_[0].address != sender:
         raise ValueError("Gmail sender is not the configured account")
     subject = _header(message, "Subject")
     if editor and subject is None:

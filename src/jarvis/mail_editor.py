@@ -8,64 +8,43 @@ import hmac
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from llm_tools import canonical_json_bytes
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.db import mail_editor_operation as operation
-from jarvis.mail_files import MAIL_MAX_BYTES, MAIL_MAX_FILES, MailFile
+from jarvis.mail_files import MAIL_MAX_BYTES, MailFile, Sha256
 from jarvis.mail_revisions import EditableDraft
-from jarvis.owner_gmail import (
+from jarvis.owner_draft import (
+    EditCommand,
+    Keep,
     LiveDraft,
     MailError,
-    OwnerGmail,
     PreparedMail,
+    Upload,
     prepare,
 )
+from jarvis.owner_gmail import OwnerGmail
 from jarvis.ownership import Database, DeploymentOwnershipDefect
-from jarvis.workspace_write_models import Mailbox
 
 
 class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
-type Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-
-
-class Keep(_Closed):
-    keep: Annotated[int, Field(strict=True, ge=1, le=MAIL_MAX_FILES)]
-    sha256: Digest
-
-
-class Upload(_Closed):
-    upload: Annotated[int, Field(strict=True, ge=0, lt=MAIL_MAX_FILES)]
-
-
-class EditCommand(_Closed):
-    kind: Literal["save"]
-    base: Digest
-    to: Annotated[tuple[Mailbox, ...], Field(max_length=50)]
-    cc: Annotated[tuple[Mailbox, ...], Field(max_length=50)]
-    bcc: Annotated[tuple[Mailbox, ...], Field(max_length=50)]
-    subject: Annotated[str, Field(max_length=998)]
-    body: Annotated[str, Field(max_length=100_000)]
-    files: Annotated[tuple[Keep | Upload, ...], Field(max_length=MAIL_MAX_FILES)]
-
-
 class ResolveSave(_Closed):
     operation_id: UUID
-    version: Digest
+    version: Sha256
 
 
 class SendReview(_Closed):
-    version: Digest
+    version: Sha256
 
 
 class SendChoice(_Closed):
@@ -234,13 +213,7 @@ class MailEditor:
             raise EditorFailure(503, "unavailable")
         if self.epoch is None or target.epoch != self.epoch:
             raise EditorFailure(409, "editor_epoch_changed")
-        enrollment = self.google.identity(target)
-        if (enrollment.subject, enrollment.account) != (
-            target.google_sub,
-            target.account,
-        ):
-            raise EditorFailure(403, "reconnect_required", state="reconnect_required")
-        return enrollment.grant_id
+        return self.google.grant(target)
 
     def _require_current(
         self, target: EditableDraft, grant: UUID, live: LiveDraft
@@ -257,20 +230,19 @@ class MailEditor:
                 and row["operation_id"] not in self._tasks.values()
             ):
                 # Only this deployment can own a writer for a committed claim.
-                row["state"] = (
-                    await conn.execute(
-                        _abandon_entered()
-                        .where(operation.c.operation_id == row["operation_id"])
-                        .returning(operation.c.state)
+                await conn.execute(
+                    _abandon_entered().where(
+                        _key(target),
+                        operation.c.generation == row["generation"],
+                        operation.c.operation_id == row["operation_id"],
                     )
-                ).scalar_one()
+                )
+                return await _row(conn, target)
             return row
 
-    async def current(self, target: EditableDraft) -> Payload:
-        grant = self._grant(target)
-        row = await self._readrow(target)
-        if row["state"] in ("sent", "send_unknown", "entered"):
-            return {**_receipt(row)[1], "account": target.account}
+    async def _observe(
+        self, target: EditableDraft, grant: UUID, row: Payload
+    ) -> LiveDraft:
         live = await self.google.read(target, grant)
         checked = await self._readrow(target)
         self._require_current(target, grant, live)
@@ -279,6 +251,14 @@ class MailEditor:
             or checked["state"] != row["state"]
         ):
             raise EditorFailure(409, "stale_version")
+        return live
+
+    async def current(self, target: EditableDraft) -> Payload:
+        grant = self._grant(target)
+        row = await self._readrow(target)
+        if row["state"] in ("sent", "send_unknown", "entered"):
+            return {**_receipt(row)[1], "account": target.account}
+        live = await self._observe(target, grant, row)
         data = self._current(target, grant, row["generation"], live)
         if row["state"] == "save_unknown":
             data.update(_receipt(row)[1])
@@ -293,15 +273,17 @@ class MailEditor:
             "state": "ready",
             "account": target.account,
             "version": _version(target, grant, generation, live),
-            "from": live.sender.model_dump(),
-            "to": [m.model_dump() for m in live.to],
-            "cc": [m.model_dump() for m in live.cc],
-            "bcc": [m.model_dump() for m in live.bcc],
-            "subject": live.subject,
+            "from": {
+                "name": live.snapshot.sender_name,
+                "address": live.snapshot.sender,
+            },
+            **live.snapshot.model_dump(
+                mode="json", include={"to", "cc", "bcc", "subject"}
+            ),
             "body": live.body,
             "quote": live.quote,
-            "threaded": live.threaded,
-            "files": _files(live.files),
+            "threaded": live.snapshot.in_reply_to is not None,
+            "files": _files(live.snapshot.files),
             "as_drafted": (
                 live.message_id == target.draft_message_id
                 and live.raw_digest == target.draft_raw_digest
@@ -315,16 +297,12 @@ class MailEditor:
         row = await self._readrow(target)
         if row["state"] in ("entered", "sent", "send_unknown"):
             raise EditorFailure(409, "stale_version")
-        live = await self.google.read(target, grant)
-        current = await self._readrow(target)
-        self._require_current(target, grant, live)
-        if current["generation"] != row["generation"] or version != _version(
-            target, grant, current["generation"], live
-        ):
+        live = await self._observe(target, grant, row)
+        if version != _version(target, grant, row["generation"], live):
             raise EditorFailure(409, "stale_version")
-        if not 1 <= slot <= len(live.files):
+        if not 1 <= slot <= len(live.snapshot.files):
             raise EditorFailure(404, "missing_file")
-        return live.files[slot - 1], live.parts[slot - 1]
+        return live.snapshot.files[slot - 1], live.parts[slot - 1]
 
     async def status(self, target: EditableDraft, identifier: UUID) -> Reply:
         self._grant(target)
@@ -421,7 +399,6 @@ class MailEditor:
         cmd: EditCommand | None,
         uploads: FileParts,
     ) -> Reply:
-        kind: Literal["save", "send"] = "send" if cmd is None else "save"
         if cmd is None:
             digest = _digest(("approved_send", base))
         else:
@@ -447,7 +424,7 @@ class MailEditor:
             raise EditorFailure(409, "stale_version")
         parts: list[tuple[MailFile, bytes]] = []
         if cmd is None:
-            parts.extend(zip(live.files, live.parts, strict=True))
+            parts.extend(zip(live.snapshot.files, live.parts, strict=True))
         else:
             for entry in cmd.files:
                 if isinstance(entry, Upload):
@@ -455,25 +432,14 @@ class MailEditor:
                 else:
                     index = entry.keep - 1
                     if (
-                        index >= len(live.files)
-                        or live.files[index].sha256 != entry.sha256
+                        index >= len(live.snapshot.files)
+                        or live.snapshot.files[index].sha256 != entry.sha256
                     ):
                         raise EditorFailure(409, "stale_file", slot=entry.keep)
-                    parts.append((live.files[index], live.parts[index]))
+                    parts.append((live.snapshot.files[index], live.parts[index]))
         if sum(f.size_bytes for f, _ in parts) > MAIL_MAX_BYTES:
             raise EditorFailure(413, "too_large")
-        content = live if cmd is None else cmd
-        prepared = await asyncio.to_thread(
-            prepare,
-            live,
-            to=content.to,
-            cc=content.cc,
-            bcc=content.bcc,
-            subject=content.subject,
-            body=content.body,
-            files=tuple(parts),
-            send=kind == "send",
-        )
+        prepared = await asyncio.to_thread(prepare, live, cmd, tuple(parts))
         try:
             async with self.database.begin() as conn:
                 await conn.execute(
@@ -495,7 +461,7 @@ class MailEditor:
                     .values(
                         generation=generation,
                         operation_id=identifier,
-                        kind=kind,
+                        kind=prepared.kind,
                         request_digest=digest,
                         base_revision=base,
                         desired_digest=prepared.semantic_digest,
@@ -512,9 +478,7 @@ class MailEditor:
             if getattr(exc.orig, "sqlstate", None) == "23505":
                 raise EditorFailure(409, "operation_changed") from None
             raise
-        return await self._execute(
-            target, grant, identifier, generation, kind, prepared
-        )
+        return await self._execute(grant, identifier, generation, prepared)
 
     async def _record(
         self,
@@ -545,14 +509,10 @@ class MailEditor:
             raise EditorFailure(409, "operation_expired")
 
     async def _execute(
-        self,
-        target: EditableDraft,
-        grant: UUID,
-        identifier: UUID,
-        generation: int,
-        kind: Literal["save", "send"],
-        prepared: PreparedMail,
+        self, grant: UUID, identifier: UUID, generation: int, prepared: PreparedMail
     ) -> Reply:
+        target = prepared.source.target
+        kind = prepared.kind
         uncertain: Payload = {}
         confirmation = "acknowledged"
         acknowledged: str | None = None
@@ -575,9 +535,7 @@ class MailEditor:
                 return 202, body
 
         try:
-            message_id = await self.google.write(
-                target, grant, prepared, send=kind == "send"
-            )
+            message_id = await self.google.write(grant, prepared)
         except MailError as err:
             uncertain["reason"] = err.reason
             if err.retry_after is not None:
@@ -611,7 +569,7 @@ class MailEditor:
                 result = {
                     "message_id": live.message_id,
                     "version": _version(target, grant, generation, live),
-                    "files": _files(live.files),
+                    "files": _files(live.snapshot.files),
                     "confirmation": confirmation,
                 }
                 return await record("saved", result)

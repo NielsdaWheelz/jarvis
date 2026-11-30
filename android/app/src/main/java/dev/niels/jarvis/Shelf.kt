@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -235,6 +236,7 @@ private fun ItemLine(kind: String, name: String, end: String?, second: String? =
  */
 internal class Listing(val find: Boolean) {
     var rows by mutableStateOf<List<JSONObject>>(emptyList())
+    val duplicateNames by derivedStateOf { rows.groupBy { it.getString("name") }.filterValues { it.size > 1 } }
     var subject by mutableStateOf<String?>(null)
     var next by mutableStateOf<String?>(null)
     var pages by mutableIntStateOf(0)
@@ -266,15 +268,20 @@ internal class Listing(val find: Boolean) {
 
     /** the second line, for a name the listing shows more than once. */
     fun second(row: JSONObject): String? {
-        val name = row.getString("name")
-        if (rows.count { it.getString("name") == name } < 2) return null
-        val parent = row.string("parent")
-        val where = if (parent == null) "not in any folder" else locations[parent] ?: return null
-        val siblings = rows.filter { it.getString("name") == name && it.string("parent") == parent }
-        if (siblings.size < 2) return where
-        val times = siblings.map { sibling -> sibling.string("modified")?.let { fullWhen(Instant.parse(it)) } }
-        return if (times.all { it != null } && times.distinct().size == times.size) "$where · changed ${times[siblings.indexOf(row)]}"
-        else "$where · id ${row.getString("id").takeLast(6)}"
+        val names = duplicateNames[row.getString("name")] ?: return null
+        fun location(item: JSONObject): String? {
+            val parent = item.string("parent") ?: return "not in any folder"
+            return locations[parent]
+        }
+        val where = location(row) ?: return null
+        val siblings = names.filter { location(it) == where }
+        if (siblings.size == 1) return where
+        val times = siblings.map { it.string("modified")?.let { time -> fullWhen(Instant.parse(time)) } }
+        if (null !in times && times.distinct().size == times.size) return "$where · changed ${times[siblings.indexOf(row)]}"
+        val id = row.getString("id")
+        val suffix = id.takeLast(6)
+        val collides = siblings.count { it.getString("id").takeLast(6) == suffix } > 1
+        return "$where · id ${if (collides) id else suffix}"
     }
 }
 
@@ -319,7 +326,7 @@ internal fun rememberListing(api: HomeApi, query: String, reload: Pair<Int, Int>
         }
     }
     val owner = listing.subject
-    val parents = listing.rows.groupBy { it.getString("name") }.values.filter { it.size > 1 }.flatten()
+    val parents = listing.duplicateNames.values.flatten()
         .mapNotNull { it.string("parent") }.distinct()
     LaunchedEffect(listing, owner, parents) {
         if (owner != null) for (parent in parents) {

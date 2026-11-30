@@ -500,30 +500,29 @@ class PostgresReadRecorder:
                             ).position
                         ),
                     )
-            rows = (
-                (
-                    await connection.execute(
-                        select(read_position).where(
-                            read_position.c.position.in_(positions)
-                        )
-                    )
-                )
-                .mappings()
-                .all()
+            rows = await connection.execute(
+                select(
+                    read_position.c.position,
+                    read_position.c.state,
+                    read_position.c.reservation,
+                    read_position.c.settlement,
+                ).where(read_position.c.position.in_(positions))
             )
-            if any(row["state"] in {"dispatched", "uncertain"} for row in rows):
+            by_position = {row.position: row for row in rows}
+            if any(
+                row.state in {"dispatched", "uncertain"} for row in by_position.values()
+            ):
                 raise RecoveryRequired("original paid read outcome is uncertain")
-            by_position = {row["position"]: row for row in rows}
             for identifier in positions:
                 row = by_position.get(identifier)
-                if row is None or row["reservation"] is None:
+                if row is None or row.reservation is None:
                     continue
-                position = InvocationPosition(row["position"])
-                reservation = Reservation(**row["reservation"])
+                position = InvocationPosition(row.position)
+                reservation = Reservation(**row.reservation)
                 if not await budgets.reserve(position, reservation):
                     raise ValueError("original read charges exceed the frozen budget")
-                if row["settlement"] is not None:
-                    await budgets.settle(position, Settlement(**row["settlement"]))
+                if row.settlement is not None:
+                    await budgets.settle(position, Settlement(**row.settlement))
 
     async def occupy(
         self,

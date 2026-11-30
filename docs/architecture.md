@@ -103,10 +103,9 @@ contract. the current catalog determines callable operations.
   entry. postgres records its digest and custody. filing associates the drive
   account subject and file id with the upload and verifies the bytes before
   releasing the staged original. a gmail download reopens a recorded read with
-  its agent grant and checks the observed part, length and digest. migration
-  `0027` retains validation of the historical custody map. revision `cf7a13a`
-  contains the retired transfer commands. [uploads](../src/jarvis/attachments.py)
-  · [gmail downloads](../src/jarvis/home_gmail.py) · [custody migration](../migrations/versions/0027_drive_custody.py)
+  its agent grant and checks the observed part, length and digest. revision
+  `cf7a13a` contains the historical custody migration and transfer commands. [uploads](../src/jarvis/attachments.py)
+  · [gmail downloads](../src/jarvis/home_gmail.py) · [custody schema](../migrations/schema_0030.sql)
 - **published pages.** the private notes checkout owns the source. its export
   catalog identifies each published edition by slug and git revision, so a
   reference can reopen the edition that was discussed. [page catalog](../src/jarvis/home_pages.py)

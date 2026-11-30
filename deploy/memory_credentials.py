@@ -216,42 +216,64 @@ async def require_initialized_schema(db):
         )
 
 
-async def install_staged(stage, bootstrap):
-    from sqlalchemy import text
+def bootstrap_schema(connection, admit):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import or_, select, text
 
+    from jarvis.db import APPLICATION_SCHEMA_REVISION, metadata
+
+    if connection.scalar(text("SELECT to_regclass('public.alembic_version')")) is None:
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes.update(connection=connection, admit_jarvis_lane=admit)
+        command.upgrade(config, APPLICATION_SCHEMA_REVISION)
+        return
+
+    revision = connection.scalar(text("SELECT version_num FROM public.alembic_version"))
+    if revision != APPLICATION_SCHEMA_REVISION:
+        raise RuntimeError("bootstrap requires the current release schema")
+    # A retry before owner initialization can republish the staged credentials.
+    # The memory singleton and the declared, untouched internal lane are the only seeds.
+    populated = or_(
+        *(
+            select(table).exists()
+            for table in metadata.tables.values()
+            if table.name not in {"memory_state", "memory_lane"}
+        )
+    )
+    initial = connection.scalar(
+        text("""
+        SELECT EXISTS (SELECT FROM memory_state WHERE id = 1 AND leaf_count = 0
+            AND view_through = 0 AND main_parts = '[]' AND compact_parts = '[]'
+            AND NOT main_shrinking AND NOT compact_shrinking
+            AND compaction_error IS NULL
+            AND dream_through = 0 AND last_nightly_attempt_at IS NULL)
+    """)
+    )
+    if connection.scalar(select(populated)) or not initial:
+        raise RuntimeError("bootstrap requires an uninitialized database")
+    lanes = connection.execute(
+        text("""
+        SELECT machine, account, provider, activated_at = last_inventory_at
+            FROM memory_lane
+    """)
+    ).all()
+    if lanes != ([("devbox", "jarvis", "jarvis", True)] if admit else []):
+        raise RuntimeError("bootstrap memory declaration differs")
+
+
+async def install_staged(stage, bootstrap):
     from jarvis.db import create_engine
+    from jarvis.memory_config import MemoryConfig
     from jarvis.ownership import maintenance_ownership
 
     engine = create_engine(os.environ["JARVIS_MIGRATION_DATABASE_URL"])
     try:
         async with maintenance_ownership(engine) as db:
-            async with db.begin() as conn:
-                if (
-                    bootstrap
-                    and await conn.scalar(text("SELECT to_regclass('alembic_version')"))
-                    is None
-                ):
-                    from alembic import command
-                    from alembic.config import Config
-
-                    os.environ["JARVIS_MEMORY_CONFIG_PATH"] = str(stage / "memory.json")
-
-                    def migrate_empty(connection):
-                        config = Config(
-                            str(Path(__file__).resolve().parents[1] / "alembic.ini")
-                        )
-                        config.attributes["connection"] = connection
-                        command.upgrade(config, "0015")
-
-                    await conn.run_sync(migrate_empty)
-                if bootstrap:
-                    revision = await conn.scalar(
-                        text("SELECT version_num FROM alembic_version")
-                    )
-                    if revision != "0015" or await conn.scalar(
-                        text("SELECT EXISTS (SELECT FROM message)")
-                    ):
-                        raise RuntimeError("bootstrap requires empty schema 0015")
+            if bootstrap:
+                admit = MemoryConfig.load(stage / "memory.json").jarvis_admitted
+                async with db.begin() as conn:
+                    await conn.run_sync(bootstrap_schema, admit)
             assistant, embedding, memory = split_environment(
                 (stage / "jarvis.env").read_bytes()
             )

@@ -54,6 +54,7 @@ from jarvis.codex_config import NEON_CONTROL_SOCKET, CodexHostConfig
 from jarvis.config import ConfigurationError
 from jarvis.connectors import GoogleTokenManager
 from jarvis.db import (
+    APPLICATION_SCHEMA_REVISION,
     ASSISTANT_MEMORY_READS,
     action,
     create_engine,
@@ -166,8 +167,6 @@ from jarvis.write_dispatch import (
 )
 
 LOGGER = logging.getLogger(__name__)
-# initialize-state bootstraps only a fresh database stopped at this revision.
-BOOTSTRAP_SCHEMA_REVISION = "0015"
 HOME_SOCKET_GROUP = "jarvis-home"
 
 
@@ -317,7 +316,7 @@ def _validate_runtime_layout(
 async def initialize_state(
     settings: NativeStateSettings, host: CodexHostConfig
 ) -> None:
-    """Pause a fresh 0015 database once; initialize_paused refuses any message."""
+    """Record the initial pause once on a fresh database at the release schema."""
 
     _shared_cognition_directory(Path(host.cognition_cwd_parent), host.client_group)
     directory = settings.runtime_state_directory
@@ -332,16 +331,14 @@ async def initialize_state(
     engine = create_engine(settings.database_url.get_secret_value())
     try:
         async with deployment_ownership(engine) as database:
-            # This bootstrap check replaces the runtime head check: the stopped
-            # cut initializes at 0015, then migrates 0016 and 0017 under this pause.
             async with database.connect() as connection:
                 revision = await connection.scalar(
                     text("SELECT version_num FROM alembic_version")
                 )
-            if revision != BOOTSTRAP_SCHEMA_REVISION:
+            if revision != APPLICATION_SCHEMA_REVISION:
                 raise StartupDefect(
                     "initialize-state requires a fresh database at schema "
-                    + BOOTSTRAP_SCHEMA_REVISION
+                    + APPLICATION_SCHEMA_REVISION
                 )
             await MessageStore(database).initialize_paused(settings.owner_scope)
     finally:

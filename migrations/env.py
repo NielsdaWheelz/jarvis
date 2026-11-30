@@ -5,7 +5,7 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
+from sqlalchemy import Connection, pool, text
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from jarvis.db import metadata, normalize_database_url
@@ -25,9 +25,34 @@ def migration_database_url() -> str:
     return normalize_database_url(database_url)
 
 
-def do_run_migrations(connection: object) -> None:
+def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
+        if not context.get_context().get_current_heads():
+            # Record the provisioned database before Alembic might create its
+            # version table. Only an actual root upgrade acts on this evidence.
+            config.attributes["occupied_before_migration"] = connection.scalar(
+                text("""
+                SELECT EXISTS (
+                    SELECT FROM pg_namespace WHERE nspname NOT IN
+                        ('public', 'information_schema', 'pg_catalog')
+                        AND nspname !~ '^pg_(toast|temp)'
+                    UNION ALL SELECT FROM pg_largeobject_metadata
+                    UNION ALL SELECT FROM pg_extension
+                        WHERE extname NOT IN ('plpgsql', 'vector')
+                    UNION ALL SELECT FROM pg_depend d
+                        WHERE d.refclassid = 'pg_namespace'::regclass
+                        AND d.refobjid = 'public'::regnamespace
+                        AND d.classid <> 'pg_extension'::regclass
+                        AND NOT EXISTS (
+                            SELECT FROM pg_depend member
+                            WHERE member.classid = d.classid
+                            AND member.objid = d.objid AND member.deptype = 'e'
+                            AND member.refclassid = 'pg_extension'::regclass
+                        )
+                )
+            """)
+            )
         context.run_migrations()
 
 

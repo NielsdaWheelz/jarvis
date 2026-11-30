@@ -66,6 +66,7 @@ from jarvis.attachments import AttachmentStore
 from jarvis.mail_files import MailFileFailure, MailFiles
 from jarvis.presence import Presence
 from jarvis.read_dispatch import ReadToolDispatcher
+from jarvis.read_positions import ReadPositionClosed
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
 from jarvis.workspace_catalog import NativeCall
 from jarvis.workspace_enrollment import WorkspaceEnrollment
@@ -168,14 +169,17 @@ class WriteToolDispatcher:
                 if cancellation.cancelled or self._closing:
                     return host_rejected("write_admission_stopped")
                 if binding.spec.id == MEMORY_SAVE_NOTE_SPEC.id:
-                    return await self._read.save_note(
-                        binding=binding,
-                        validated_input=validated_input,
-                        plan=plan,
-                        budgets=budgets,
-                        cancellation=cancellation,
-                        lineage=lineage,
-                    )
+                    try:
+                        return await self._read.save_note(
+                            binding=binding,
+                            validated_input=validated_input,
+                            plan=plan,
+                            budgets=budgets,
+                            cancellation=cancellation,
+                            lineage=lineage,
+                        )
+                    except ReadPositionClosed:
+                        return host_rejected("write_admission_stopped")
                 if not isinstance(validated_input, ActionRequest):
                     raise ToolDispatchDefect("application write needs ActionRequest")
                 result = await self._dispatch_action(

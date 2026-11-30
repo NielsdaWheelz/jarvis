@@ -71,6 +71,10 @@ FRESH_READ_IDS = (
 )
 
 
+class ReadPositionClosed(DeploymentOwnershipDefect):
+    """The original native attempt ended before this position entered."""
+
+
 class PostgresReadRecorder:
     def __init__(
         self,
@@ -593,9 +597,7 @@ class PostgresReadRecorder:
                 or current["terminal_at"] is not None
                 or current["settled"]
             ):
-                raise DeploymentOwnershipDefect(
-                    "native read authority is no longer live"
-                )
+                raise ReadPositionClosed("native read authority is no longer live")
             row = (
                 (
                     await connection.execute(

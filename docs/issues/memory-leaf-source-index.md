@@ -1,0 +1,5 @@
+# duplicate memory leaf source index
+
+at schema `0032`, both `ix_memory_leaf_source` and `uq_memory_leaf_source_record_id` index the single nullable column `memory_leaf.source_record_id`. the qualified macbook postgres catalog shows btree with the same column, sort order, operator class, collation and no predicate or included columns. the latter index enforces uniqueness. the former adds an index entry for every inserted leaf.
+
+the pinned universal-memory schema declares both indexes. jarvis also records the physical indexes in its release-specific archive schema digest. resolve this upstream and qualify the corresponding jarvis transition and reader. a restored generation must retain its own historical reader. verify that duplicate source ids still fail, distinct note leaves can still have null source ids, and a source lookup can use the surviving index. [pinned library schema](https://github.com/NielsdaWheelz/universal-memory/blob/7ba54453969270a5c9514eadd8565b6f2d31c536/src/universal_memory/schema.py) · [jarvis baseline](../../migrations/schema_0030.sql)

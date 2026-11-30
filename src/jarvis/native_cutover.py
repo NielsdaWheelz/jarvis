@@ -17,7 +17,6 @@ from jarvis.db import (
     APPLICATION_SCHEMA_REVISION,
     action,
     message,
-    model_decision,
     native_attempt,
     native_invocation,
     read_position,
@@ -314,12 +313,11 @@ async def require_native_data(database: Database, *, conversation_id: str) -> No
                         position,
                     )
         inference = await connection.scalar(
-            select(model_decision.c.decision_id)
-            .where(
-                model_decision.c.terminal.is_(None),
-                model_decision.c.submission.is_(None),
-            )
-            .limit(1)
+            text("""
+                SELECT decision_id FROM model_decision
+                WHERE terminal IS NULL AND submission IS NULL
+                LIMIT 1
+            """)
         )
         if inference is not None:
             raise NativeActivationDefect(

@@ -1,10 +1,7 @@
-"""Runtime query mappings and table inventory. Migrations own the physical schema."""
+"""Runtime query mappings. Migrations own the physical schema."""
 
 from __future__ import annotations
 
-from typing import cast
-
-from pgvector.sqlalchemy import VECTOR  # pyright: ignore[reportMissingTypeStubs]
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -22,12 +19,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
-from sqlalchemy.types import TypeEngine
-from universal_memory.policy import (
-    EMBEDDING_DIMENSIONS,
-    READ_POOL_SIZE,
-)
-from universal_memory.schema import MEMORY_TABLES
+from universal_memory.policy import READ_POOL_SIZE
 
 from jarvis.database_config import (
     create_engine as create_engine,
@@ -50,7 +42,6 @@ NAMING_CONVENTION = {
 APPLICATION_SCHEMA_REVISION = "0032"
 
 metadata = MetaData(naming_convention=NAMING_CONVENTION)
-vector_1536 = cast(TypeEngine[object], VECTOR(EMBEDDING_DIMENSIONS))
 
 message = Table(
     "message",
@@ -180,39 +171,6 @@ owner_shown = Table(
     Column("via", Text, nullable=False),
 )
 
-memory_log = Table(
-    "memory_log",
-    metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column("text", Text, nullable=False),
-    Column(
-        "created_at",
-        DateTime(timezone=True),
-        nullable=False,
-        server_default=text("CURRENT_TIMESTAMP"),
-    ),
-    Column("embedding", vector_1536),
-    Column("agent_submission", JSONB(none_as_null=True)),
-    Column("synthesis", JSONB(none_as_null=True)),
-)
-
-
-memory_summary = Table(
-    "memory_summary",
-    metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column("text", Text, nullable=False),
-    Column("source_memory_ids", ARRAY(UUID(as_uuid=True)), nullable=False),
-    Column(
-        "created_at",
-        DateTime(timezone=True),
-        nullable=False,
-        server_default=text("CURRENT_TIMESTAMP"),
-    ),
-    Column("embedding", vector_1536),
-)
-
-
 action = Table(
     "action",
     metadata,
@@ -265,55 +223,6 @@ home_notice = Table(
     ),
     Column("provider_id", Text),
     Column("provider", Text),
-)
-
-
-workspace_block = Table(
-    "workspace_block",
-    metadata,
-    Column("id", UUID(as_uuid=True), ForeignKey("message.id"), primary_key=True),
-    Column("origin_kind", Text, nullable=False),
-    Column("origin_id", UUID(as_uuid=True), nullable=False),
-    Column("product", Text, nullable=False),
-    Column("operation", Text, nullable=False),
-    Column("target_key", Text, nullable=False),
-    Column("reason", Text, nullable=False),
-    Column("remedy", Text, nullable=False),
-    Column("state", Text, nullable=False),
-    Column("grant_id", UUID(as_uuid=True)),
-    Column("operation_ref", JSONB(none_as_null=True), nullable=False),
-    Column("verified_receipt", JSONB(none_as_null=True)),
-    Column("revision", BigInteger, nullable=False, server_default=text("1")),
-    Column("retry_at", DateTime(timezone=True)),
-    Column("updated_at", DateTime(timezone=True), nullable=False),
-    Column("notice_anchor", UUID(as_uuid=True), ForeignKey("message.id")),
-)
-
-
-model_decision = Table(
-    "model_decision",
-    metadata,
-    Column("decision_id", Text, primary_key=True),
-    Column("scope_key", Text, nullable=False),
-    Column("thread_id", Text),
-    Column(
-        "first_input_id",
-        UUID(as_uuid=True),
-        ForeignKey("message.id", ondelete="RESTRICT"),
-    ),
-    Column("ordinal", Integer, nullable=False),
-    Column("request_fingerprint", Text, nullable=False),
-    Column("request", JSONB, nullable=False),
-    Column("terminal", JSONB(none_as_null=True)),
-    Column("submission", JSONB(none_as_null=True)),
-    Column("host_evidence", JSONB(none_as_null=True)),
-    Column(
-        "created_at",
-        DateTime(timezone=True),
-        nullable=False,
-        server_default=text("CURRENT_TIMESTAMP"),
-    ),
-    Column("completed_at", DateTime(timezone=True)),
 )
 
 
@@ -555,7 +464,3 @@ attachment = Table(
     Column("error", Text),
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
-
-
-for memory_table in MEMORY_TABLES:
-    memory_table.to_metadata(metadata)

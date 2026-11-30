@@ -220,6 +220,7 @@ def bootstrap_schema(connection, admit):
     from alembic import command
     from alembic.config import Config
     from sqlalchemy import or_, select, text
+    from universal_memory.schema import metadata as memory_schema
 
     from jarvis.db import APPLICATION_SCHEMA_REVISION, metadata
 
@@ -235,11 +236,14 @@ def bootstrap_schema(connection, admit):
     # A retry before owner initialization can republish the staged credentials.
     # The memory singleton and the declared, untouched internal lane are the only seeds.
     populated = or_(
+        text(
+            "EXISTS (SELECT FROM model_decision UNION ALL SELECT FROM workspace_block)"
+        ),
         *(
             select(table).exists()
-            for table in metadata.tables.values()
+            for table in (*metadata.tables.values(), *memory_schema.tables.values())
             if table.name not in {"memory_state", "memory_lane"}
-        )
+        ),
     )
     initial = connection.scalar(
         text("""

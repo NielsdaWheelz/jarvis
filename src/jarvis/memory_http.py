@@ -26,7 +26,7 @@ from mcp.types import (
     Tool,
 )
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.responses import JSONResponse
@@ -322,13 +322,15 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
             raise MemoryError("forbidden")
 
     async def lane_receipts(
-        connection: AsyncConnection, machine: str, declared: Mapping[str, Lane]
+        connection: AsyncConnection,
+        declared: Mapping[str, Lane],
+        scope: ColumnElement[bool],
     ) -> dict[str, LaneReceipt]:
         if not declared:
             return {}
         rows = await connection.execute(
             select(memory_lane).where(
-                memory_lane.c.machine == machine,
+                scope,
                 memory_lane.c.account.in_(list(declared)),
             )
         )
@@ -339,7 +341,6 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
                 last_inventory_at=row.last_inventory_at,
             )
             for row in rows
-            if row.provider == declared[row.account].provider
         }
 
     async def lanes(request: Request) -> JSONResponse:
@@ -350,7 +351,9 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
             if lane.machine == machine and lane.admit and lane.provider != "jarvis"
         }
         async with memory.database.connect() as connection:
-            active = await lane_receipts(connection, machine, admitted)
+            active = await lane_receipts(
+                connection, admitted, memory_lane.c.machine == machine
+            )
         statuses: list[CaptureLane] = []
         for account, lane in admitted.items():
             receipt = active.get(account)
@@ -403,6 +406,9 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
                 returned = tuple(by_native[key] for key in sampled if key in by_native)
             else:
                 declared = {lane.account: lane}
+                scope = (memory_lane.c.machine == lane.machine) & (
+                    memory_lane.c.provider == lane.provider
+                )
                 try:
                     returned = await memory.library.sync_conversations(
                         connection,
@@ -412,13 +418,13 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
                         value.complete,
                     )
                 except MemoryError as error:
-                    # An inactive lane cannot submit even a malformed ordinary inventory.
+                    # A pending lane cannot submit even a malformed inventory.
                     if error.code == "invalid_input" and not await lane_receipts(
-                        connection, lane.machine, declared
+                        connection, declared, scope
                     ):
                         raise MemoryError("forbidden") from None
                     raise
-                receipt = (await lane_receipts(connection, lane.machine, declared))[
+                receipt = (await lane_receipts(connection, declared, scope))[
                     lane.account
                 ]
             known_query = select(source_conversation).where(

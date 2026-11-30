@@ -56,6 +56,7 @@ let armed = null,
 let displayed = "",
   routeVersion = 0,
   overviewPage = null,
+  overviewVersion = "",
   restoreOverview = false,
   revealTodo = null;
 const todoRows = new Map();
@@ -1530,6 +1531,8 @@ async function canvasRead(ver) {
     if (!page || page.offset !== 0 || page.items.length !== page.total || active.size !== page.total)
       throw new Error("incomplete todo list");
     overviewPage = page;
+    const checked = "checked " + time(page.as_of, page.timezone).toLowerCase();
+    if ($("checked").textContent !== checked) $("checked").textContent = checked;
     const open = { ...history.state.openTodos };
     for (const id of Object.keys(open))
       if (id !== history.state.todoTarget && !active.has(id)) delete open[id];
@@ -1572,15 +1575,7 @@ async function canvasRead(ver) {
   await artifacts.showEdition(work, edition, ref, same);
 }
 
-function civilDate(value) {
-  return new Date(value + "T12:00:00Z")
-    .toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      timeZone: "UTC",
-    })
-    .toLowerCase();
-}
+const civilDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
 function overviewPosition(origin = document.activeElement) {
   const rows = [...$("todo-list").querySelectorAll(".todo-row")];
@@ -1662,7 +1657,7 @@ function makeTodoRow(id) {
     row.pending = {};
     changeState({ openTodos: open });
     summary.focus({ preventScroll: true });
-    renderOverview();
+    renderTodoRow(row, true);
     if (Object.hasOwn(open, id)) {
       readTodoPart(row, "record", true);
       readTodoPart(row, "results", true);
@@ -1677,22 +1672,55 @@ function makeTodoRow(id) {
   return row;
 }
 
-function renderTodoBody(row, open) {
-  row.body.hidden = !open && row.record !== null;
-  if (row.body.hidden) return;
-  const record = row.record;
-  const item = record?.record;
-  const timezone = record?.timezone || overviewPage?.timezone || "UTC";
-  const wake = item?.wake_at && (
-    (Date.parse(item.wake_at) <= Date.parse(record.as_of) ? "scheduled wake was due " : "next scheduled wake ") +
-    time(item.wake_at, record.timezone).toLowerCase()
+function renderTodoRow(row, preservePosition = false) {
+  const record = row.record?.record;
+  const expanded = Object.hasOwn(history.state.openTodos || {}, row.id);
+  const summary = row.item || record;
+  const title = summary?.title || "todo";
+  const caption = [];
+  if (summary?.due_date) {
+    const closed = summary.state === "done" || summary.state === "cancelled";
+    const when = closed ? "due" : summary.due_date < overviewPage?.today ? "overdue" :
+      summary.due_date === overviewPage?.today ? "due today" : "due";
+    caption.push(when + " · " + civilDate.format(new Date(summary.due_date + "T12:00:00Z")).toLowerCase());
+  }
+  if (summary?.state && summary.state !== row.item?.section) caption.push(summary.state.replaceAll("_", " "));
+  const text = caption.join(" · ");
+  const missing = row.record === null;
+  const showBody = expanded || missing;
+  const timezone = row.record?.timezone || overviewPage?.timezone || "UTC";
+  const wake = showBody && record?.wake_at && (
+    (Date.parse(record.wake_at) <= Date.parse(row.record.as_of) ? "scheduled wake was due " : "next scheduled wake ") +
+    time(record.wake_at, row.record.timezone).toLowerCase()
   );
-  const version = JSON.stringify([record === null, item, wake, timezone, row.results, row.cursors, row.errors]);
-  if (row.version === version) return;
-  row.version = version;
+  const summaryVersion = JSON.stringify([title, text, expanded, missing]);
+  const bodyVersion = showBody && JSON.stringify([missing, record, wake, timezone, row.results, row.cursors, row.errors]);
+  const paintBody = showBody && row.bodyVersion !== bodyVersion;
+  if (row.summaryVersion === summaryVersion && !paintBody) {
+    if (preservePosition && restoreOverview) finishTodoLayout(todoPosition());
+    return;
+  }
+  const position = preservePosition && todoPosition();
+  if (row.summaryVersion !== summaryVersion) {
+    row.summaryVersion = summaryVersion;
+    if (row.summary.firstChild.textContent !== title) row.summary.firstChild.textContent = title;
+    if (row.summary.lastChild.textContent !== text) row.summary.lastChild.textContent = text;
+    row.summary.lastChild.hidden = !text;
+    row.summary.hidden = missing;
+    row.summary.setAttribute("aria-expanded", String(expanded));
+    row.body.hidden = !expanded && !missing;
+  }
+  if (paintBody) {
+    row.bodyVersion = bodyVersion;
+    renderTodoBody(row, record, wake, timezone);
+  }
+  if (preservePosition) finishTodoLayout(position);
+}
+
+function renderTodoBody(row, item, wake, timezone) {
   const body = row.body;
   body.replaceChildren();
-  if (record === null) {
+  if (row.record === null) {
     body.append(linkedText("this todo is no longer available."));
   }
   if (item) {
@@ -1704,7 +1732,7 @@ function renderTodoBody(row, open) {
     body.append(discussTodo, link("link to this todo", "/t/" + row.id));
   }
   const results = row.results;
-  if (record !== null && results && (results.items.length || row.cursors.length)) {
+  if (row.record !== null && results && (results.items.length || row.cursors.length)) {
     const section = el("section", undefined, "linked-results");
     section.append(el("h3", "results"));
     const list = el("ul");
@@ -1729,7 +1757,7 @@ function renderTodoBody(row, open) {
     body.append(section);
   }
   for (const [part, problem] of Object.entries(row.errors)) {
-    if (record === null && part === "results") continue;
+    if (row.record === null && part === "results") continue;
     const login = problem === "login";
     const status = el("p");
     const retry = button(login ? "sign in" : "retry", login
@@ -1739,42 +1767,28 @@ function renderTodoBody(row, open) {
       part === "record" ? "couldn’t check this todo. " : "couldn’t check results. ", retry);
     body.append(status);
   }
-  if (record === undefined && !row.errors.record) body.prepend(el("p", "loading todo…"));
+  if (row.record === undefined && !row.errors.record) body.prepend(el("p", "loading todo…"));
 }
 
 function renderOverview() {
   const page = overviewPage;
   const target = history.state.todoTarget;
-  const open = history.state.openTodos || {};
   const list = $("todo-list");
-  const position = readingTodos() && (restoreOverview ? history.state.position : overviewPosition());
+  const version = JSON.stringify([routeVersion, page?.items, page?.today,
+    page?.timezone, page?.backlog_remaining]);
+  if (overviewVersion === version && !restoreOverview && !revealTodo) return;
+  overviewVersion = version;
+  const position = todoPosition();
   const existing = new Map([...list.children].map((node) => [node.dataset.key, node]));
   const children = [];
   const ids = new Set();
-  const addRow = (id, item, group) => {
+  const addRow = (id, item) => {
     let row = todoRows.get(id);
     if (!row) todoRows.set(id, row = makeTodoRow(id));
+    row.item = item;
     ids.add(id);
     children.push(row.node);
-    const record = row.record?.record;
-    const summary = item || record;
-    const title = summary?.title || "todo";
-    const caption = [];
-    if (summary?.due_date) {
-      const closed = summary.state === "done" || summary.state === "cancelled";
-      const when = closed ? "due" : summary.due_date < page?.today ? "overdue" :
-        summary.due_date === page?.today ? "due today" : "due";
-      caption.push(when + " · " + civilDate(summary.due_date));
-    }
-    if (summary?.state && summary.state !== group) caption.push(summary.state.replaceAll("_", " "));
-    if (row.summary.firstChild.textContent !== title) row.summary.firstChild.textContent = title;
-    const text = caption.join(" · ");
-    if (row.summary.lastChild.textContent !== text) row.summary.lastChild.textContent = text;
-    row.summary.lastChild.hidden = !text;
-    const expanded = Object.hasOwn(open, id);
-    row.summary.hidden = row.record === null;
-    row.summary.setAttribute("aria-expanded", String(expanded));
-    renderTodoBody(row, expanded);
+    renderTodoRow(row);
   };
   if (target && !page?.items.some((item) => item.id === target)) addRow(target);
   let group;
@@ -1789,14 +1803,22 @@ function renderOverview() {
       if (heading.textContent !== headingText) heading.textContent = headingText;
       children.push(heading);
     }
-    addRow(item.id, item, group);
+    addRow(item.id, item);
   }
   for (const id of todoRows.keys()) if (!ids.has(id)) todoRows.delete(id);
   for (let i = 0; i < children.length; i++)
     if (list.children[i] !== children[i]) list.insertBefore(children[i], list.children[i] || null);
   while (list.children.length > children.length) list.lastChild.remove();
   $("todo-empty").hidden = page?.total !== 0;
-  $("checked").textContent = page ? "checked " + time(page.as_of, page.timezone).toLowerCase() : "";
+  finishTodoLayout(position);
+}
+
+function todoPosition() {
+  return readingTodos() && (restoreOverview ? history.state.position : overviewPosition());
+}
+function finishTodoLayout(position) {
+  const page = overviewPage;
+  const open = history.state.openTodos || {};
   if (revealTodo && todoRows.has(revealTodo) && readingTodos()) {
     const row = todoRows.get(revealTodo);
     const title = row.summary.hidden ? row.node : row.summary;
@@ -1855,7 +1877,7 @@ async function readTodoPart(row, part, force) {
   } finally {
     if (current()) {
       delete row.pending[part];
-      renderOverview();
+      renderTodoRow(row, true);
     }
   }
 }

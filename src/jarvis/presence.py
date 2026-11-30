@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -26,6 +26,10 @@ if TYPE_CHECKING:
     from jarvis.actions import StoredAction
     from jarvis.kernel import DeferredRoute
     from jarvis.ownership import Database
+
+type _ActivityKey = (
+    tuple[Literal["stock", "child"], str] | tuple[Literal["tool"], str, str]
+)
 
 _TRIGGERS = {
     ("owner", "web"): "you",
@@ -52,7 +56,7 @@ class Presence:
         self._attempt: UUID | None = None
         # The service's dispatch lane admits one recorded write at a time.
         self._effect: tuple[UUID, datetime, str, str | None] | None = None
-        self._activities: dict[tuple[str, ...], str] = {}
+        self._activities: dict[_ActivityKey, str] = {}
         self.deferral: DeferredRoute | None = None
 
     def arm(self, attempt: UUID) -> None:

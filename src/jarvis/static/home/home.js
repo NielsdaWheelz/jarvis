@@ -102,11 +102,7 @@ const attention = chatAttention({
     reread = visitOpening = true;
     refresh();
   },
-  preservePosition(update) {
-    const anchor = chatAnchor();
-    update();
-    restoreChatAnchor(anchor);
-  },
+  preservePosition: preserveChatPosition,
   place(node) {
     finishAdvance();
     fontOpening = null;
@@ -843,7 +839,6 @@ function renderMessage(m, existing) {
   if (node.controls) node.controls.replaceWith(controls);
   else node.append(controls);
   node.controls = controls;
-  node.dataset.version = JSON.stringify(m);
   node.dataset.at = m.at;
   node.dataset.order = instant(m.at) + m.id;
   if (!existing) attention.render(node, m);
@@ -876,6 +871,11 @@ function chatAnchor() {
   const node = [...transcript.children].find((child) =>
     child.matches("article") && child.getBoundingClientRect().bottom > top);
   return node ? { id:node.id, offset:chatOffset(node) } : null;
+}
+function preserveChatPosition(change) {
+  const anchor = chatAnchor();
+  change();
+  restoreChatAnchor(anchor);
 }
 function preservePage(change) {
   finishAdvance();
@@ -923,25 +923,25 @@ for (const event of ["wheel", "touchstart", "pointerdown", "keydown"])
 
 let checkingVisible = new Set();
 function merge(items, absent = []) {
-  if (absent.length || items.some(m => $("msg-" + m.id)?.dataset.version !== JSON.stringify(m))) finishAdvance();
-  const anchor = chatAnchor();
-  let mutated = Boolean(absent.length);
-  if (mutated) {
+  let anchor, ordered;
+  function beginLayout() {
+    finishAdvance();
+    anchor = chatAnchor();
     attention.beforeLayoutChange(absent.map(node => node.dataset.messageId));
-    const edge = $("msg-" + oldest)?.dataset.order;
+    const edge = absent.length && $("msg-" + oldest)?.dataset.order;
     for (const node of absent) {
       checkingVisible.delete(node.dataset.messageId);
       const shown = JSON.parse(node.dataset.version).present;
       if (shown) presentations.delete(shown.request_id);
       node.remove();
     }
-    const remaining = [...transcript.querySelectorAll(":scope > article")];
-    if (!$("msg-" + oldest)) oldest = remaining.find(node => node.dataset.order >= edge)?.dataset.messageId ?? null;
-    if (!$("msg-" + latest)) latest = remaining.at(-1)?.dataset.messageId ?? null;
+    ordered = [...transcript.querySelectorAll(":scope > article")];
+    if (!absent.length) return;
+    if (!$("msg-" + oldest)) oldest = ordered.find(node => node.dataset.order >= edge)?.dataset.messageId ?? null;
+    if (!$("msg-" + latest)) latest = ordered.at(-1)?.dataset.messageId ?? null;
     $("chat-live").textContent = "an earlier message is no longer available.";
   }
-  // Only messages participate in the order, including when reading around a day head.
-  const ordered = [...transcript.querySelectorAll(":scope > article")];
+  if (absent.length) beginLayout();
   for (const m of items) {
     checkingVisible.delete(m.id);
     const existing = $("msg-" + m.id);
@@ -958,11 +958,12 @@ function merge(items, absent = []) {
         else presentations.delete(request_id);
       } else presentations.set(request_id, objectPath(ref));
     }
-    if (existing?.dataset.version === JSON.stringify(m)) continue;
-    if (!mutated) attention.beforeLayoutChange();
-    mutated = true;
+    const version = JSON.stringify(m);
+    if (existing?.dataset.version === version) continue;
+    if (!ordered) beginLayout();
     const focused = existing?.contains(document.activeElement) ? document.activeElement : null;
     const node = renderMessage(m, existing);
+    node.dataset.version = version;
     if (m.id === selectedMessage) node.classList.add("selected");
     if (existing) {
       if (!focused || focused.isConnected) continue;
@@ -985,7 +986,7 @@ function merge(items, absent = []) {
     transcript.insertBefore(node, ordered[lo] || null);
     ordered.splice(lo, 0, node);
   }
-  if (mutated) {
+  if (ordered) {
     const heads = new Map([...transcript.querySelectorAll(".day-head")].map(node => [node.id, node]));
     let day;
     for (const node of ordered) {
@@ -1179,11 +1180,7 @@ async function messages(ver, paired) {
   if (initial || visitOpening) {
     const boundary = [...transcript.querySelectorAll("article")].find((node) =>
       attention.fresh(node.dataset.messageId));
-    if (visitOpening) {
-      const anchor = chatAnchor();
-      attention.openBoundary(boundary);
-      restoreChatAnchor(anchor);
-    }
+    if (visitOpening) preserveChatPosition(() => attention.openBoundary(boundary));
     if ((initial || placeVisit) && !returning && !isDetail(location.pathname))
       pendingOpening = { node:$("chat-boundary") || boundary, capped:initial && seenNew < data.new_total };
     visitOpening = false;

@@ -13,10 +13,18 @@ def upgrade() -> None:
         CREATE TABLE workspace_grant_subject (
             grant_id uuid PRIMARY KEY,
             subject text NOT NULL CHECK (octet_length(subject) BETWEEN 1 AND 255),
-            provenance text NOT NULL CHECK (provenance IN ('enrollment', 'original', 'operator'))
+            provenance text NOT NULL
+                CHECK (provenance IN ('enrollment', 'original', 'operator'))
         )
     """)
     op.execute("GRANT SELECT, INSERT ON workspace_grant_subject TO jarvis_runtime")
+    op.execute("""
+        DO $$ BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'jarvis_backup') THEN
+                GRANT SELECT ON public.workspace_grant_subject TO jarvis_backup;
+            END IF;
+        END $$
+    """)
 
 
 def downgrade() -> None:

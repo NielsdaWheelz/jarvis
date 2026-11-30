@@ -636,6 +636,7 @@ class MemoryService:
                     ).scalars()
                 )
                 events: list[Event] = []
+                body_size = 2  # Opening and closing array brackets.
                 consumed = 0
                 for original, event_id in zip(batch, event_ids, strict=True):
                     if event_id in archived:
@@ -757,12 +758,9 @@ class MemoryService:
                                 else None,
                             }
                         )
-                    if (
-                        encoded_size(
-                            [e.model_dump(mode="json") for e in (*events, event)]
-                        )
-                        > BODY_BYTES
-                    ):
+                    event_size = encoded_size(event.model_dump(mode="json"))
+                    body_size += event_size + (1 if events else 0)
+                    if body_size > BODY_BYTES:
                         if not events:
                             raise MemoryError("event_too_large")
                         break

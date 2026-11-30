@@ -41,11 +41,19 @@ from universal_memory.schema import source_conversation, source_record
 from universal_memory.store import EmbeddingCandidate, EmbeddingKey
 from universal_memory.types import (
     Conversation,
+    DateInput,
+    DateResult,
     Event,
     Lane,
     NoteReceipt,
+    OpenInput,
+    OpenPage,
     SearchInput,
     SearchResult,
+    ViewInput,
+    ViewPage,
+    ZoomInput,
+    ZoomResult,
     normalize_event,
 )
 
@@ -66,6 +74,9 @@ from jarvis.ownership import Database, DeploymentOwnershipDefect, memory_is_admi
 
 LOGGER = logging.getLogger(__name__)
 INDEX_INTERVAL_SECONDS = 60
+
+type MemoryReadInput = SearchInput | OpenInput | ViewInput | ZoomInput | DateInput
+type MemoryReadResult = SearchResult | OpenPage | ViewPage | ZoomResult | DateResult
 
 
 async def _until_stopped[T](
@@ -142,6 +153,25 @@ class MemoryService:
                 await connection.execute(select(literal(1)))
         except (DeploymentOwnershipDefect, SQLAlchemyError):
             raise MemoryServiceError("unavailable") from None
+
+    async def read(
+        self, value: MemoryReadInput, *, cutoff: int | None
+    ) -> MemoryReadResult:
+        match value:
+            case SearchInput():
+                return await self.search(value, cutoff=cutoff)
+            case OpenInput():
+                return await self.library.open(value, cutoff=cutoff)
+            case ViewInput():
+                return await self.library.view(value.cursor, cutoff=cutoff)
+            case ZoomInput():
+                return await self.library.zoom(
+                    value.start, value.count, cutoff=cutoff, generation=value.generation
+                )
+            case DateInput():
+                return await self.library.date(
+                    value.position, cutoff=cutoff, generation=value.generation
+                )
 
     async def search(
         self,

@@ -39,16 +39,7 @@ from universal_memory.tools import (
     MemoryToolFailure,
     SaveNoteInput,
 )
-from universal_memory.types import (
-    Conversation,
-    DateInput,
-    Lane,
-    LaneReceipt,
-    OpenInput,
-    SearchInput,
-    ViewInput,
-    ZoomInput,
-)
+from universal_memory.types import Conversation, Lane, LaneReceipt
 
 from jarvis.memory_capture import (
     INGEST_REQUEST,
@@ -67,7 +58,6 @@ from jarvis.memory_nexus import add_nexus_routes
 from jarvis.memory_service import MemoryService
 from jarvis.ownership import DeploymentOwnershipDefect
 
-MCP_PROTOCOL_REVISION = "2025-11-25"
 _LOG = logging.getLogger(__name__)
 
 
@@ -241,28 +231,9 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
                 if spec is None or len(arguments) > spec.limits.max_input_bytes:
                     raise MemoryError("invalid_input")
                 async with asyncio.timeout(spec.limits.deadline_seconds):
-                    match params.name:
-                        case "memory_view":
-                            value = ViewInput.model_validate_json(arguments)
-                            result = await memory.library.view(value.cursor)
-                        case "memory_zoom":
-                            value = ZoomInput.model_validate_json(arguments)
-                            result = await memory.library.zoom(
-                                value.start, value.count, generation=value.generation
-                            )
-                        case "memory_date":
-                            value = DateInput.model_validate_json(arguments)
-                            result = await memory.library.date(
-                                value.position, generation=value.generation
-                            )
-                        case "memory_search":
-                            value = SearchInput.model_validate_json(arguments)
-                            result = await memory.search(value)
-                        case "memory_open":
-                            value = OpenInput.model_validate_json(arguments)
-                            result = await memory.library.open(value)
-                        case _:
-                            raise MemoryError("invalid_input")
+                    result = await memory.read(
+                        spec.input_type.model_validate_json(arguments), cutoff=None
+                    )
             return CallToolResult(
                 content=[
                     TextContent(

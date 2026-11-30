@@ -89,8 +89,6 @@ class JarvisService:
         self._memory = memory
         self._work_timer = work_timer
         self._event_poller = event_poller
-        self._event_poll_task: asyncio.Task[None] | None = None
-        self._work_timer_task: asyncio.Task[None] | None = None
         self._database = database
         self._store = MessageStore(database, workspace=workspace)
         self._workspace_enrollment = workspace.enrollment
@@ -110,16 +108,13 @@ class JarvisService:
         self._shutdown = asyncio.Event()
         self._dispatch_lane = dispatch_lane
         self._delivery_work = asyncio.Event()
-        self._delivery_task: asyncio.Task[None] | None = None
         self._runner.notify_delivery = self.request_delivery
         self._runner.notify_work = self.request_work
         self._active_lock = asyncio.Lock()
         self._active_cancellation: CancellationToken | None = None
         self._active_background: BackgroundWorkerPort | None = None
         self._background_cancellation: CancellationToken | None = None
-        self._dream_timer_task: asyncio.Task[None] | None = None
-        self._delegation_task: asyncio.Task[None] | None = None
-        self._delegation_cancellation: CancellationToken | None = None
+        self._delegation_cancellation = CancellationToken()
         self._dream_due = False
         self._startup_ready = False
 
@@ -182,25 +177,14 @@ class JarvisService:
         """Run until shutdown, draining serial work and pending delivery."""
 
         self._work_timer.notify_changed()
-        self._work_timer_task = asyncio.create_task(
-            self._run_work_timer(), name="jarvis-work-timer"
+        timer = asyncio.create_task(self._work_timer.run(), name="jarvis-work-timer")
+        poller = asyncio.create_task(
+            self._event_poller.run(self._shutdown), name="jarvis-event-poller"
         )
-        self._work_timer_task.add_done_callback(self._timer_stopped)
-        self._event_poll_task = asyncio.create_task(
-            self._run_event_poller(), name="jarvis-event-poller"
-        )
-        self._event_poll_task.add_done_callback(self._timer_stopped)
-        self._delivery_task = asyncio.create_task(
-            self._deliver(), name="jarvis-delivery"
-        )
-        self._delivery_task.add_done_callback(lambda _task: self._work.set())
+        delivery = asyncio.create_task(self._deliver(), name="jarvis-delivery")
         self.request_delivery()
-        self._dream_timer_task = asyncio.create_task(
-            self._dream_timer(),
-            name="jarvis-dream-timer",
-        )
-        self._delegation_cancellation = CancellationToken()
-        self._delegation_task = asyncio.create_task(
+        dream = asyncio.create_task(self._dream_timer(), name="jarvis-dream-timer")
+        delegation = asyncio.create_task(
             self._delegations.run(
                 self._delegation_cancellation,
                 paused=self._paused.is_paused,
@@ -209,58 +193,40 @@ class JarvisService:
             ),
             name="jarvis-delegations",
         )
-        self._delegation_task.add_done_callback(lambda _task: self._work.set())
+        tasks = (poller, timer, delegation, delivery, dream)
+        stopped: asyncio.Task[None] | None = None
+
+        def child_stopped(task: asyncio.Task[None]) -> None:
+            nonlocal stopped
+            if not self._shutdown.is_set():
+                stopped = task
+                self.request_shutdown()
+
+        for task in tasks:
+            task.add_done_callback(child_stopped)
         try:
             while not self._shutdown.is_set():
                 await self._work.wait()
                 self._work.clear()
                 if self._shutdown.is_set():
                     return
-                if self._delivery_task.done():
-                    self._delivery_task.result()
-                    raise RuntimeError("the push delivery task stopped unexpectedly")
-                if self._delegation_task.done():
-                    self._delegation_task.result()
-                    raise RuntimeError("delegation observer stopped unexpectedly")
                 self._set_native_wake(None)
                 await self._drain()
         finally:
             self.request_shutdown()
-            self._work_timer_task.cancel()
-            self._delegation_cancellation.cancel()
-            self._delivery_task.cancel()
-            self._dream_timer_task.cancel()
-            tasks = [
-                self._event_poll_task,
-                self._work_timer_task,
-                self._delegation_task,
-                self._delivery_task,
-                self._dream_timer_task,
-            ]
+            for task in (timer, delivery, dream):
+                task.cancel()
             results = await asyncio.gather(*tasks, return_exceptions=True)
-            self._delegation_task = None
-            self._delegation_cancellation = None
-            self._delivery_task = None
-            self._event_poll_task = None
-            self._work_timer_task = None
-            self._dream_timer_task = None
-            await self._runner.close()
-            for result in results:
-                if isinstance(result, Exception):
-                    raise result
-
-    def _timer_stopped(self, task: asyncio.Task[None]) -> None:
-        if not task.cancelled():
-            self.request_shutdown()
-
-    async def _run_event_poller(self) -> None:
-        await self._event_poller.run(self._shutdown)
-        if not self._shutdown.is_set():
-            raise RuntimeError("event poller stopped unexpectedly")
-
-    async def _run_work_timer(self) -> None:
-        await self._work_timer.run()
-        raise RuntimeError("work timer stopped unexpectedly")
+            try:
+                await self._runner.close()
+                for result in results:
+                    if isinstance(result, Exception):
+                        raise result
+            finally:
+                if stopped is not None:
+                    if not stopped.cancelled():
+                        stopped.result()
+                    raise RuntimeError(f"{stopped.get_name()} stopped unexpectedly")
 
     def request_work(self) -> None:
         if (
@@ -294,10 +260,7 @@ class JarvisService:
             and self._active_background is not None
         ):
             self._active_background.request_interrupt(self._background_cancellation)
-        if self._dream_timer_task is not None:
-            self._dream_timer_task.cancel()
-        if self._delegation_cancellation is not None:
-            self._delegation_cancellation.cancel()
+        self._delegation_cancellation.cancel()
 
     def request_delivery(self) -> None:
         self._delivery_work.set()

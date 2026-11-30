@@ -586,11 +586,6 @@ a {
 #draft-revision dd {
   margin: 0;
 }
-.draft-revision-body {
-  border-top: 1px solid var(--line);
-  margin-top: 1.25rem;
-  padding-top: 1rem;
-}
 #todos {
   max-width: 48rem;
   padding: clamp(1.25rem, 5vw, 4rem);

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from llm_tools import (
     Available,
@@ -37,26 +36,20 @@ from jarvis.mail_files import (
     MailLimit,
     Sha256,
 )
-from jarvis.read_tools import ATTACHMENT_OPERATION_SECONDS
 from jarvis.workspace_catalog import CATALOG_WRITE_ID, WIRE_BYTES, NativeCall
 from jarvis.workspace_mcp import HUMAN_WAIT_SECONDS
 from jarvis.workspace_write_models import (
-    CalendarWriteReceipt,
     CatalogWriteReceipt,
     CreateDraft,
-    CreateEvent,
-    DeleteEvent,
-    DocsUpdate,
     DraftWriteReceipt,
-    DriveCopy,
-    DriveCreate,
-    DriveRevise,
-    DriveWriteReceipt,
-    UpdateEvent,
+    EventTime,
+    GmailEnvelope,
+    Mailbox,
+    Reminder,
+    bounded_utf8,
 )
 from jarvis.write_connectors import (
     GoogleWriteFailure,
-    WorkspaceWriteFailure,
     execute_workspace_write,
 )
 
@@ -81,103 +74,10 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
-def _bounded_utf8(value: str, maximum: int, name: str) -> str:
-    if len(value.encode("utf-8")) > maximum:
-        raise ValueError(f"{name} exceeds its UTF-8 byte bound")
-    return value
-
-
 def _utc(value: datetime) -> datetime:
     if value.utcoffset() != UTC.utcoffset(value):
         raise ValueError("timestamp must use UTC offset")
     return value
-
-
-def _timezone(value: str) -> str:
-    if not value or value != value.strip():
-        raise ValueError("time zone must be a non-empty IANA name")
-    try:
-        ZoneInfo(value)
-    except ZoneInfoNotFoundError as exc:
-        raise ValueError("time zone must be an installed IANA name") from exc
-    return _bounded_utf8(value, 255, "time zone")
-
-
-class Mailbox(_StrictModel):
-    name: Annotated[str | None, Field(max_length=320)]
-    address: Annotated[str, Field(min_length=3, max_length=320)]
-
-    @field_validator("name")
-    @classmethod
-    def bounded_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if "\r" in value or "\n" in value:
-            raise ValueError("mailbox name contains a line break")
-        return _bounded_utf8(value, 320, "mailbox name")
-
-    @field_validator("address")
-    @classmethod
-    def normalized_address(cls, value: str) -> str:
-        if value != value.strip() or "\r" in value or "\n" in value:
-            raise ValueError("mailbox address is not normalized")
-        local, separator, domain = value.rpartition("@")
-        if (
-            not separator
-            or not local
-            or not domain
-            or any(character.isspace() for character in value)
-        ):
-            raise ValueError("mailbox address is invalid")
-        try:
-            normalized_domain = domain.encode("idna").decode("ascii").lower()
-        except UnicodeError as exc:
-            raise ValueError("mailbox domain is invalid") from exc
-        return _bounded_utf8(f"{local}@{normalized_domain}", 320, "mailbox address")
-
-
-class GmailReplyTo(_StrictModel):
-    thread_id: Annotated[str, Field(min_length=1, max_length=1_024)]
-    parent_message_id: Annotated[str, Field(min_length=1, max_length=1_024)]
-    parent_rfc822_message_id: Annotated[str, Field(min_length=1, max_length=998)]
-
-    @field_validator("thread_id", "parent_message_id")
-    @classmethod
-    def bounded_id(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "Gmail ID")
-
-    @field_validator("parent_rfc822_message_id")
-    @classmethod
-    def bounded_header(cls, value: str) -> str:
-        if "\r" in value or "\n" in value:
-            raise ValueError("RFC 822 message ID contains a line break")
-        return _bounded_utf8(value, 998, "RFC 822 message ID")
-
-
-class _GmailEnvelope(_StrictModel):
-    to: Annotated[tuple[Mailbox, ...], Field(min_length=1, max_length=50)]
-    cc: Annotated[tuple[Mailbox, ...], Field(max_length=50)]
-    bcc: Annotated[tuple[Mailbox, ...], Field(max_length=50)]
-    subject: Annotated[str, Field(max_length=998)]
-    body_text: Annotated[str, Field(max_length=100_000)]
-
-    @field_validator("subject")
-    @classmethod
-    def bounded_subject(cls, value: str) -> str:
-        if any(
-            character in value for character in "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
-        ):
-            raise ValueError("Gmail subject contains a line break")
-        return _bounded_utf8(value, 998, "Gmail subject")
-
-    @field_validator("body_text")
-    @classmethod
-    def bounded_body(cls, value: str) -> str:
-        return _bounded_utf8(value, 100_000, "Gmail body")
-
-
-class GmailContent(_GmailEnvelope):
-    reply_to: GmailReplyTo | None
 
 
 type GmailId = Annotated[str, Field(min_length=1, max_length=1_024)]
@@ -193,7 +93,7 @@ class GmailDraftIdentity(_StrictModel):
     @field_validator("draft_id", "thread_id", "message_id")
     @classmethod
     def bounded_id(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "Gmail ID")
+        return bounded_utf8(value, 1_024, "Gmail ID")
 
 
 class GmailRevision(GmailDraftIdentity):
@@ -202,7 +102,7 @@ class GmailRevision(GmailDraftIdentity):
     content_digest: Sha256
 
 
-class GmailSnapshot(_GmailEnvelope):
+class GmailSnapshot(GmailEnvelope):
     model_config = ConfigDict(
         validate_by_name=True,
         serialize_by_alias=True,
@@ -246,30 +146,6 @@ class GmailCurrentDraft(_StrictModel):
     _utc_observed_at = field_validator("observed_at")(_utc)
 
 
-class TimedEventTime(_StrictModel):
-    type: Literal["timed"] = "timed"
-    date_time: AwareDatetime
-    time_zone: Annotated[str, Field(min_length=1, max_length=255)]
-
-    _valid_timezone = field_validator("time_zone")(_timezone)
-
-
-class AllDayEventTime(_StrictModel):
-    type: Literal["all_day"] = "all_day"
-    date: date
-
-
-type EventTime = Annotated[
-    TimedEventTime | AllDayEventTime,
-    Field(discriminator="type"),
-]
-
-
-class Reminder(_StrictModel):
-    method: Literal["email", "popup"]
-    minutes: Annotated[int, Field(ge=0, le=40_320)]
-
-
 class CalendarWritableEvent(_StrictModel):
     summary: Annotated[str, Field(max_length=1_024)]
     description: Annotated[str | None, Field(max_length=16_384)]
@@ -287,22 +163,22 @@ class CalendarWritableEvent(_StrictModel):
     @field_validator("summary")
     @classmethod
     def bounded_summary(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "event summary")
+        return bounded_utf8(value, 1_024, "event summary")
 
     @field_validator("description")
     @classmethod
     def bounded_description(cls, value: str | None) -> str | None:
-        return None if value is None else _bounded_utf8(value, 16_384, "description")
+        return None if value is None else bounded_utf8(value, 16_384, "description")
 
     @field_validator("location")
     @classmethod
     def bounded_location(cls, value: str | None) -> str | None:
-        return None if value is None else _bounded_utf8(value, 4_096, "location")
+        return None if value is None else bounded_utf8(value, 4_096, "location")
 
     @field_validator("recurrence")
     @classmethod
     def bounded_recurrence(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(_bounded_utf8(item, 1_024, "recurrence") for item in value)
+        return tuple(bounded_utf8(item, 1_024, "recurrence") for item in value)
 
 
 class CalendarEventSnapshot(_StrictModel):
@@ -317,24 +193,7 @@ class CalendarEventSnapshot(_StrictModel):
     @field_validator("calendar_id", "event_id", "etag")
     @classmethod
     def bounded_identity(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "Calendar identity")
-
-
-class CalendarCreateEventInput(_StrictModel):
-    calendar_id: Annotated[str, Field(min_length=1, max_length=1_024)]
-    event: CalendarWritableEvent
-    notify_attendees: bool
-
-    @field_validator("calendar_id")
-    @classmethod
-    def bounded_id(cls, value: str) -> str:
-        return _bounded_utf8(value, 1_024, "calendar ID")
-
-
-class CalendarUpdateEventInput(_StrictModel):
-    expected: CalendarEventSnapshot
-    replacement: CalendarWritableEvent
-    notify_attendees: bool
+        return bounded_utf8(value, 1_024, "Calendar identity")
 
 
 class CalendarCreateEventSuccess(_StrictModel):
@@ -353,54 +212,6 @@ class CalendarUpdateEventSuccess(_StrictModel):
     _utc_updated_at = field_validator("updated_at")(_utc)
 
 
-class InvalidEvent(_StrictModel):
-    type: Literal["InvalidEvent"] = "InvalidEvent"
-
-
-class CalendarNotFound(_StrictModel):
-    type: Literal["CalendarNotFound"] = "CalendarNotFound"
-
-
-class EventIdConflict(_StrictModel):
-    type: Literal["EventIdConflict"] = "EventIdConflict"
-
-
-class UnsupportedEventType(_StrictModel):
-    type: Literal["UnsupportedEventType"] = "UnsupportedEventType"
-
-
-class EventNotFound(_StrictModel):
-    type: Literal["EventNotFound"] = "EventNotFound"
-
-
-class EventChanged(_StrictModel):
-    type: Literal["EventChanged"] = "EventChanged"
-
-
-class RateLimited(_StrictModel):
-    type: Literal["RateLimited"] = "RateLimited"
-
-
-class ProviderUnavailable(_StrictModel):
-    type: Literal["ProviderUnavailable"] = "ProviderUnavailable"
-
-
-type CalendarCreateEventError = (
-    InvalidEvent
-    | CalendarNotFound
-    | EventIdConflict
-    | UnsupportedEventType
-    | RateLimited
-    | ProviderUnavailable
-)
-type CalendarUpdateEventError = (
-    EventNotFound
-    | EventChanged
-    | InvalidEvent
-    | UnsupportedEventType
-    | RateLimited
-    | ProviderUnavailable
-)
 _GMAIL_FILE_GUIDANCE = (
     "For a Drive item, pass its subject and id. Native Docs need an explicit export. "
     "For a machine file, use a worker and scp into a 0700 request "
@@ -412,40 +223,6 @@ _GMAIL_FILE_GUIDANCE = (
 )
 
 
-HISTORICAL_CALENDAR_CREATE_EVENT_SPEC = ToolSpec[
-    CalendarCreateEventInput, CalendarCreateEventSuccess, CalendarCreateEventError
-](
-    id=ToolId("calendar.create_event"),
-    summary="Create one Google Calendar event.",
-    documentation=PromptDocument(
-        "Create exactly one event. Automatic execution is restricted by host policy "
-        "to verified owner-only calendars and events with no attendees. Timed start "
-        "and end discard fractional seconds; the resulting interval must be positive."
-    ),
-    input_type=CalendarCreateEventInput,
-    success_type=CalendarCreateEventSuccess,
-    error_type=cast(type[CalendarCreateEventError], CalendarCreateEventError),
-    effect=ToolEffect.Write,
-    limits=ToolLimits(262_144, 131_072, 3, 20.0),
-)
-HISTORICAL_CALENDAR_UPDATE_EVENT_SPEC = ToolSpec[
-    CalendarUpdateEventInput, CalendarUpdateEventSuccess, CalendarUpdateEventError
-](
-    id=ToolId("calendar.update_event"),
-    summary="Conditionally replace one Google Calendar event.",
-    documentation=PromptDocument(
-        "Replace the writable projection only when the live event still has the "
-        "complete expected snapshot and etag. Replacement timed start and end "
-        "discard fractional seconds; the resulting interval must be positive. "
-        "The expected snapshot stays exact."
-    ),
-    input_type=CalendarUpdateEventInput,
-    success_type=CalendarUpdateEventSuccess,
-    error_type=cast(type[CalendarUpdateEventError], CalendarUpdateEventError),
-    effect=ToolEffect.Write,
-    limits=ToolLimits(524_288, 131_072, 3, 20.0),
-)
-type WorkspaceFailure = WorkspaceWriteFailure | FileUnavailable | MailLimit
 type GoogleFailure = GoogleWriteFailure | FileUnavailable | MailLimit
 
 
@@ -463,21 +240,11 @@ def _workspace_spec(
         documentation=PromptDocument(documentation),
         input_type=input_type,
         success_type=success_type,
-        error_type=(
-            cast(type[GoogleFailure], GoogleFailure)
-            if name in {"gmail.create_draft", CATALOG_WRITE_ID}
-            else cast(type[WorkspaceFailure], WorkspaceFailure)
-        ),
+        error_type=cast(type[GoogleFailure], GoogleFailure),
         effect=ToolEffect.Write,
         limits=limits,
     )
 
-
-# One executor entry includes the separately bounded provider exchanges and consent.
-_GMAIL_LIMITS = ToolLimits(
-    262_144, 65_536, 1, GMAIL_WRITE_POLICY.operation_seconds + HUMAN_WAIT_SECONDS
-)
-_CALENDAR_LIMITS = ToolLimits(262_144, 65_536, 1, 140.0)
 
 GMAIL_CREATE_DRAFT_SPEC = _workspace_spec(
     "gmail.create_draft",
@@ -487,74 +254,9 @@ GMAIL_CREATE_DRAFT_SPEC = _workspace_spec(
     + _GMAIL_FILE_GUIDANCE,
     CreateDraft,
     DraftWriteReceipt,
-    _GMAIL_LIMITS,
-)
-CALENDAR_CREATE_EVENT_SPEC = _workspace_spec(
-    "calendar.create_event",
-    "Create one Calendar event for the enrolled owner alone.",
-    "Supply the calendar and the event fields. The connector verifies the effective "
-    "organizer and suppresses guest notifications.",
-    CreateEvent,
-    CalendarWriteReceipt,
-    _CALENDAR_LIMITS,
-)
-CALENDAR_UPDATE_EVENT_SPEC = _workspace_spec(
-    "calendar.update_event",
-    "Change one verified solo Calendar event.",
-    "Name the event and scope and give the changed fields. The connector verifies "
-    "participation immediately before sending. Clearing the summary, description "
-    "or location and converting all-day events to timed events are unavailable.",
-    UpdateEvent,
-    CalendarWriteReceipt,
-    _CALENDAR_LIMITS,
-)
-CALENDAR_DELETE_EVENT_SPEC = _workspace_spec(
-    "calendar.delete_event",
-    "Delete one verified solo Calendar event.",
-    "Name the calendar, event and scope. A lost acknowledgement is uncertain.",
-    DeleteEvent,
-    CalendarWriteReceipt,
-    _CALENDAR_LIMITS,
-)
-_DRIVE_LIMITS = ToolLimits(32_768, 65_536, 1, ATTACHMENT_OPERATION_SECONDS + 120.0)
-_DOCS_LIMITS = ToolLimits(32_768, 65_536, 1, 140.0)
-DRIVE_CREATE_SPEC = _workspace_spec(
-    "drive.create",
-    "Create one Drive item at its intended destination.",
-    "Give the destination folder, title and one exact source. Authored prose can "
-    "use a Google Doc. Owner uploads, selected Gmail parts and native publications "
-    "keep their bytes. Report the Drive id and verification separately.",
-    DriveCreate,
-    DriveWriteReceipt,
-    _DRIVE_LIMITS,
-)
-DRIVE_COPY_SPEC = _workspace_spec(
-    "drive.copy",
-    "Copy one existing Drive item under a new id.",
-    "Give the source id, destination folder and new title. Copying leaves the "
-    "source in place. If Google may have created the copy, report the uncertainty.",
-    DriveCopy,
-    DriveWriteReceipt,
-    _DRIVE_LIMITS,
-)
-DRIVE_REVISE_SPEC = _workspace_spec(
-    "drive.revise",
-    "Replace the bytes of one Drive file under its current id.",
-    "Use the exact fresh etag returned by Drive metadata and a verified source. "
-    "A conflict requires a fresh observation and the owner's intended edit.",
-    DriveRevise,
-    DriveWriteReceipt,
-    _DRIVE_LIMITS,
-)
-DOCS_UPDATE_SPEC = _workspace_spec(
-    "docs.update",
-    "Apply one ordered edit or suggestion to an existing Google Doc.",
-    "Use the observed Docs revision and the actual tab, segment and UTF-16 "
-    "positions from Docs. Stop on revision conflict. Report provider warnings and "
-    "the observed verification.",
-    DocsUpdate,
-    DriveWriteReceipt,
-    _DOCS_LIMITS,
+    ToolLimits(
+        262_144, 65_536, 1, GMAIL_WRITE_POLICY.operation_seconds + HUMAN_WAIT_SECONDS
+    ),
 )
 CATALOG_WRITE_SPEC = _workspace_spec(
     CATALOG_WRITE_ID,

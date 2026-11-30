@@ -213,7 +213,6 @@ function updateComposer() {
   preservePage(() => {
     const field = $("message");
     if (field.value !== draft.text) field.value = draft.text;
-    fitMessage();
     const editable = !activeSend && !draft.uncertain;
     field.readOnly = !editable;
     $("composer").toggleAttribute("data-sending", Boolean(activeSend));
@@ -234,6 +233,7 @@ function updateComposer() {
     $("retry-send").disabled = Boolean(staging) || missing;
     $("discard").hidden = $("retry-send").hidden;
     $("discard").disabled = Boolean(staging);
+    fitMessage();
   });
 }
 $("remove-ref").onclick = () => {

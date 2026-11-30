@@ -69,8 +69,8 @@ from jarvis.phone import (
 )
 from jarvis.presence import Presence
 from jarvis.work import WorkStore
+from jarvis.workspace_consent import WorkspaceApprovals
 from jarvis.workspace_enrollment import WorkspaceEnrollment
-from jarvis.workspace_mcp import WorkspaceApprovals
 from jarvis.workspace_reads import WorkspaceReads
 
 _STATIC = Path(__file__).parent / "static" / "home"
@@ -271,8 +271,7 @@ def create_home_app(
     async def workspace_approval(invocation_id: UUID) -> dict[str, object] | None:
         if workspace_approvals is None:
             return None
-        pending = workspace_approvals.pending(str(invocation_id))
-        return pending[0] if pending else None
+        return workspace_approvals.pending(str(invocation_id))
 
     async def read_presence(request: Request) -> Response:
         if request.query_params:
@@ -335,8 +334,9 @@ def create_home_app(
                         .limit(1)
                     )
                 ) is not None
-            pending = workspace_approvals.pending() if workspace_approvals else []
-            result["workspace_approval"] = pending[0] if pending else None
+            result["workspace_approval"] = (
+                workspace_approvals.pending() if workspace_approvals else None
+            )
         result["permission"] = None if permissions is None else permissions.view()
         return result
 

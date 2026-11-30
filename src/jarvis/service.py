@@ -31,8 +31,8 @@ from jarvis.state import PausedState
 from jarvis.workspace_blocks import retire_workspace_retries
 
 if TYPE_CHECKING:
+    from jarvis.workspace_consent import WorkspaceApprovals
     from jarvis.workspace_host import WorkspaceHost
-    from jarvis.workspace_mcp import WorkspaceApprovals
 
 LOGGER = logging.getLogger(__name__)
 

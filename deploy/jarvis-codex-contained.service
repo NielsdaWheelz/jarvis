@@ -1,39 +1,39 @@
 [Unit]
-Description=Jarvis @ACCOUNT@ Codex host
+Description=Jarvis {account} Codex host
 After=network-online.target
 Wants=network-online.target
-@COUPLING@
+{coupling}
 StartLimitIntervalSec=900
 StartLimitBurst=3
 
 [Service]
-Type=@TYPE@
-User=@HOST_USER@
+Type={type}
+User={host_user}
 Group=codex-clients
 WorkingDirectory=/
-@CREDENTIAL@
-Environment=JARVIS_CODEX_HOST_CONFIG_PATH=@SOCKET_ROOT@/codex-host.json
-ExecStart=@RELEASE@/.venv/bin/python @RELEASE@/deploy/codex-host @OPERATION@ @ACCOUNT@@SOCKET_HOOKS@
-Restart=@RESTART@
+{credential}
+Environment=JARVIS_CODEX_HOST_CONFIG_PATH={socket_root}/codex-host.json
+ExecStart={release}/.venv/bin/python {release}/deploy/codex-host {operation} {account}{socket_hooks}
+Restart={restart}
 RestartSec=5
-TimeoutStartSec=@START_TIMEOUT@
+TimeoutStartSec={start_timeout}
 TimeoutStopSec=10
 KillMode=control-group
 UMask=0077
-RuntimeDirectory=@SOCKET_DIRECTORY@ @SOCKET_DIRECTORY@/exec
+RuntimeDirectory={socket_directory} {socket_directory}/exec
 RuntimeDirectoryMode=0710
 RuntimeDirectoryPreserve=restart
-StateDirectory=@SOCKET_DIRECTORY@-profile
+StateDirectory={socket_directory}-profile
 StateDirectoryMode=0700
-BindPaths=@SOCKET_ROOT@/exec:/tmp
-BindReadOnlyPaths=@MAPPING@:@SOCKET_ROOT@/codex-host.json
+BindPaths={socket_root}/exec:/tmp
+BindReadOnlyPaths={mapping}:{socket_root}/codex-host.json
 BindReadOnlyPaths=/var/cache/jarvis/files
-InaccessiblePaths=@INACCESSIBLE@
+InaccessiblePaths={inaccessible}
 PrivateTmp=true
 PrivateDevices=true
 ProtectHome=tmpfs
-BindPaths=@ACCOUNT_HOME@
-BindReadOnlyPaths=@GIT_FILES@
+BindPaths={account_home}
+BindReadOnlyPaths={git_files}
 ProtectSystem=strict
 ProtectClock=true
 ProtectControlGroups=true
@@ -41,7 +41,7 @@ ProtectKernelModules=true
 BindReadOnlyPaths=/sys
 SystemCallFilter=~syslog:EPERM
 ProtectProc=ptraceable
-ReadWritePaths=@SOCKET_ROOT@ @ACCOUNT_HOME@ /var/lib/jarvis-notes
+ReadWritePaths={socket_root} {account_home} /var/lib/jarvis-notes
 NoNewPrivileges=true
 AmbientCapabilities=
 CapabilityBoundingSet=

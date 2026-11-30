@@ -22,8 +22,10 @@ test -f "${sdists[0]}"
 uv venv --python "$(cat .python-version)" "$install_environment"
 uv pip install --python "$install_environment/bin/python" "${wheels[0]}"
 "$install_environment/bin/python" - <<'PY'
+from jarvis.cli import run
 from jarvis.definitions import load_session_manifest, verify_runtime_dependencies
 
+assert callable(run)
 verify_runtime_dependencies()
 load_session_manifest()
 PY

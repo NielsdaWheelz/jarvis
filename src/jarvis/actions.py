@@ -2109,15 +2109,15 @@ def _validate_stored_action(stored: StoredAction) -> None:
         or stored.workspace_effect is not None
     ) != (stored.execution_contract.replay_policy is ReplayPolicy.BilledOnce):
         raise ValueError("write action replay policy differs from its tool family")
+    result: ToolResult | None = None
     if (frozen := stored.workspace_effect) is not None:
         if frozen.action_id != stored.id or stored.arguments["request_ref"] != str(
             stored.origin_message_id
         ):
             raise ValueError("workspace action identity changed")
         if stored.status == "succeeded":
-            receipt = validate_workspace_receipt(
-                stored, _stored_tool_result(stored)["value"]
-            )
+            result = _tool_result_shape(_stored_result_fields(stored))
+            receipt = validate_workspace_receipt(stored, result["value"])
             if (
                 isinstance(receipt, DraftWriteReceipt)
                 and receipt.verification == "verified"
@@ -2174,7 +2174,8 @@ def _validate_stored_action(stored: StoredAction) -> None:
         elif stored.status == "uncertain":
             _uncertainty_result(stored, stored.result)
         elif stored.status in {"succeeded", "failed"}:
-            result = _stored_tool_result(stored)
+            if result is None:
+                result = _tool_result_shape(_stored_result_fields(stored))
             if (stored.status == "succeeded") != (result["type"] == "Success"):
                 raise ValueError("stored action status disagrees with its result")
             if stored.tool_name in AGENT_WRITE_IDS:
@@ -2216,30 +2217,29 @@ def _action_identity(
 
 
 def _stored_tool_result(stored: StoredAction) -> ToolResult:
-    if stored.result is None:
+    return _tool_result(_stored_result_fields(stored))
+
+
+def _stored_result_fields(stored: StoredAction) -> dict[str, object]:
+    value = stored.result
+    if value is None:
         raise ActionPersistenceDefect("action lacks tool result")
     if (
-        "draft_revision" in stored.result
+        "draft_revision" in value
         and stored.execution_contract.implementation_revision
         in WORKSPACE_MAIL_SNAPSHOT_REVISIONS
     ):
-        return _tool_result(
-            {
-                key: value
-                for key, value in stored.result.items()
-                if key != "draft_revision"
-            }
-        )
-    if "tool_result" not in stored.result:
-        return _tool_result(stored.result)
-    if set(stored.result) != {"tool_result", "control"}:
+        return {key: field for key, field in value.items() if key != "draft_revision"}
+    if "tool_result" not in value:
+        return value
+    if set(value) != {"tool_result", "control"}:
         raise ActionPersistenceDefect("invalid private worker receipt")
     if not legacy_managed_worker(stored):
-        _agent_evidence(stored, stored.result["control"])
-    value = stored.result["tool_result"]
-    if not isinstance(value, dict):
+        _agent_evidence(stored, value["control"])
+    result = value["tool_result"]
+    if not isinstance(result, dict):
         raise ActionPersistenceDefect("invalid private worker receipt")
-    return _tool_result(cast(dict[str, object], value))
+    return cast(dict[str, object], result)
 
 
 async def recorded_action(
@@ -2918,7 +2918,10 @@ async def _publish_action_outcome(
 
 
 def _tool_result(value: dict[str, object]) -> ToolResult:
-    canonical = _json_object(value, "tool result")
+    return _tool_result_shape(_json_object(value, "tool result"))
+
+
+def _tool_result_shape(canonical: dict[str, object]) -> ToolResult:
     result_type = canonical.get("type")
     if result_type == "Success":
         if set(canonical) != {"type", "value"} or not isinstance(

@@ -35,22 +35,10 @@ from universal_memory.tools import (
     MemoryToolFailure,
     SaveNoteInput,
 )
-from universal_memory.types import (
-    DateInput,
-    DateResult,
-    NoteReceipt,
-    OpenInput,
-    OpenPage,
-    SearchInput,
-    SearchResult,
-    ViewInput,
-    ViewPage,
-    ZoomInput,
-    ZoomResult,
-)
+from universal_memory.types import NoteReceipt, SearchInput
 
 if TYPE_CHECKING:
-    from jarvis.memory_service import MemoryService
+    from jarvis.memory_service import MemoryReadInput, MemoryReadResult, MemoryService
 
 
 def memory_family(service: MemoryService) -> ToolFamily:
@@ -59,31 +47,13 @@ def memory_family(service: MemoryService) -> ToolFamily:
     from jarvis.settings import EMBEDDING_MODEL
 
     async def read(
-        value: SearchInput | OpenInput | ViewInput | ZoomInput | DateInput,
-        context: ExecutionContext,
-    ) -> HandlerSuccess[SearchResult | OpenPage | ViewPage | ZoomResult | DateResult]:
+        value: MemoryReadInput, context: ExecutionContext
+    ) -> HandlerSuccess[MemoryReadResult]:
         if not context.scope.startswith("memory-through:"):
             raise RuntimeError("memory reads require a frozen host cutoff")
         cutoff = int(context.scope.removeprefix("memory-through:"))
         try:
-            match value:
-                case SearchInput():
-                    result = await service.search(value, cutoff=cutoff)
-                case OpenInput():
-                    result = await service.library.open(value, cutoff=cutoff)
-                case ViewInput():
-                    result = await service.library.view(value.cursor, cutoff=cutoff)
-                case ZoomInput():
-                    result = await service.library.zoom(
-                        value.start,
-                        value.count,
-                        cutoff=cutoff,
-                        generation=value.generation,
-                    )
-                case DateInput():
-                    result = await service.library.date(
-                        value.position, cutoff=cutoff, generation=value.generation
-                    )
+            result = await service.read(value, cutoff=cutoff)
         except MemoryError as exc:
             attempts = exc.actual_attempts if isinstance(exc, MemoryServiceError) else 0
             raise DeclaredToolFailure(

@@ -604,17 +604,18 @@ class MemoryService:
                         consumed += 1
                         continue
                     if original.kind == "message":
-                        row = (
-                            (
-                                await connection.execute(
-                                    select(message).where(message.c.id == original.id)
-                                )
-                            )
-                            .mappings()
-                            .one()
-                        )
+                        statement = select(
+                            message.c.text,
+                            message.c.trace,
+                            message.c.home,
+                            message.c.role,
+                            message.c.source,
+                            message.c.source_conversation_id,
+                            message.c.created_at,
+                        ).where(message.c.id == original.id)
+                        row = (await connection.execute(statement)).mappings().one()
                         text = archive_message_text(
-                            row["text"], row["trace"], row["id"], row["home"]
+                            row["text"], row["trace"], original.id, row["home"]
                         )
                         data = {
                             "id": event_id,
@@ -638,18 +639,20 @@ class MemoryService:
                             }
                         )
                     else:
-                        row = (
-                            (
-                                await connection.execute(
-                                    select(native_invocation).where(
-                                        native_invocation.c.id == original.id
-                                    )
-                                )
-                            )
-                            .mappings()
-                            .one()
-                        )
                         call = original.kind == "call"
+                        columns = native_invocation.c
+                        phase_fields = (
+                            (columns.proposal, columns.validation)
+                            if call
+                            else (columns.reply_receipt, columns.reply_recorded_at)
+                        )
+                        statement = select(
+                            columns.attempt_id,
+                            columns.tool_id,
+                            columns.native_call_id,
+                            *phase_fields,
+                        ).where(columns.id == original.id)
+                        row = (await connection.execute(statement)).mappings().one()
                         payload = (
                             {
                                 "arguments": row["proposal"]["arguments"],

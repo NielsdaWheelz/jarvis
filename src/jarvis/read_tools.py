@@ -545,30 +545,10 @@ def maps_family(provider: MapsProvider) -> ToolFamily:
     return ToolFamily("maps", tuple(binding.spec for binding in bindings), bindings)
 
 
-AUTOMATIC_READ_TOOL_IDS = frozenset(
-    {
-        ToolId("gmail.search"),
-        ToolId("gmail.get_message"),
-        ToolId("gmail.read_thread"),
-        ToolId("gmail.list_drafts"),
-        ToolId("gmail.get_draft"),
-        ToolId("calendar.list_calendars"),
-        ToolId("calendar.list_events"),
-        ToolId("calendar.get_event"),
-        ToolId("maps.search_places"),
-        ToolId("maps.get_place"),
-        ToolId("maps.directions"),
-        ToolId("web.search"),
-        ToolId("web.read"),
-    }
-)
-
-
 __all__ = [
     "ATTACHMENT_MAX_BYTES",
     "ATTACHMENT_MESSAGE_JSON_BYTES",
     "ATTACHMENT_OPERATION_SECONDS",
-    "AUTOMATIC_READ_TOOL_IDS",
     "GOOGLE_CURSOR_BYTES",
     "GOOGLE_INPUT_BYTES",
     "GOOGLE_MESSAGE_PROJECTION",

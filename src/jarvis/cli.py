@@ -13,23 +13,21 @@ import stat
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal, Protocol, Self, cast
+from typing import Literal, Protocol, cast
 from uuid import UUID
 
 import httpx
 import uvicorn
 from llm_agent_kernel import CancellationToken, CodexProvider, ProviderConfiguration
-from llm_tools import FrozenToolPlan
 from provider_runtime.agent_runtime import (
     AgentRuntime,
     AgentRuntimeDefect,
     AgentRuntimeError,
 )
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
-from sqlalchemy import RowMapping, and_, or_, select, text
+from pydantic import SecretStr
+from sqlalchemy import RowMapping, text
 from sqlalchemy.engine import make_url
 from universal_memory import MemoryError, MemoryStore
 from universal_memory.policy import (
@@ -39,10 +37,15 @@ from universal_memory.policy import (
 
 from jarvis._atomic_json import read_private_json
 from jarvis.actions import (
-    ActionPersistenceDefect,
     ActionStore,
-    StoredAction,
-    archived_worker_action,
+)
+from jarvis.activation import (
+    ActivationCheck,
+    ActivationFinding,
+    MaintenanceAuthority,
+    action_activation_verdicts,
+    activation_prerequisites,
+    quiet_source_start,
 )
 from jarvis.admission import JarvisOwner
 from jarvis.agent_control import AgentController
@@ -54,10 +57,7 @@ from jarvis.connectors import GoogleTokenManager
 from jarvis.db import (
     APPLICATION_SCHEMA_REVISION,
     ASSISTANT_MEMORY_READS,
-    action,
     create_engine,
-    home_notice,
-    message,
     normalize_database_url,
 )
 from jarvis.definitions import (
@@ -95,9 +95,6 @@ from jarvis.memory_tools import compose_memory_catalog
 from jarvis.memory_workers import DreamerRunCompleted, DreamerWorker, MemoryWorker
 from jarvis.messages import MessageStore
 from jarvis.native_cutover import (
-    MaintenanceWork,
-    NativeActivationDefect,
-    OwnerControl,
     cutover_native,
     maintenance_work,
     require_native_data,
@@ -152,12 +149,10 @@ from jarvis.work import WorkStore
 from jarvis.workspace_enrollment import enroll_workspace
 from jarvis.workspace_host import WorkspaceHost, current_workspace_read
 from jarvis.workspace_mcp import WorkspaceError
-from jarvis.workspace_write_models import DraftEditorStamp, FrozenCompose
+from jarvis.workspace_write_models import DraftEditorStamp
 from jarvis.write_dispatch import (
-    RECOVERABLE_ACTION_IDS,
     ActionRecovery,
     WriteToolDispatcher,
-    require_current_action_binding,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -963,63 +958,6 @@ async def check_paused(settings: PausedSettings) -> None:
             await _require_paused(database, settings)
 
 
-type AuthorityArea = Literal[
-    "gmail",
-    "calendar",
-    "attachments",
-    "worker",
-    "events",
-    "owner",
-    "database",
-    "native",
-    "memory",
-    "notice",
-]
-type AuthorityIdentity = Annotated[str, Field(min_length=1, max_length=1024)]
-
-
-class MaintenanceAuthority(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-    authority_changes: frozenset[AuthorityArea]
-    source_scope: AuthorityIdentity | None = None
-    gmail_source_account: AuthorityIdentity | None = None
-    gmail_candidate_account: AuthorityIdentity | None = None
-
-    @model_validator(mode="after")
-    def require_paired_gmail_evidence(self) -> Self:
-        if (self.gmail_source_account is None) != (
-            self.gmail_candidate_account is None
-        ):
-            raise ValueError(
-                "verify both gmail accounts or mark their authority unproved"
-            )
-        return self
-
-
-@dataclass(frozen=True, slots=True)
-class ActivationFinding:
-    id: UUID | str | None
-    status: str
-    tool: str | None
-    verdict: str
-    detail: str
-    source_start_safe: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class ActivationCheck:
-    control: OwnerControl | None
-    findings: tuple[ActivationFinding, ...]
-
-    @property
-    def passed(self) -> bool:
-        return all(item.verdict == "compatible" for item in self.findings)
-
-    def as_json(self) -> dict[str, object]:
-        return asdict(self) | {"outcome": "compatible" if self.passed else "blocked"}
-
-
 async def check_activation(
     settings: Settings,
     host: CodexHostConfig | None = None,
@@ -1039,7 +977,7 @@ async def check_activation(
                 scope if authority is None else authority.source_scope or scope
             )
             work = await maintenance_work(database, scope=source_scope)
-            findings = await _activation_prerequisites(
+            findings = await activation_prerequisites(
                 database, settings, work, authority
             )
             if findings:
@@ -1112,7 +1050,7 @@ async def check_activation(
                         if isinstance(error, StartupDefect)
                         else f"target runtime check failed ({type(error).__name__})"
                     )
-                    safe = await _quiet_source_start(database, work, authority, scope)
+                    safe = await quiet_source_start(database, work, authority, scope)
                     return ActivationCheck(
                         work.control,
                         (
@@ -1128,7 +1066,7 @@ async def check_activation(
                     )
                 return ActivationCheck(
                     work.control,
-                    await _action_activation_verdicts(
+                    await action_activation_verdicts(
                         actions,
                         definitions.plans["main"],
                         source_conversation_id=source_scope,
@@ -1137,307 +1075,6 @@ async def check_activation(
                         work=work,
                     ),
                 )
-
-
-async def _quiet_source_start(
-    database: Database,
-    work: MaintenanceWork,
-    authority: MaintenanceAuthority,
-    scope: str,
-) -> bool:
-    """A target-only failure can return to a source with no startup effect to enter."""
-    if (
-        work.control is None
-        or (work.pending and work.control.kind != "pause")
-        or work.unsettled
-        or authority.source_scope not in (None, scope)
-        or authority.authority_changes.intersection({"owner", "database"})
-    ):
-        return False
-    async with database.connect() as connection:
-        blocker = await connection.scalar(
-            select(action.c.id)
-            .join(message, message.c.id == action.c.origin_message_id)
-            .where(
-                or_(
-                    action.c.status.in_(("queued", "executing", "uncertain")),
-                    and_(
-                        action.c.status == "awaiting_approval",
-                        or_(
-                            message.c.source_conversation_id != scope,
-                            message.c.request_state.is_distinct_from("waiting"),
-                            message.c.wait_reason.is_distinct_from("approval"),
-                        ),
-                    ),
-                )
-            )
-            .limit(1)
-        )
-    return blocker is None
-
-
-async def _activation_prerequisites(
-    database: Database,
-    settings: Settings,
-    work: MaintenanceWork,
-    authority: MaintenanceAuthority | None,
-) -> tuple[ActivationFinding, ...]:
-    if work.control is None or work.control.kind not in {"pause", "resume"}:
-        return (
-            ActivationFinding(
-                work.control.id if work.control else None,
-                "control",
-                None,
-                "uninitialized",
-                "source canonical pause or resume is missing",
-            ),
-        )
-    if authority is not None and authority.source_scope not in (
-        None,
-        settings.owner_scope,
-    ):
-        # Changing the active owner's scope requires its own admission contract.
-        return (
-            ActivationFinding(
-                work.control.id,
-                "control",
-                None,
-                "authority_changed",
-                "selected owner scope differs from the staged owner scope",
-            ),
-        )
-    try:
-        require_native_files(settings.runtime_state_directory)
-        await require_native_data(database, conversation_id=settings.owner_scope)
-    except NativeActivationDefect as error:
-        return (
-            ActivationFinding(
-                error.identifier,
-                "native",
-                None,
-                "native_contract",
-                str(error),
-            ),
-        )
-    except RuntimeError as error:
-        return (
-            ActivationFinding(
-                None,
-                "native",
-                None,
-                "native_contract",
-                str(error),
-            ),
-        )
-    if authority is not None and authority.authority_changes.intersection(
-        {"owner", "database", "native", "memory"}
-    ):
-        affected = work.resumable or work.unsettled
-        if affected:
-            return tuple(
-                ActivationFinding(
-                    identifier,
-                    "request_or_attempt",
-                    None,
-                    "authority_changed",
-                    "pending work belongs to the selected authority",
-                )
-                for identifier in affected
-            )
-    if authority is not None and "notice" in authority.authority_changes:
-        async with database.connect() as connection:
-            pending = await connection.scalar(
-                select(home_notice.c.id)
-                .where(home_notice.c.provider_id.is_(None))
-                .order_by(home_notice.c.created_at, home_notice.c.id)
-                .limit(1)
-            )
-        if pending is not None:
-            return (
-                ActivationFinding(
-                    pending,
-                    "pending_notice",
-                    None,
-                    "authority_changed",
-                    "pending notice requires delivery under the original authority",
-                ),
-            )
-    return ()
-
-
-def _changed_action_authority(
-    tool: str,
-    stored: StoredAction,
-    authority: MaintenanceAuthority | None,
-) -> str | None:
-    if authority is None:
-        return None
-    changed = authority.authority_changes
-    namespace = tool.partition(".")[0]
-    area = {"agent": "worker", "attachment": "attachments"}.get(namespace, namespace)
-    if (
-        namespace == "gmail"
-        and "gmail" in changed
-        and authority.gmail_candidate_account is None
-    ):
-        return "staged gmail subject or grants differ or are unverified"
-    if namespace == "gmail":
-        contract = stored.current_execution_contract.workspace
-        account = contract.account if contract is not None else None
-        candidate = authority.gmail_candidate_account
-        source = authority.gmail_source_account
-        if candidate is not None and (
-            (account is not None and candidate != account)
-            or (source is not None and candidate != source)
-        ):
-            return "stored mail authority differs from the staged gmail account"
-        if (
-            changed.intersection({"attachments", "native"})
-            and contract is not None
-            and isinstance(contract.effect, FrozenCompose)
-            and contract.effect.files
-        ):
-            return "mail draft has files staged under the changed authority"
-    if area in changed or changed.intersection({"owner", "database"}):
-        return f"the staged {area} authority differs from the selected release"
-    return None
-
-
-async def _action_activation_verdicts(
-    actions: ActionStore,
-    plan: FrozenToolPlan,
-    *,
-    source_conversation_id: str,
-    cleared_old_mail: frozenset[UUID] = frozenset(),
-    authority: MaintenanceAuthority | None = None,
-    work: MaintenanceWork | None = None,
-) -> tuple[ActivationFinding, ...]:
-    async with actions.engine.connect() as connection:
-        unfinished = (
-            await connection.execute(
-                select(
-                    action.c.id,
-                    action.c.status,
-                    action.c.tool_name,
-                    message.c.source_conversation_id,
-                    message.c.request_state,
-                    message.c.wait_reason,
-                )
-                .join(message, message.c.id == action.c.origin_message_id)
-                .where(
-                    action.c.status.in_(
-                        ("queued", "awaiting_approval", "executing", "uncertain")
-                    )
-                )
-                .order_by(action.c.created_at, action.c.id)
-            )
-        ).all()
-    retired = await actions.unreported_terminal(
-        source_conversation_id=source_conversation_id,
-        limit=100,
-        retired_only=True,
-    )
-    verdicts = [
-        ActivationFinding(
-            item.id,
-            item.status,
-            str(item.tool_name),
-            "retired_pending_events",
-            "publish the original action outcome under the selected release",
-        )
-        for item in retired
-    ]
-    reported = {item.id for item in retired}
-    source_paused = (
-        work is not None and work.control is not None and work.control.kind == "pause"
-    )
-    quiet_approval_waits = (
-        work is not None
-        and not work.pending
-        and not work.unsettled
-        and not any(status in {"queued", "executing"} for _, status, *_ in unfinished)
-    )
-    for (
-        identifier,
-        status,
-        tool,
-        origin_scope,
-        request_state,
-        wait_reason,
-    ) in unfinished:
-        if identifier in reported:
-            continue
-        proof = False
-        if origin_scope != source_conversation_id and status != "uncertain":
-            verdict = "foreign_scope"
-            detail = "executable action belongs to another owner scope"
-        elif status == "uncertain" and identifier in cleared_old_mail:
-            verdict = "compatible"
-            detail = "terminal historical uncertainty retains its exact cut receipt"
-        else:
-            try:
-                stored = await actions.get(identifier)
-                if stored is None:
-                    raise ActionPersistenceDefect("action is absent")
-            except ActionPersistenceDefect:
-                verdict = "does_not_load"
-                detail = "stored action cannot be validated by this release"
-            else:
-                proof = status != "executing" and (
-                    source_paused
-                    or (
-                        quiet_approval_waits
-                        and status == "awaiting_approval"
-                        and request_state == "waiting"
-                        and wait_reason == "approval"
-                    )
-                )
-                if stored.workspace_effect is not None:
-                    verdict = "compatible"
-                    detail = (
-                        "startup settles the frozen google position from local evidence"
-                    )
-                    proof = False
-                elif status == "uncertain":
-                    proof = False
-                    if archived_worker_action(stored):
-                        verdict = "compatible"
-                        detail = "terminal historical uncertainty remains recorded"
-                    else:
-                        verdict = "uncertain"
-                        detail = "outcome unknown; use the original reconciliation"
-                else:
-                    try:
-                        require_current_action_binding(stored, plan)
-                    except RuntimeError:
-                        verdict = "binding"
-                        detail = (
-                            "stored action does not validate against the staged binding"
-                        )
-                    else:
-                        changed = _changed_action_authority(tool, stored, authority)
-                        if changed is not None:
-                            verdict, detail = "authority_changed", changed
-                        elif status == "executing":
-                            if stored.tool_name in RECOVERABLE_ACTION_IDS:
-                                verdict = "compatible"
-                                detail = (
-                                    "startup can reconcile the original executor entry"
-                                )
-                            else:
-                                verdict = "in_flight"
-                                detail = (
-                                    "this release lacks the original recovery procedure"
-                                )
-                        else:
-                            verdict = "compatible"
-                            detail = (
-                                "stored commitment can retain its original authority"
-                            )
-        verdicts.append(
-            ActivationFinding(identifier, status, tool, verdict, detail, proof)
-        )
-    return tuple(verdicts)
 
 
 async def dream_once(

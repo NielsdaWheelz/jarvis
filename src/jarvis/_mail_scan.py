@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import BinaryIO, cast
 
 from pydantic_core import SchemaValidator, core_schema
@@ -17,6 +20,20 @@ SECRET_FOUND = 10
 BYTES_CHANGED = 11
 
 
+@contextmanager
+def regular_file(directory: int, leaf: str) -> Iterator[BinaryIO]:
+    fd = os.open(
+        leaf,
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+        dir_fd=directory,
+    )
+    with os.fdopen(fd, "rb") as stream:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise OSError("expected one regular file")
+        yield stream
+
+
 def verified_bytes(stream: BinaryIO, size: int, digest: str) -> bytes | None:
     if not 0 <= size <= MAIL_MAX_BYTES:
         return None
@@ -26,26 +43,27 @@ def verified_bytes(stream: BinaryIO, size: int, digest: str) -> bytes | None:
     return data
 
 
-def _scan(fd: int, size: int, digest: str) -> int:
-    with os.fdopen(fd, "rb") as stream:
-        stream.seek(0)
-        data = verified_bytes(stream, size, digest)
-    if data is None:
-        return BYTES_CHANGED
-    secrets = cast(list[str], json.load(sys.stdin))
-    if any(secret and secret.encode() in data for secret in secrets):
-        return SECRET_FOUND
+def _scan(directory: int) -> int:
+    secrets = cast(list[str], json.loads(sys.stdin.readline()))
     matcher = SchemaValidator(
         core_schema.str_schema(
             pattern="(?i)" + SECRET_MARKER, regex_engine="rust-regex"
         )
     )
-    return (
-        SECRET_FOUND
-        if matcher.isinstance_python(data.decode("utf-8", "replace"))
-        else 0
-    )
+    for slot, descriptor in enumerate(sys.stdin, 1):
+        size, digest = descriptor.split()
+        with regular_file(directory, str(slot)) as stream:
+            data = verified_bytes(stream, int(size), digest)
+        if data is None:
+            return BYTES_CHANGED
+        if any(
+            secret and secret.encode() in data for secret in secrets
+        ) or matcher.isinstance_python(data.decode("utf-8", "replace")):
+            return SECRET_FOUND
+        sys.stdout.buffer.write(b"+")
+        sys.stdout.buffer.flush()
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(_scan(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]))
+    raise SystemExit(_scan(int(sys.argv[1])))

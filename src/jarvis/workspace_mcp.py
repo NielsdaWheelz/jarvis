@@ -14,6 +14,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Coroutine,
     Iterator,
     Mapping,
 )
@@ -28,13 +29,19 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, cast
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import httpx
 
 from jarvis._secrets import contains_secret
 from jarvis._thread_io import joined_thread
-from jarvis.read_tools import ATTACHMENT_MAX_BYTES
+from jarvis.google_content import OriginalTooLarge, decode_gmail_body
+from jarvis.read_tools import (
+    ATTACHMENT_MAX_BYTES,
+    ATTACHMENT_MESSAGE_JSON_BYTES,
+    ATTACHMENT_OPERATION_SECONDS,
+)
 from jarvis.workspace_permissions import (
     agent_read_only,
     require_agent_arguments,
@@ -58,6 +65,7 @@ _ORIGINS: dict[Product, str] = {
     "sheets": "https://sheetsmcp.googleapis.com/mcp/v1",
 }
 _SCOPE_PREFIX = "https://www.googleapis.com/auth/"
+GMAIL_ATTACHMENT_READ_SCOPE = _SCOPE_PREFIX + "gmail.readonly"
 _GMAIL = {
     "get_message": "gmail.messages.readonly",
     "get_thread": "gmail.messages.readonly",
@@ -847,6 +855,80 @@ def _service_scope(product: Product, scopes: frozenset[str], *, write: bool) -> 
     return product not in {"drive", "docs"} or DRIVE_SCOPE in scopes
 
 
+def _gmail_resource_id(value: str, maximum: int) -> str:
+    if (
+        not 1 <= len(value) <= maximum
+        or value in {".", ".."}
+        or not re.fullmatch(r"[A-Za-z0-9._~+:=-]+", value)
+    ):
+        raise WorkspaceError("invalid_arguments")
+    return quote(value, safe="")
+
+
+def _gmail_part_fields(depth: int, *, data: bool) -> str:
+    body = "body(attachmentId,size,data)" if data else "body(attachmentId,size)"
+    fields = f"partId,{body},parts/partId"
+    for _ in range(depth):
+        fields = f"parts({fields})"
+    if depth:
+        fields = f"partId,body(attachmentId,size),{fields}"
+    return f"id,payload({fields})"
+
+
+def _gmail_part_body(message: Obj, message_id: str, part_id: str) -> tuple[Obj, int]:
+    if message.get("id") != message_id:
+        raise WorkspaceError("source_changed")
+    stack = [(_obj(message.get("payload")), 0)]
+    selected: tuple[Obj, int] | None = None
+    seen = 0
+    while stack:
+        part, depth = stack.pop()
+        seen += 1
+        children = _items(part.get("parts", []))
+        if seen + len(stack) + len(children) > 8192:
+            raise WorkspaceError("too_large")
+        stack.extend((_obj(child), depth + 1) for child in children)
+        if part.get("partId") == part_id:
+            if selected is not None:
+                raise WorkspaceError("invalid_response")
+            body = _obj(part.get("body"))
+            if children and not body.get("attachmentId") and not body.get("size"):
+                raise WorkspaceError("invalid_response")
+            selected = body, depth
+    if selected is None:
+        raise WorkspaceError("source_changed")
+    return selected
+
+
+def _gmail_body_size(body: Obj) -> int | None:
+    size = body.get("size")
+    if size is None:
+        return None
+    if type(size) is not int or size < 0:
+        raise WorkspaceError("invalid_response")
+    if size > ATTACHMENT_MAX_BYTES:
+        raise WorkspaceError("too_large")
+    return size
+
+
+def _gmail_file_bytes(body: Obj, expected: int | None) -> bytes:
+    size = _gmail_body_size(body)
+    data = body.get("data", "" if size == 0 else None)
+    if not isinstance(data, str):
+        raise WorkspaceError("invalid_response")
+    try:
+        decoded = decode_gmail_body(data, maximum=ATTACHMENT_MAX_BYTES)
+    except OriginalTooLarge:
+        raise WorkspaceError("too_large") from None
+    except ValueError:
+        raise WorkspaceError("invalid_response") from None
+    if size is not None and len(decoded) != size:
+        raise WorkspaceError("invalid_response")
+    if expected is not None and len(decoded) != expected:
+        raise WorkspaceError("source_changed")
+    return decoded
+
+
 class WorkspaceMcpClient:
     """Discover and call Google tools with the current grant."""
 
@@ -1149,10 +1231,10 @@ class WorkspaceMcpClient:
         *,
         interactive: bool,
     ) -> Obj:
-        generation = self._generation(grant, product)
-        self._check(grant, generation)
-        task = asyncio.create_task(
-            self._rpc(
+        return await self._read_exchange(
+            grant,
+            product,
+            lambda: self._rpc(
                 product,
                 method,
                 params,
@@ -1162,8 +1244,18 @@ class WorkspaceMcpClient:
                 before_send,
                 download=download,
                 interactive=interactive,
-            )
+            ),
         )
+
+    async def _read_exchange(
+        self,
+        grant: UUID,
+        product: Product,
+        read: Callable[[], Coroutine[object, object, Obj]],
+    ) -> Obj:
+        generation = self._generation(grant, product)
+        self._check(grant, generation)
+        task = asyncio.create_task(read())
         key = (product, grant)
         active = self._reading.setdefault(key, set())
         active.add(task)
@@ -1180,6 +1272,202 @@ class WorkspaceMcpClient:
                 self._reading.pop(key, None)
         self._check(grant, generation)
         return result
+
+    async def gmail_attachment(
+        self,
+        message_id: str,
+        part_id: str,
+        *,
+        grant_id: UUID,
+        account: str,
+        before_send: Fence,
+    ) -> bytes:
+        """Read the single file identified by a fresh foreground Gmail descriptor."""
+        operation = "messages.get"
+        try:
+            if len(part_id) > 256 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", part_id):
+                raise WorkspaceError("invalid_arguments")
+            base = (
+                "https://gmail.googleapis.com/gmail/v1/users/me/messages/"
+                + _gmail_resource_id(message_id, 1024)
+            )
+
+            async def selected(depth: int, *, data: bool) -> tuple[Obj, int]:
+                message = await self._gmail_rest_get(
+                    grant_id,
+                    account,
+                    before_send,
+                    base,
+                    {"format": "full", "fields": _gmail_part_fields(depth, data=data)},
+                    ATTACHMENT_MESSAGE_JSON_BYTES if data else _METADATA_BYTES,
+                )
+                try:
+                    return _gmail_part_body(message, message_id, part_id)
+                except (ValueError, TypeError, RecursionError):
+                    raise WorkspaceError("invalid_response") from None
+
+            meta, depth = await selected(part_id.count(".") + 1, data=False)
+            expected = _gmail_body_size(meta)
+            external = meta.get("attachmentId")
+            if external in (None, ""):
+                if expected is None:
+                    raise WorkspaceError("invalid_response")
+                # Gmail cannot select an array element in a partial-response mask.
+                # Ask for inline bytes only at the confirmed part's actual depth.
+                body, observed_depth = await selected(depth, data=True)
+                if (
+                    observed_depth != depth
+                    or body.get("attachmentId") not in (None, "")
+                    or _gmail_body_size(body) != expected
+                ):
+                    raise WorkspaceError("source_changed")
+            else:
+                if not isinstance(external, str):
+                    raise WorkspaceError("invalid_response")
+                segment = _gmail_resource_id(external, 8192)
+                operation = "messages.attachments.get"
+                maximum = expected if expected is not None else ATTACHMENT_MAX_BYTES
+                body = await self._gmail_rest_get(
+                    grant_id,
+                    account,
+                    before_send,
+                    f"{base}/attachments/{segment}",
+                    {"fields": "attachmentId,data,size"},
+                    _METADATA_BYTES + 4 * ((maximum + 2) // 3),
+                )
+                if body.get("attachmentId") not in (None, "", external):
+                    raise WorkspaceError("source_changed")
+            data = await joined_thread(_gmail_file_bytes, body, expected)
+            self._check(grant_id)
+            return data
+        except WorkspaceError as error:
+            error.representation = "attachment_rest"
+            if error.request is None:
+                error.request = WorkspaceRequest(
+                    "gmail",
+                    operation,
+                    grant_id,
+                    workspace_target_key(
+                        grant_id, {"messageId": message_id, "partId": part_id}
+                    ),
+                )
+            raise
+
+    async def _gmail_rest_get(
+        self,
+        grant_id: UUID,
+        account: str,
+        before_send: Fence,
+        url: str,
+        params: dict[str, str],
+        cap: int,
+    ) -> Obj:
+        status: int | None = None
+
+        async def enter() -> None:
+            self._check(grant_id)
+            await before_send()
+            self._check(grant_id)
+
+        async def exchange() -> Obj:
+            nonlocal status
+            rejected = None
+            for _ in range(2):
+                status = None
+                self._check(grant_id)
+                credential = await self._credential(grant_id, rejected)
+                if not account or credential.account != account:
+                    raise WorkspaceError("grant_unavailable")
+                if GMAIL_ATTACHMENT_READ_SCOPE not in credential.scopes:
+                    raise WorkspaceError("scope_missing")
+                async with (
+                    workspace_http_attempt(ATTACHMENT_OPERATION_SECONDS, enter),
+                    self._http.stream(
+                        "GET",
+                        url,
+                        params=params,
+                        follow_redirects=False,
+                        headers={
+                            "Authorization": f"Bearer {credential.access_token}",
+                            "Accept": "application/json",
+                            "Accept-Encoding": "identity",
+                        },
+                        timeout=60,
+                    ) as response,
+                ):
+                    status = response.status_code
+                    if status == 401:
+                        rejected = credential.access_token
+                        continue
+                    if status != 200:
+                        detail: Obj = {"code": status}
+                        if _response_mime(response) == "application/json":
+                            try:
+                                envelope = _decode(
+                                    await _bounded_body(
+                                        response.aiter_bytes(chunk_size=65_536),
+                                        _METADATA_BYTES,
+                                        _identity_length(response),
+                                        ValueError(),
+                                    )
+                                )
+                                detail = {**_obj(envelope["error"]), "code": status}
+                            except (KeyError, ValueError, TypeError, RecursionError):
+                                pass
+                        retry = workspace_retry_at(response.headers.get("Retry-After"))
+                        try:
+                            error = _provider_error(detail, False, retry)
+                            reason = _reason(detail, credential.access_token)
+                        except (ValueError, TypeError):
+                            error = _provider_error({"code": status}, False, retry)
+                            reason = None
+                        if status >= 500 and error.kind == "unknown":
+                            error = WorkspaceError("temporary", retry_at=retry)
+                        if status == 403 and error.kind == "forbidden":
+                            # Gmail's legacy REST error envelope uses usageLimits.
+                            legacy = detail.get("errors")
+                            if reason in {"QUOTA_EXCEEDED", "RATE_LIMIT_EXCEEDED"} or (
+                                isinstance(legacy, list)
+                                and any(
+                                    isinstance(row, dict)
+                                    and cast(Obj, row).get("domain") == "usageLimits"
+                                    and cast(Obj, row).get("reason")
+                                    in (
+                                        "userRateLimitExceeded",
+                                        "rateLimitExceeded",
+                                        "dailyLimitExceeded",
+                                    )
+                                    for row in cast(list[object], legacy)
+                                )
+                            ):
+                                error = WorkspaceError("rate_limited", retry_at=retry)
+                        error.provider_reason = reason
+                        raise error
+                    if _response_mime(response) != "application/json":
+                        raise WorkspaceError("invalid_response")
+                    wire = await _bounded_body(
+                        response.aiter_bytes(chunk_size=65_536),
+                        cap,
+                        _identity_length(response),
+                        WorkspaceError("too_large"),
+                    )
+                    return await joined_thread(_decode, wire)
+            error = WorkspaceError("grant_unavailable")
+            error.origin, error.http_status = "http", 401
+            raise error
+
+        try:
+            return await self._read_exchange(grant_id, "gmail", exchange)
+        except (httpx.RequestError, OSError, TimeoutError):
+            error = WorkspaceError("temporary")
+            error.origin = "transport"
+        except (ValueError, TypeError, RecursionError):
+            error = WorkspaceError("invalid_response")
+        except WorkspaceError as problem:
+            error = problem
+        if status is not None:
+            error.origin, error.http_status = "http", status
+        raise error from None
 
     async def _tools(
         self, product: Product, grant_id: UUID, interactive: bool

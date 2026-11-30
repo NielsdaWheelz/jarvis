@@ -27,11 +27,16 @@ from jarvis.messages import latest_control
 from jarvis.ownership import lock_conversation
 from jarvis.workspace_catalog import CATALOG_READ_IDS, CatalogRead
 from jarvis.workspace_enrollment import WorkspaceEnrollment
-from jarvis.workspace_mcp import DRIVE_SCOPE, WorkspaceError
+from jarvis.workspace_mcp import (
+    DRIVE_SCOPE,
+    GMAIL_ATTACHMENT_READ_SCOPE,
+    WorkspaceError,
+)
 from jarvis.workspace_reads import (
     DriveCursor,
     Token,
     WorkspaceReadAccess,
+    gmail_attachment_part_id,
     message_format,
     workspace_cursor_scope,
 )
@@ -277,6 +282,25 @@ class WorkspaceHost:
             operation: str,
             wire: dict[str, object],
         ) -> None:
+            if operation == "get_attachment" and tool == "gmail.get_message":
+                if (
+                    public != tool
+                    or selectors != arguments
+                    or product != "gmail"
+                    or arguments.get("section") != "attachment"
+                    or self.foreground_endpoint != "v1"
+                    or GMAIL_ATTACHMENT_READ_SCOPE not in grant.scopes
+                    or not isinstance(arguments.get("part_id"), str)
+                    or arguments["part_id"].startswith("mime1.")
+                    or wire
+                    != {
+                        "messageId": target["messageId"],
+                        "partId": gmail_attachment_part_id(arguments["part_id"]),
+                    }
+                ):
+                    raise WorkspaceError("workspace_read_outside_invocation")
+                await require_current(None)
+                return
             download_metadata = (
                 tool == "drive.download" and operation == "get_file_metadata"
             )
@@ -290,7 +314,12 @@ class WorkspaceHost:
                 or (
                     tool == "gmail.get_message"
                     and wire.get("messageFormat")
-                    != message_format(arguments.get("section", "text"))
+                    != message_format(
+                        arguments.get("section", "text"),
+                        gmail_attachments=self.foreground_endpoint == "v1"
+                        and GMAIL_ATTACHMENT_READ_SCOPE in grant.scopes,
+                        part_id=arguments.get("part_id"),
+                    )
                 )
                 or any(wire.get(key) != value for key, value in requested.items())
                 or wire.get("includeTrash") is True

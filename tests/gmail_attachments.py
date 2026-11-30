@@ -91,12 +91,14 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
             return {"id": "fixture", "raw": self.raw_message}
 
         self.provider.call = AsyncMock(side_effect=provider)
+        self.attachment_granted = False
         self.reads = WorkspaceReads(
             self.provider,
             grant_id=self.grant.grant_id,
             account=self.grant.account,
             access=lambda: WorkspaceReadAccess(str(self.invocation), AsyncMock()),
             drive_materialize=self.store.materialize,
+            has_attachment_scope=lambda: self.attachment_granted,
         )
         self.submit = AsyncMock()
         app = create_home_app(
@@ -209,6 +211,120 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(WorkspaceError, "raw_parts_unavailable"):
             await self.reads.read("gmail.get_message", args)
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+    async def test_direct_attachment_reopens_from_gmail(self):
+        self.attachment_granted = True
+        args = Message(message_id="fixture", section="attachment", part_id="1")
+        wire = {
+            "id": "fixture",
+            "attachments": [
+                *[{"partId": str(n)} for n in range(2, 11)],
+                {
+                    "partId": "1",
+                    "id": "current-handle",
+                    "filename": NAME,
+                    "mimeType": "application/octet-stream",
+                },
+            ],
+        }
+        self.provider.call = AsyncMock(return_value=wire)
+        fence = AsyncMock()
+        self.reads.access = lambda: WorkspaceReadAccess(str(self.invocation), fence)
+        content = CONTENT
+
+        async def fetch(message_id, part_id, *, grant_id, account, before_send):
+            await before_send()
+            self.assertEqual(
+                (message_id, part_id, grant_id, account),
+                (
+                    "fixture",
+                    "1",
+                    self.grant.grant_id,
+                    self.grant.account,
+                ),
+            )
+            return content
+
+        self.provider.gmail_attachment = AsyncMock(side_effect=fetch)
+        result = await self.reads.read("gmail.get_message", args)
+        observed = result.attachment
+        self.assertEqual(observed.source, "gmail_attachment_api")
+        self.assertEqual(observed.sha256, hashlib.sha256(CONTENT).hexdigest())
+        self.assertEqual(Path(observed.path).read_bytes(), CONTENT)
+        self.assertEqual(result.mail.file_selectors, [observed.part_id])
+        fence.assert_awaited_with(
+            "gmail.get_message",
+            args.model_dump(mode="json"),
+            "gmail",
+            "get_attachment",
+            {"messageId": "fixture", "partId": "1"},
+        )
+        self.assertEqual(
+            self.provider.call.call_args.args[2]["messageFormat"], "PLAIN_TEXT"
+        )
+        row = MagicMock()
+        row.mappings.return_value.one_or_none.return_value = {
+            "id": self.invocation,
+            "tool_id": "gmail.get_message",
+            "arguments": args.model_dump(),
+            "value": result.model_dump(mode="json"),
+        }
+        self.connection.execute.return_value = row
+        await self.store.reset_scratch()
+        wire["attachments"][-1]["id"] = "fresh-handle"
+        headers = {"Origin": HOME_ORIGIN, "X-Jarvis-Invocation": str(uuid4())}
+        response = await self.http.post(observed.download_url, headers=headers)
+        self.assertEqual((response.status_code, response.content), (200, CONTENT))
+        self.attachment_granted = False
+        self.provider.gmail_attachment.reset_mock()
+        self.assertEqual(
+            (await self.http.post(observed.download_url, headers=headers)).status_code,
+            403,
+        )
+        self.provider.gmail_attachment.assert_not_called()
+        self.attachment_granted = True
+        content = b"replacement"
+        self.assertEqual(
+            (await self.http.post(observed.download_url, headers=headers)).status_code,
+            409,
+        )
+        self.provider.call.side_effect = WorkspaceError("policy_block")
+        self.provider.gmail_attachment.reset_mock()
+        self.assertEqual(
+            (await self.http.post(observed.download_url, headers=headers)).status_code,
+            403,
+        )
+        self.provider.gmail_attachment.assert_not_called()
+
+    async def test_missing_or_ambiguous_part_stops_before_fetch(self):
+        self.attachment_granted = True
+        args = Message(message_id="fixture", section="attachment", part_id="1")
+        for rows in ([], [{"id": "1"}], [{"partId": "1"}, {"partId": "1"}]):
+            with self.subTest(rows=rows):
+                self.provider.call = AsyncMock(
+                    return_value={"id": "fixture", "attachments": rows}
+                )
+                with self.assertRaisesRegex(WorkspaceError, "source_changed"):
+                    await self.reads.read("gmail.get_message", args)
+                self.provider.gmail_attachment.assert_not_called()
+        self.provider.call = AsyncMock(side_effect=WorkspaceError("denied"))
+        with self.assertRaisesRegex(WorkspaceError, "denied"):
+            await self.reads.read("gmail.get_message", args)
+        self.provider.gmail_attachment.assert_not_called()
+
+    async def test_mime_receipt_keeps_working_after_enrollment(self):
+        args = Message(message_id="fixture", section="attachment", part_id="1")
+        old = await self.reads.read("gmail.get_message", args)
+        self.attachment_granted = True
+        result = await self.reads.read(
+            "gmail.get_message",
+            args.model_copy(update={"part_id": old.attachment.part_id}),
+        )
+        self.assertEqual(
+            (result.attachment.source, result.attachment.sha256),
+            ("workspace_raw", old.attachment.sha256),
+        )
+        self.provider.gmail_attachment.assert_not_called()
 
     async def test_metadata_continuation_and_historical_cursors(self):
         names = [

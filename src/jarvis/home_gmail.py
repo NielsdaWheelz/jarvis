@@ -101,6 +101,7 @@ def mount_gmail_files(
                 ) from None
             status = {
                 "forbidden": 403,
+                "scope_missing": 403,
                 "policy_block": 403,
                 "denied": 403,
                 "approval_busy": 409,

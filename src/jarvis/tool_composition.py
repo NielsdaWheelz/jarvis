@@ -47,7 +47,11 @@ from jarvis.work import WorkStore
 from jarvis.work_tools import work_family
 from jarvis.workspace_catalog import catalog_reads
 from jarvis.workspace_consent import WorkspaceApprovals
-from jarvis.workspace_mcp import WorkspaceError, WorkspaceMcpClient
+from jarvis.workspace_mcp import (
+    GMAIL_ATTACHMENT_READ_SCOPE,
+    WorkspaceError,
+    WorkspaceMcpClient,
+)
 from jarvis.workspace_quota import GmailQuota
 from jarvis.workspace_reads import (
     WorkspaceReadAccess,
@@ -119,6 +123,16 @@ def build_tool_composition(
     )
     tokens.on_grant_loss = workspace.invalidate
     tokens.on_drive_loss = workspace.invalidate_drive
+
+    def has_attachment_scope() -> bool:
+        current = tokens.enrollment()
+        return (
+            current is not None
+            and enrollment is not None
+            and current.grant_id == enrollment.grant_id
+            and GMAIL_ATTACHMENT_READ_SCOPE in current.scopes
+        )
+
     google_read = WorkspaceReads(
         workspace,
         account=None if enrollment is None else enrollment.account,
@@ -126,6 +140,7 @@ def build_tool_composition(
         access=workspace_access,
         subject=None if enrollment is None else enrollment.subject,
         drive_materialize=attachments.materialize,
+        has_attachment_scope=has_attachment_scope,
         saved_gmail_files=attachments.saved_gmail_files,
     )
     mail_files = MailFiles(

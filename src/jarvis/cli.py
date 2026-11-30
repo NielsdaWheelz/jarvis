@@ -860,6 +860,7 @@ async def workspace_operator(settings: Settings, arguments: argparse.Namespace) 
                     expected_email=arguments.email,
                     pending_label_id=arguments.label,
                     drive=arguments.drive,
+                    gmail_attachments=arguments.gmail_attachments,
                     confirm=lambda text: input(f"{text}\ntype yes: ") == "yes",
                     show_url=print,
                 )

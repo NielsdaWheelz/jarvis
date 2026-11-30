@@ -4,6 +4,8 @@ accepted adr 0134 · 2026-11-29. the [repo law](../../README.md#repo-law) govern
 
 amended november 29. the owner chose google's approval-capable endpoint for foreground workspace calls. jarvis shows a form only when google requests a decision. a saved choice belongs to google. background gmail polling still uses the unattended endpoint. both endpoints can omit results. the two owner-only actions below retain their existing controls. [google's approval protocol](https://developers.google.com/workspace/guides/mcp-elicitation)
 
+for a selected gmail attachment, an owner can also grant `gmail.readonly` to the same agent client. jarvis first asks the foreground interface for the file on that message. the gmail api looks up that part on the same message and supplies the file id for its download. a file embedded in the message requires a read of the message’s mime parts. only the selected file leaves the connector. later downloads repeat both steps and check the file against its receipt. search, message text, originals and drafts keep using the agent interface. [gmail attachment api](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get)
+
 ## product
 
 every distinct event starts its own main turn with the same tools and standing authority. the ai decides what the event means, whether and how to act, and whether and how to respond. only sending email or creating, editing or deleting a calendar event involving another person requires the owner’s input on that action.

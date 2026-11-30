@@ -1458,21 +1458,8 @@ async def _locked_attempt(
     )
     if row["conversation_id"] != owner.scope_id:
         raise NativeDefect("native attempt is outside this conversation")
-    paused = (
-        None
-        if not live
-        else await connection.scalar(
-            select(message.c.control_kind)
-            .where(
-                message.c.source_conversation_id == owner.scope_id,
-                message.c.control_kind.is_not(None),
-            )
-            .order_by(message.c.control_sequence.desc())
-            .limit(1)
-        )
-    )
     if live and (
-        paused == "pause"
+        await connection.scalar(latest_control(owner.scope_id)) == "pause"
         or row["fenced_at"] is not None
         or row["terminal_at"] is not None
         or row["settled"]

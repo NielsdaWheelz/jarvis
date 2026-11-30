@@ -163,7 +163,6 @@ type ResourceId = Annotated[
     str, Field(min_length=1, max_length=1024, pattern=r"^[^\s\x00-\x1f\x7f]+$")
 ]
 type Scope = Literal["single", "occurrence", "series"]
-type Recipients = Annotated[tuple[Mailbox, ...], Field(max_length=50)]
 type FileList = Annotated[tuple[NewMailFile, ...], Field(max_length=MAIL_MAX_FILES)]
 
 

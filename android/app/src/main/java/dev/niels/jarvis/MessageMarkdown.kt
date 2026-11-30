@@ -229,9 +229,6 @@ internal fun plainText(node: Node): String = when (node) {
 }
 
 @Composable
-internal fun LinkedText(text: String, navigate: (Route) -> Unit) = Inline(MdText(text), reader(null, navigate))
-
-@Composable
 private fun Inline(node: Node, reader: Reader, modifier: Modifier = Modifier, style: TextStyle = type.body, endTime: String? = null) {
     val colors = TextLinkStyles(style = SpanStyle(color = style.color,
         textDecoration = TextDecoration.Underline))

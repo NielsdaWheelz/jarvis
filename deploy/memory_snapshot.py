@@ -3,7 +3,7 @@
 import hashlib
 import json
 import os
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import text
@@ -418,13 +418,21 @@ async def snapshot(conn):
     )
     if await conn.scalar(text(f"SELECT {lo_write_permission('current_user')}")):
         raise RuntimeError("backup login can create large objects")
+    # Render the cut before inventory normalization, without the session DateStyle.
     snapshot_id, cut = (
-        await conn.execute(text("SELECT pg_export_snapshot(), transaction_timestamp()"))
+        await conn.execute(
+            text("""
+                SELECT pg_export_snapshot(),
+                       pg_catalog.to_json(
+                           transaction_timestamp() AT TIME ZONE INTERVAL '00:00'
+                       )
+            """)
+        )
     ).one()
     facts = await database_inventory(conn)
     scope = await coverage(conn)
     return snapshot_id, {
-        "cut_utc": cut.astimezone(UTC).isoformat(),
+        "cut_utc": datetime.fromisoformat(cut).replace(tzinfo=UTC).isoformat(),
         **facts,
         "schema": await schema_inventory(conn),
         "tables": await table_inventory(

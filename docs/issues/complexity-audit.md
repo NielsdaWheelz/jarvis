@@ -1,6 +1,6 @@
 # repository simplification
 
-at `1085a37`, jarvis has 75,980 first-party lines. the requested ceiling is 15,196, a reduction of 60,784. the feasibility of conserving the product at that size is open. count all tracked physical text lines, including blanks, comments, tests and deployment code. the whole checkout contains 91,799 text lines. documentation accounts for 9,784, dependency locks for 1,696, and third-party libraries, font materials and the gradle launcher for 4,339. seven binary files contribute no lines.
+at `1085a37`, jarvis has 75,980 first-party lines. on 2026-11-29 the owner chose to preserve current product behavior and use 15,196 lines as a design target. reaching it would require a reduction of 60,784. count all tracked physical text lines, including blanks, comments, tests and deployment code. the whole checkout contains 91,799 text lines. documentation accounts for 9,784, dependency locks for 1,696, and third-party libraries, font materials and the gradle launcher for 4,339. seven binary files contribute no lines.
 
 from the repository root, substitute the candidate commit to measure again.
 
@@ -24,13 +24,21 @@ the root readme defines the product contract. each event starts a turn with the 
 
 ## size and product boundaries at `f5ab81f`
 
-first-party source totals 72,859 lines, down 3,121 from `1085a37` and 57,663 above the 15,196 ceiling. the server python package and its session contract account for 44,419 lines. android including packaging accounts for 8,470 and the browser for 6,698. at their current size the two clients occupy 15,168 lines, leaving 28 for the rest of the system under the ceiling. the same count rose from 71,934 at `b395bac` to 73,165 at `18dd85e` when the independent gmail attachment feature added 1,231 first-party lines. [gmail attachment change](https://github.com/NielsdaWheelz/jarvis/pull/238)
+first-party source totals 72,859 lines, down 3,121 from `1085a37` and 57,663 above the 15,196 target. the server python package and its session contract account for 44,419 lines. android including packaging accounts for 8,470 and the browser for 6,698. at their current size the two clients occupy 15,168 lines, leaving 28 for the rest of the system under that target. the same count rose from 71,934 at `b395bac` to 73,165 at `18dd85e` when the independent gmail attachment feature added 1,231 first-party lines. [gmail attachment change](https://github.com/NielsdaWheelz/jarvis/pull/238)
 
 the owner intends to keep the native android reader. the personal subscriber is an optional route for owner-initiated chat and stays dormant pending live enrollment. both contribute to the size of the retained product. [android reader](../../android/app/src/main/java/dev/niels/jarvis/Plates.kt) · [subscriber qualification](antigravity-personal-live.md)
 
 - an owner submission has a request uuid. its attachment slots retain the ids and digests assigned on first acceptance. a citation slot belongs to one immutable reply. reopening it checks the source grant, recorded resource, part, digest and byte interval. a gmail draft retains its draft id as its provider message id changes. [retired attachment lookup](https://github.com/NielsdaWheelz/jarvis/pull/165) · [approved source reads](https://github.com/NielsdaWheelz/jarvis/pull/167) · [bounded projection](https://github.com/NielsdaWheelz/jarvis/pull/181)
 - a paid native read position belongs to its invocation and causal history. successful settlement records both the result and usage. an unverified drive copy holds an acknowledged provider file id. the owner can abandon it before verification. collapsing those commits would retire that action. installed occupancy of these historical states is unknown. [causal replay](https://github.com/NielsdaWheelz/jarvis/pull/180) · [read settlement](https://github.com/NielsdaWheelz/jarvis/pull/182) · [abandonment recovery](https://github.com/NielsdaWheelz/jarvis/pull/169)
 - kernel changes must preserve replay of durable effects. schema changes must preserve recovery-role grants, bootstrap rows and supported stopped transfers. [architecture](../architecture.md) · [restore qualification](https://github.com/NielsdaWheelz/jarvis/pull/162)
+
+## campaign result on 2026-11-29
+
+through pr 293, 39 campaign prs removed a net 2,409 first-party engineering lines, including 1,423 application lines. other changes also landed on main. at `42bcdb9` the repository has 73,033 first-party engineering lines, down 2,947 from the baseline and 57,837 above the target.
+
+the message store defines which messages may originate writes. fresh callback admission, action insertion and queued executor entry each recheck the origin. the journal can replay a recorded reply after the origin completes. both chat routes use the same product publication. local mutations commit the effect and its receipt together. private source reopening, worker recovery after restart, the native reader and stopped-release recovery remain product requirements. [write admission](https://github.com/NielsdaWheelz/jarvis/pull/293) · [journal](../../src/jarvis/native_journal.py) · [publication](../../src/jarvis/native_publication.py) · [local mutations](https://github.com/NielsdaWheelz/jarvis/pull/288)
+
+android can display link brackets in a truncated todo title. some historical personal results can be ambiguous because the stored message omits the boundary between the answer and its limitation. the examples use generated data. their incidence in stored owner history is unknown. the title defect and the choice of how to display ambiguous historical results remain open. [android result titles](android-result-title.md)
 
 ## adapter replacement trials
 

@@ -443,6 +443,7 @@ class WriteToolDispatcher:
                 origin_message_id=request_id,
                 action_id=action_id,
                 invocation_id=UUID(lineage.invocation_id),
+                workspace_grant=grant,
                 check_admitted=check_admitted,
             )
         except BaseException as exc:

@@ -73,6 +73,14 @@ def _parser() -> argparse.ArgumentParser:
         "workspace-enroll-arrivals", help="bind a stopped verified arrival handoff"
     )
     arrival.add_argument("--handoff", required=True, type=Path)
+    identify = commands.add_parser(
+        "workspace-identify-grant",
+        help="list unresolved workspace grants or identify one grant while stopped",
+    )
+    identify.add_argument("grant_id", type=UUID, nargs="?")
+    identify.add_argument(
+        "--subject", help="exact Google subject of this historical grant"
+    )
     repair = commands.add_parser(
         "workspace-confirm-removed",
         help="confirm you verified removal of the pending label on a named message",

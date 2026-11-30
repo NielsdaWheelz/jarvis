@@ -32,6 +32,7 @@ from jarvis.workspace_reads import (
 
 if TYPE_CHECKING:
     from jarvis.native_protocol import Source
+    from jarvis.workspace_write_models import FrozenWorkspaceWrite
 
 type Data = dict[str, Any]
 type Record = Mapping[str, Any]
@@ -84,7 +85,9 @@ def _time(value: Data) -> str:
     )
 
 
-def _event(item: str, row: Record, grant: WorkspaceEnrollment) -> Data:
+def _event(
+    item: str, row: Record, grant: WorkspaceEnrollment | FrozenWorkspaceWrite
+) -> Data:
     args, page = row["arguments"], row["value"]
     if row["tool_id"] not in ("calendar.list_events", "calendar.get_event") or (
         row["tool_id"] == "calendar.get_event" and args.get("event_id") != item
@@ -163,7 +166,7 @@ def project(
     kind: str,
     item: str,
     rows: Sequence[Record],
-    grant: WorkspaceEnrollment,
+    grant: WorkspaceEnrollment | FrozenWorkspaceWrite,
     passage: str | None,
 ) -> Data:
     """Render observed fields and offsets. Refuse inconsistent evidence."""
@@ -492,7 +495,10 @@ def project(
 
 
 async def _originals(
-    db: AsyncConnection, scope: str, grant: WorkspaceEnrollment, ids: set[UUID]
+    db: AsyncConnection,
+    scope: str,
+    grant: WorkspaceEnrollment | FrozenWorkspaceWrite,
+    ids: set[UUID],
 ) -> dict[str, Record]:
     from jarvis.workspace_history import original_workspace_reads
 
@@ -732,7 +738,17 @@ async def read_source(
     unavailable = {"state": "unavailable"}
     if grant is None or not source_is_available(slot, grant):
         return unavailable
-    slot = cast(Data, slot)
+    return await read_original_source(connection, scope, cast(Data, slot), grant)
+
+
+async def read_original_source(
+    connection: AsyncConnection,
+    scope: str,
+    slot: Data,
+    grant: WorkspaceEnrollment | FrozenWorkspaceWrite,
+) -> Data:
+    """Verify one stored source against original reads in its recorded scope."""
+    unavailable = {"state": "unavailable"}
     try:
         ids = cast(list[str], slot["reads"])
         if not 1 <= len(ids) <= 8 or len(set(ids)) != len(ids):

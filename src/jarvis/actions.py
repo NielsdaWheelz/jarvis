@@ -79,6 +79,7 @@ from jarvis.db import (
     native_invocation,
     native_tool_admission_open,
     proven_native_delivery,
+    workspace_grant_subject,
 )
 from jarvis.delegation import delegation_evidence
 from jarvis.event_tools import EVENT_MUTATION_IDS
@@ -91,6 +92,7 @@ from jarvis.messages import (
 )
 from jarvis.ownership import Database, lock_conversation
 from jarvis.work_tools import WORK_MUTATION_IDS, validate_work_result
+from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_mcp import WorkspaceError
 from jarvis.workspace_permissions import matches_workspace_email
 from jarvis.workspace_write_models import (
@@ -301,6 +303,7 @@ class ActionStore:
         action_id: UUID | None = None,
         created_at: datetime | None = None,
         invocation_id: UUID,
+        workspace_grant: WorkspaceEnrollment | None = None,
         check_admitted: Callable[[AsyncConnection], Awaitable[None]] | None = None,
     ) -> StoredAction:
         identifier = action_id or uuid4()
@@ -327,17 +330,34 @@ class ActionStore:
                     raise ActionPersistenceDefect(
                         "workspace preparation belongs to another action"
                     )
+                if workspace_grant is None or (frozen.grant_id, frozen.account) != (
+                    workspace_grant.grant_id,
+                    workspace_grant.account,
+                ):
+                    raise ActionPersistenceDefect(
+                        "workspace action lacks its issuing grant"
+                    )
+                original_grant = action.c.execution_contract["workspace"][
+                    "grant_id"
+                ].as_string()
                 candidates = (
                     await connection.execute(
-                        select(action)
+                        select(action, workspace_grant_subject.c.subject)
                         .join(message, message.c.id == action.c.origin_message_id)
+                        .outerjoin(
+                            workspace_grant_subject,
+                            workspace_grant_subject.c.grant_id.cast(Text)
+                            == original_grant,
+                        )
                         .where(
                             message.c.source_conversation_id == scope,
                             action.c.status.in_(("queued", "executing", "uncertain")),
-                            action.c.execution_contract["workspace"][
-                                "account"
-                            ].as_string()
-                            == frozen.account,
+                            original_grant.is_not(None),
+                            or_(
+                                workspace_grant_subject.c.subject.is_(None),
+                                workspace_grant_subject.c.subject
+                                == workspace_grant.subject,
+                            ),
                             *(
                                 (message.c.route_owner == "antigravity_personal",)
                                 if route_owner == "main"
@@ -352,6 +372,11 @@ class ActionStore:
                     if original is not None and not targets.isdisjoint(
                         _workspace_effect_targets(original)
                     ):
+                        if previous["subject"] is None:
+                            raise WorkspaceError(
+                                "prior_workspace_account_unverified",
+                                known_no_effect=True,
+                            )
                         raise WorkspaceError("uncertain", known_no_effect=True)
             row = (
                 (

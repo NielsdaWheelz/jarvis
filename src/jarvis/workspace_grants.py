@@ -8,15 +8,14 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from jarvis.actions import recorded_actions
+from jarvis.actions import stored_action
 from jarvis.citation_sources import read_original_source
-from jarvis.db import action, message, workspace_grant_subject
+from jarvis.db import action, message, workspace_action_grant, workspace_grant_subject
 from jarvis.ownership import Database
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_mcp import WorkspaceError
 from jarvis.workspace_write_models import FrozenCompose, FrozenWorkspaceWrite
 
-_GRANT = action.c.execution_contract["workspace"]["grant_id"].as_string()
 _OPEN = ("queued", "executing", "uncertain")
 
 
@@ -42,13 +41,11 @@ async def _identify(
         if existing.subject != current.subject:
             raise WorkspaceError("workspace_grant_identity_conflict")
         return {}
-    rows = (
-        await connection.execute(
-            select(action.c.id, message.c.source_conversation_id)
-            .join_from(action, message, message.c.id == action.c.origin_message_id)
-            .where(_GRANT == str(grant_id))
-        )
-    ).all()
+    rows = await connection.stream(
+        select(action, message.c.source_conversation_id)
+        .join_from(action, message, message.c.id == action.c.origin_message_id)
+        .where(workspace_action_grant == grant_id)
+    )
     originals: dict[str, WorkspaceEnrollment | FrozenWorkspaceWrite] = {}
     witnesses: set[str] = set()
     count = 0
@@ -57,9 +54,8 @@ async def _identify(
         witnesses.add(current.subject)
     if existing is not None:
         witnesses.add(existing.subject)
-    stored_actions = await recorded_actions(connection, tuple(row.id for row in rows))
-    for row, stored in zip(rows, stored_actions, strict=True):
-        assert stored is not None
+    async for row in rows.mappings():
+        stored = stored_action(row)
         frozen = stored.workspace_effect
         if frozen is None:
             continue
@@ -69,12 +65,14 @@ async def _identify(
             or frozen.tool != stored.tool_name
         ):
             raise WorkspaceError("workspace_grant_evidence_invalid")
-        if scope == row.source_conversation_id and stored.status in _OPEN:
+        if scope == row["source_conversation_id"] and stored.status in _OPEN:
             count += 1
         originals[frozen.account] = frozen
         if (
             frozen.tool == "gmail.create_draft"
             and isinstance(frozen.effect, FrozenCompose)
+            and row["execution_contract"]["workspace"]["grant_id"] == str(grant_id)
+            and row["execution_contract"]["workspace"]["action_id"] == str(stored.id)
             and frozen.effect.editor is not None
         ):
             witnesses.add(frozen.effect.editor.google_sub)
@@ -162,14 +160,19 @@ async def identify_workspace_grant(
                 connection, grant_id, current, scope=scope, declared=declared
             )
         rows = await connection.execute(
-            select(_GRANT, func.count())
+            select(workspace_action_grant, func.count())
             .join_from(action, message, message.c.id == action.c.origin_message_id)
+            .outerjoin(
+                workspace_grant_subject,
+                workspace_grant_subject.c.grant_id == workspace_action_grant,
+            )
             .where(
+                workspace_grant_subject.c.grant_id.is_(None),
                 message.c.source_conversation_id == scope,
                 action.c.status.in_(_OPEN),
-                _GRANT.is_not(None),
+                workspace_action_grant.is_not(None),
             )
-            .group_by(_GRANT)
-            .order_by(_GRANT)
+            .group_by(workspace_action_grant)
+            .order_by(workspace_action_grant)
         )
-        return {"unresolved_grants": dict(rows.tuples().all())}
+        return {"unidentified_grants": {str(g): n for g, n in rows}}

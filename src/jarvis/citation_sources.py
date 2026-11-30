@@ -764,10 +764,17 @@ async def read_original_source(
             status == "matched"
         ) != (focus is not None):
             return unavailable
-        if focus:
+        if focus is not None:
+            if not isinstance(focus, dict) or focus.keys() != {
+                "part",
+                "digest",
+                "start",
+                "end",
+            }:
+                return unavailable
             begin, end = focus["start"], focus["end"]
             through = begin
-            if not isinstance(begin, int) or not isinstance(end, int) or begin >= end:
+            if type(begin) is not int or type(end) is not int or begin >= end:
                 return unavailable
             for seg in detail["segments"]:
                 if seg["part"] != focus["part"] or seg["digest"] != focus["digest"]:

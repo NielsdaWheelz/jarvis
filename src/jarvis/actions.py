@@ -79,6 +79,7 @@ from jarvis.db import (
     native_invocation,
     native_tool_admission_open,
     proven_native_delivery,
+    workspace_action_grant,
     workspace_grant_subject,
 )
 from jarvis.delegation import delegation_evidence
@@ -337,22 +338,22 @@ class ActionStore:
                     raise ActionPersistenceDefect(
                         "workspace action lacks its issuing grant"
                     )
-                original_grant = action.c.execution_contract["workspace"][
-                    "grant_id"
-                ].as_string()
                 candidates = (
                     await connection.execute(
                         select(action, workspace_grant_subject.c.subject)
                         .join(message, message.c.id == action.c.origin_message_id)
                         .outerjoin(
                             workspace_grant_subject,
-                            workspace_grant_subject.c.grant_id.cast(Text)
-                            == original_grant,
+                            workspace_action_grant,
+                            workspace_grant_subject.c.grant_id
+                            == workspace_action_grant,
                         )
                         .where(
                             message.c.source_conversation_id == scope,
                             action.c.status.in_(("queued", "executing", "uncertain")),
-                            original_grant.is_not(None),
+                            action.c.execution_contract["workspace"]["grant_id"]
+                            .as_string()
+                            .is_not(None),
                             or_(
                                 workspace_grant_subject.c.subject.is_(None),
                                 workspace_grant_subject.c.subject
@@ -368,7 +369,7 @@ class ActionStore:
                 ).mappings()
                 targets = _workspace_effect_targets(frozen)
                 for previous in candidates:
-                    original = _stored_action(previous).workspace_effect
+                    original = stored_action(previous).workspace_effect
                     if original is not None and not targets.isdisjoint(
                         _workspace_effect_targets(original)
                     ):
@@ -399,7 +400,7 @@ class ActionStore:
                 .one_or_none()
             )
             stored = (
-                _stored_action(row)
+                stored_action(row)
                 if row is not None
                 else await require_locked_action(connection, identifier)
             )
@@ -428,7 +429,7 @@ class ActionStore:
                 action.c.id == action_id, action.c.origin_message_id.in_(ids)
             )
             row = (await connection.execute(query)).mappings().one_or_none()
-        return None if row is None else _stored_action(row)
+        return None if row is None else stored_action(row)
 
     async def get(
         self, action_id: UUID, *, source_conversation_id: str | None = None
@@ -503,7 +504,7 @@ class ActionStore:
                 .mappings()
                 .all()
             )
-        return tuple(map(_stored_action, rows))
+        return tuple(map(stored_action, rows))
 
     async def unreported_terminal(
         self,
@@ -550,7 +551,7 @@ class ActionStore:
                 .mappings()
                 .all()
             )
-        return tuple(map(_stored_action, rows))
+        return tuple(map(stored_action, rows))
 
     async def stage_agent_control(
         self, *, action_id: UUID, evidence: AgentActionEvidence
@@ -771,7 +772,7 @@ class ActionStore:
                     .order_by(action.c.created_at, action.c.id)
                 )
             ).mappings()
-        return tuple(map(_stored_action, rows))
+        return tuple(map(stored_action, rows))
 
     async def enter_delegation_submission(
         self, job_id: UUID, *, source_conversation_id: str
@@ -1661,7 +1662,7 @@ async def require_locked_action(
     rows = await connection.execute(
         select(action).where(action.c.id == action_id).with_for_update()
     )
-    return _stored_action(rows.mappings().one())
+    return stored_action(rows.mappings().one())
 
 
 async def local_mutation(
@@ -1680,7 +1681,7 @@ async def local_mutation(
         raise ActionPersistenceDefect(
             "local action does not exist in the owner's scope"
         )
-    stored = _stored_action(row)
+    stored = stored_action(row)
     if stored.tool_name != tool_id or canonical_json_bytes(
         stored.payload
     ) != canonical_json_bytes(arguments):
@@ -1730,10 +1731,10 @@ async def _update_action(
         .values(**values)
         .returning(*_ACTION_PROGRESS)
     )
-    return _stored_action(rows.mappings().one(), locked=stored)
+    return stored_action(rows.mappings().one(), locked=stored)
 
 
-def _stored_action(
+def stored_action(
     row: RowMapping, *, locked: StoredAction | None = None
 ) -> StoredAction:
     try:
@@ -1966,7 +1967,7 @@ async def recorded_action(
     """Read and validate action evidence within the caller's transaction."""
     rows = await connection.execute(_action_query(action_id, source_conversation_id))
     row = rows.mappings().one_or_none()
-    return None if row is None else _stored_action(row)
+    return None if row is None else stored_action(row)
 
 
 async def recorded_actions(
@@ -1984,7 +1985,7 @@ async def recorded_actions(
     @cache
     def decode(identifier: UUID | None) -> StoredAction | None:
         row = None if identifier is None else rows.get(identifier)
-        return None if row is None else _stored_action(row)
+        return None if row is None else stored_action(row)
 
     return map(decode, action_ids)
 
@@ -2233,7 +2234,7 @@ async def _delivered_archived_actions(
     ).mappings()
     delivered: list[UUID] = []
     for row in inline:
-        stored = _stored_action(row)
+        stored = stored_action(row)
         identity = json.dumps(
             [
                 source_conversation_id,

@@ -23,6 +23,7 @@ from sqlalchemy import (
     Table,
     Text,
     TypeDecorator,
+    case,
     func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
@@ -173,6 +174,17 @@ read_position = Table(
     Column("created_at", DateTime(timezone=True), server_default=FetchedValue()),
     Column("updated_at", DateTime(timezone=True), server_default=FetchedValue()),
 )
+
+# Read a frozen UUID in its historical PostgreSQL spellings. Opaque records can
+# also contain arbitrary JSON, which must not abort another grant's admission.
+_workspace_grant_text = action.c.execution_contract["workspace"]["grant_id"].as_string()
+workspace_action_grant = case(
+    (
+        func.pg_input_is_valid(_workspace_grant_text, "uuid"),
+        _workspace_grant_text.cast(UUID),
+    ),
+)
+
 
 native_attempt = Table(
     "native_attempt",

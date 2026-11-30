@@ -75,7 +75,7 @@ def _parser() -> argparse.ArgumentParser:
     arrival.add_argument("--handoff", required=True, type=Path)
     identify = commands.add_parser(
         "workspace-identify-grant",
-        help="list unresolved workspace grants or identify one grant while stopped",
+        help="list unidentified workspace grants or identify one grant while stopped",
     )
     identify.add_argument("grant_id", type=UUID, nargs="?")
     identify.add_argument(

@@ -51,7 +51,8 @@ let draft = JSON.parse(sessionStorage.getItem(draftKey) || "null") || newDraft()
 let armed = null,
   activeSend = null,
   receiptMissing = false,
-  staging = 0,
+  receiptRead = null,
+  selections = [],
   reselect = null,
   lastRead = null;
 let displayed = "", routeVersion = 0;
@@ -201,8 +202,9 @@ function fitMessage() {
   field.style.height = field.scrollHeight + "px";
   field.scrollTop = scroll;
 }
-function updateComposer() {
+function updateComposer(rows) {
   preservePage(() => {
+    if (rows) $("file-list").replaceChildren(...rows);
     const field = $("message");
     if (field.value !== draft.text) field.value = draft.text;
     const editable = !activeSend && !draft.uncertain;
@@ -216,15 +218,15 @@ function updateComposer() {
     for (const control of $("file-list").querySelectorAll("button")) {
       const restore = control.dataset.reselect !== undefined;
       control.hidden = !editable && !(restore && canStage());
-      control.disabled = Boolean(staging);
+      control.disabled = selections.length > 0;
     }
     const missing = draft.files.some((entry) => !entry.file);
     $("attach").hidden = $("send").hidden = !editable;
     $("retry-send").hidden = Boolean(activeSend) || !draft.uncertain;
-    $("send").disabled = !editable || Boolean(staging) || missing || (!draft.text.trim() && !draft.files.length);
-    $("retry-send").disabled = Boolean(staging) || missing;
+    $("send").disabled = !editable || selections.length > 0 || missing || (!draft.text.trim() && !draft.files.length);
+    $("retry-send").disabled = selections.length > 0 || missing;
     $("discard").hidden = $("retry-send").hidden;
-    $("discard").disabled = Boolean(staging);
+    $("discard").disabled = selections.length > 0;
     fitMessage();
   });
 }
@@ -268,8 +270,7 @@ function showFiles() {
     row.append(remove);
     return row;
   });
-  preservePage(() => { $("file-list").replaceChildren(...rows); });
-  updateComposer();
+  updateComposer(rows);
 }
 const rasterType = /^image\/(png|jpeg|gif|webp|bmp|avif)$/i;
 async function attachBytes(entry, file) {
@@ -307,56 +308,54 @@ async function digest(file) {
     throw new Error("couldn’t read " + fileName(file) + ". choose its original again.");
   }
 }
-async function restoreFiles(files, missing) {
-  const matches = [];
-  for (const file of files) {
-    const candidates = missing.filter((entry) => entry.size === file.size);
-    const hash = await digest(file);
-    const match = candidates.find((entry) =>
-      entry.sha256 === hash || (!draft.uncertain && !entry.sha256 && entry.name === fileName(file)));
-
-    if (!match) throw new Error(fileName(file) + " does not match a missing original file.");
-    missing.splice(missing.indexOf(match), 1);
-    matches.push({ entry: match, hash, file });
-  }
-  for (const {entry, hash, file} of matches) {
-    entry.sha256 = hash;
-    attachBytes(entry, file);
-  }
-  save();
-}
-let additions = Promise.resolve();
-function stage(files, target = null) {
+async function stage(files, target = null) {
   if (!files.length || !canStage()) return;
-  staging++;
+  const owner = draft, queue = selections;
+  queue.push({ files, target });
+  if (queue.length > 1) return;
   updateComposer();
-  // A later gesture must see the slots filled by an earlier digest check.
-  additions = additions.then(async () => {
+  while (queue.length) {
+    const { files, target } = queue[0];
+    let changed = false;
     try {
       $("file-problem").textContent = "";
-      if (draft.uncertain || target) {
-        await restoreFiles(files, target ? [target] : draft.files.filter((entry) => !entry.file));
-      } else {
-        if (draft.files.length + files.length > 10)
+      const missing = target ? [target] : owner.uncertain ? owner.files.filter(entry => !entry.file) : null;
+      if (!missing) {
+        if (owner.files.length + files.length > 10)
           throw new Error("a message can have at most 10 files.");
-        const bytes = [...draft.files, ...files].reduce((total, file) => total + file.size, 0);
-        if (bytes + new TextEncoder().encode(draft.text).length > 90 * 1024 * 1024)
+        const bytes = [...owner.files, ...files].reduce((total, file) => total + file.size, 0);
+        if (bytes + new TextEncoder().encode(owner.text).length > 90 * 1024 * 1024)
           throw new Error("the message and files exceed 90 mib.");
-        const entries = [];
-        for (const file of files)
-          entries.push({ name: fileName(file), size: file.size, sha256: await digest(file) });
-        draft.files.push(...entries);
-        for (const [i, entry] of entries.entries()) attachBytes(entry, files[i]);
-        save();
       }
-      showFiles();
+      const selected = [];
+      for (const file of files) {
+        const sha256 = await digest(file);
+        if (draft !== owner) return;
+        const name = fileName(file);
+        let entry;
+        if (missing) {
+          const index = missing.findIndex(e => e.size === file.size &&
+            (e.sha256 === sha256 || (!owner.uncertain && !e.sha256 && e.name === name)));
+          if (index < 0) throw new Error(name + " does not match a missing original file.");
+          entry = missing.splice(index, 1)[0];
+        } else entry = { name, size: file.size };
+        selected.push({ entry, sha256, file });
+      }
+      for (const { entry, sha256, file } of selected) {
+        if (!missing) owner.files.push(entry);
+        entry.sha256 = sha256;
+        attachBytes(entry, file);
+      }
+      save();
+      changed = true;
     } catch (error) {
+      if (draft !== owner) return;
       $("file-problem").textContent = error.message;
-    } finally {
-      staging--;
-      updateComposer();
     }
-  });
+    queue.shift();
+    if (changed) showFiles();
+    else updateComposer();
+  }
 }
 $("message").oninput = () => {
   draft.text = $("message").value;
@@ -522,6 +521,11 @@ function caption(text) {
 }
 function resetDraft() {
   draft = newDraft();
+  selections = [];
+  receiptRead = null;
+  failures.delete("receipt");
+  failures.delete("send");
+  showConnection();
   receiptMissing = false;
   save();
   resetPicker();
@@ -548,9 +552,6 @@ $("keep").onclick = () => {
 $("confirm-discard").onclick = () => {
   if (activeSend || !draft.uncertain) return;
   if (armed?.submission === draft.id) armed = null;
-  failures.delete("receipt");
-  failures.delete("send");
-  showConnection();
   preservePage(resetDraft);
   $("message").focus({ preventScroll: true });
   refresh();
@@ -574,9 +575,6 @@ function accepted(receipt, submission) {
   const last = transcript.querySelector(":scope > article:last-child");
   const offset = last && chatOffset(last);
   const scroll = chat.scrollTop;
-  failures.delete("receipt");
-  failures.delete("send");
-  showConnection();
   if (armed?.submission === submission) armed.request = receipt.id;
   resetDraft();
   merge([receipt.message]);
@@ -603,18 +601,35 @@ async function findReceipt(id, signal) {
   const receipt = await read("/api/submissions/" + id, { signal });
   return receipt && validReceipt(receipt);
 }
-async function reconcile() {
+function reconcile() {
+  if (receiptRead) return receiptRead;
   const id = draft.id;
-  const receipt = await findReceipt(id, AbortSignal.timeout(6000));
-  if (activeSend && draft.id === id) return;
-  if (receipt) {
-    accepted(receipt, id);
-    refresh();
-  } else if (draft.id === id && !receiptMissing) {
-    receiptMissing = true;
-    caption("no receipt yet. retry is safe: it cannot arrive twice.");
-    updateComposer();
-  }
+  const checking = findReceipt(id, AbortSignal.timeout(6000)).then(receipt => {
+    if (loginRequired) return false;
+    const current = receiptRead === checking;
+    if (current && failures.delete("receipt")) showConnection();
+    if (receipt && (current || draft.id !== id)) {
+      accepted(receipt, id);
+      refresh();
+    } else if (current && !receiptMissing) {
+      receiptMissing = true;
+      caption("no receipt yet. retry is safe: it cannot arrive twice.");
+      updateComposer();
+    }
+    return current;
+  }, error => {
+    if (receiptRead !== checking || loginRequired) return false;
+    if (!error.upgrade) failure(error, "receipt");
+    throw error;
+  }).finally(() => { if (receiptRead === checking) receiptRead = null; });
+  receiptRead = checking;
+  return checking;
+}
+function releaseSubmission() {
+  draft.uncertain = false;
+  draft.id = null;
+  armed = null;
+  save();
 }
 $("stop-waiting").onclick = () => activeSend?.abort();
 $("composer").onsubmit = async (event) => {
@@ -629,6 +644,7 @@ $("composer").onsubmit = async (event) => {
   const id = draft.id ?? crypto.randomUUID();
   const flight = new AbortController();
   activeSend = flight;
+  receiptRead = null;
   if (failures.delete("send")) showConnection();
   armed = { submission: id, request: null };
   draft.id = id;
@@ -672,17 +688,9 @@ $("composer").onsubmit = async (event) => {
     if (response.ok) receipt = validReceipt(await response.json());
     else if (response.status === 409) {
       caption("a different message already used this send. it is in the conversation.");
-      armed = null;
-      draft.uncertain = false;
-      draft.id = null;
-      save();
+      releaseSubmission();
     } else if ([400, 413, 422].includes(response.status)) {
-      draft.uncertain = retry;
-      if (!retry) {
-        draft.id = null;
-        armed = null;
-      }
-      save();
+      if (!retry) releaseSubmission();
       $("file-problem").textContent = response.status === 400 ? "use the private home address to send."
         : response.status === 413 ? "message or files are too large."
         : "check the message, files and reference.";
@@ -690,10 +698,7 @@ $("composer").onsubmit = async (event) => {
     } else throw new Error("send unavailable");
   } catch (error) {
     if (error.upgrade && !retry) {
-      draft.uncertain = false;
-      draft.id = null;
-      armed = null;
-      save();
+      releaseSubmission();
       caption("");
     } else {
       caption("checking whether your message arrived…");
@@ -1063,7 +1068,7 @@ async function settlePage(version) {
   if (!currentProjection(version)) return false;
   if (!draft.uncertain) return true;
   const id = draft.id;
-  await reconcile();
+  if (!await reconcile()) return false;
   return currentProjection(version) && (!draft.uncertain || draft.id === id);
 }
 async function messages(ver, paired) {
@@ -1706,7 +1711,7 @@ function refresh() {
     todos.refreshOpen();
   poll("detail", detailRead);
   refreshChat(routeVersion);
-  if (!activeSend && !staging && draft.uncertain) poll("receipt", reconcile);
+  if (!activeSend && !selections.length && draft.uncertain) reconcile().catch(() => {});
 }
 
 let fieldWidth = 0;

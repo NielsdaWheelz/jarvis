@@ -28,11 +28,11 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
-    ConfigDict,
     Field,
     field_validator,
 )
 
+from jarvis._model import ClosedModel
 from jarvis.action_requests import CanonicalUuid
 from jarvis.work_schedule import CalendarDate, RepeatRule, Wake
 
@@ -42,10 +42,6 @@ MAX_WORK_OFFSET = 2**53 - 1
 type WorkState = Literal[
     "doing_now", "blocked", "next_up", "backlog", "done", "cancelled"
 ]
-
-
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 def _title(value: str) -> str:
@@ -71,7 +67,7 @@ Content = Annotated[str, AfterValidator(_content)]
 HostUtc = Annotated[AwareDatetime, AfterValidator(_host_utc)]
 
 
-class WorkCreateInput(_Closed):
+class WorkCreateInput(ClosedModel):
     title: Title
     state: WorkState
     content: Content
@@ -79,27 +75,27 @@ class WorkCreateInput(_Closed):
     wake: Wake | None
 
 
-class TitleChange(_Closed):
+class TitleChange(ClosedModel):
     field: Literal["title"]
     value: Title
 
 
-class StateChange(_Closed):
+class StateChange(ClosedModel):
     field: Literal["state"]
     value: WorkState
 
 
-class ContentChange(_Closed):
+class ContentChange(ClosedModel):
     field: Literal["content"]
     value: Content
 
 
-class DueDateChange(_Closed):
+class DueDateChange(ClosedModel):
     field: Literal["due_date"]
     value: CalendarDate | None
 
 
-class WakeChange(_Closed):
+class WakeChange(ClosedModel):
     field: Literal["wake"]
     value: Wake | None
 
@@ -110,7 +106,7 @@ type WorkChange = Annotated[
 ]
 
 
-class WorkUpdateInput(_Closed):
+class WorkUpdateInput(ClosedModel):
     id: CanonicalUuid
     changes: Annotated[list[WorkChange], Field(min_length=1, max_length=5)]
 
@@ -122,15 +118,15 @@ class WorkUpdateInput(_Closed):
         return value
 
 
-class WorkDeleteInput(_Closed):
+class WorkDeleteInput(ClosedModel):
     id: CanonicalUuid
 
 
-class WorkGetInput(_Closed):
+class WorkGetInput(ClosedModel):
     id: CanonicalUuid
 
 
-class WorkListInput(_Closed):
+class WorkListInput(ClosedModel):
     states: Annotated[list[WorkState], Field(min_length=1, max_length=6)]
     limit: Annotated[int, Field(strict=True, ge=1, le=100)]
     offset: Annotated[int, Field(strict=True, ge=0, le=MAX_WORK_OFFSET)]
@@ -143,7 +139,7 @@ class WorkListInput(_Closed):
         return value
 
 
-class WorkSummary(_Closed):
+class WorkSummary(ClosedModel):
     id: CanonicalUuid
     title: Title
     state: WorkState
@@ -160,7 +156,7 @@ class WorkRecord(WorkSummary):
     created_at: HostUtc
 
 
-class WorkMutationSuccess(_Closed):
+class WorkMutationSuccess(ClosedModel):
     id: CanonicalUuid
     operation: Literal["created", "updated", "deleted"]
     wake_id: CanonicalUuid | None
@@ -170,26 +166,26 @@ class WorkMutationSuccess(_Closed):
     recorded_at: HostUtc
 
 
-class WorkGetSuccess(_Closed):
+class WorkGetSuccess(ClosedModel):
     record: WorkRecord
     as_of: HostUtc
 
 
-class WorkListSuccess(_Closed):
+class WorkListSuccess(ClosedModel):
     items: Annotated[list[WorkSummary], Field(max_length=100)]
     total: Annotated[int, Field(strict=True, ge=0)]
     as_of: HostUtc
 
 
-class NotFound(_Closed):
+class NotFound(ClosedModel):
     type: Literal["NotFound"] = "NotFound"
 
 
-class NextUpFull(_Closed):
+class NextUpFull(ClosedModel):
     type: Literal["NextUpFull"] = "NextUpFull"
 
 
-class InvalidSchedule(_Closed):
+class InvalidSchedule(ClosedModel):
     type: Literal["InvalidSchedule"] = "InvalidSchedule"
     code: Literal[
         "not_future_at_admission",

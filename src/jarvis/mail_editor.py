@@ -12,12 +12,12 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from llm_tools import canonical_json_bytes
-from pydantic import BaseModel, ConfigDict
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from jarvis._model import ClosedModel
 from jarvis.db import mail_editor_operation as operation
 from jarvis.mail_files import MAIL_MAX_BYTES, MailFile, Sha256
 from jarvis.mail_revisions import EditableDraft
@@ -34,20 +34,16 @@ from jarvis.owner_gmail import OwnerGmail
 from jarvis.ownership import Database, DeploymentOwnershipDefect
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class ResolveSave(_Closed):
+class ResolveSave(ClosedModel):
     operation_id: UUID
     version: Sha256
 
 
-class SendReview(_Closed):
+class SendReview(ClosedModel):
     version: Sha256
 
 
-class SendChoice(_Closed):
+class SendChoice(ClosedModel):
     choice: Literal["approve"]
 
 

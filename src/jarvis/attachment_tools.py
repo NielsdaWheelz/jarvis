@@ -19,21 +19,18 @@ from llm_tools import (
     ToolResult,
     ToolSpec,
 )
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import Field, TypeAdapter
 
+from jarvis._model import ClosedModel
 from jarvis.action_requests import CanonicalUuid
 from jarvis.read_tools import ATTACHMENT_MAX_BYTES, ReadResponse
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class SubmissionInput(_Closed):
+class SubmissionInput(ClosedModel):
     id: CanonicalUuid
 
 
-class SubmissionFile(_Closed):
+class SubmissionFile(ClosedModel):
     id: CanonicalUuid
     name: str | None
     media_type: str | None
@@ -42,14 +39,14 @@ class SubmissionFile(_Closed):
     local_path: str
 
 
-class AbandonedSubmission(_Closed):
+class AbandonedSubmission(ClosedModel):
     id: CanonicalUuid
     drive_effect_unknown: bool
     drive_file_id: str | None
     drive_subject: str | None
 
 
-class _SubmissionFailure(_Closed):
+class _SubmissionFailure(ClosedModel):
     id: CanonicalUuid
 
 

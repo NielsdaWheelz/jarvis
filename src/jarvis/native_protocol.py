@@ -6,14 +6,13 @@ from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
+from jarvis._model import ClosedModel
 from jarvis.action_requests import CanonicalUuid
 from jarvis.home_refs import (
     FilePageRef,
@@ -38,10 +37,6 @@ NATIVE_OUTPUT_NAME = "jarvis_home_message_v7"
 PROGRESS_MAX_BYTES = 2_000
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
 def _terminal_text(value: str) -> str:
     if "\x00" in value:
         raise PydanticCustomError("jarvis_text_nul", "terminal text contains nul")
@@ -54,7 +49,7 @@ def _terminal_text(value: str) -> str:
     return value
 
 
-class Source(_StrictModel):
+class Source(ClosedModel):
     request_id: CanonicalUuid
     kind: Literal["mail", "event"]
     item: str
@@ -62,19 +57,19 @@ class Source(_StrictModel):
     passage: str | None
 
 
-class Presentation(_StrictModel):
+class Presentation(ClosedModel):
     request_id: CanonicalUuid
     ref: ViewRef | FilePageRef | FileRef | NativeDriveFileRef | SourceRef
 
 
-class TodoResult(_StrictModel):
+class TodoResult(ClosedModel):
     todo_id: CanonicalUuid
     request_id: CanonicalUuid
     draft_ref: CanonicalUuid | None
     file_ref: NativeDriveFileRef | None
 
 
-class _Visible[KindT: str](_StrictModel):
+class _Visible[KindT: str](ClosedModel):
     # Stock chooses a branch as it emits fields. Keep its discriminator first.
     # Canonical hashing ignores property order; rotate main on a wire reordering.
     type: KindT
@@ -128,7 +123,7 @@ class Failed(_Visible[Literal["failed"]]):
     _valid_explanation = field_validator("explanation")(_terminal_text)
 
 
-class Silent(_StrictModel):
+class Silent(ClosedModel):
     """No public response is needed for these inputs."""
 
     type: Literal["silent"]
@@ -158,7 +153,7 @@ class Progress(_Visible[Literal["progress"]]):
         return value
 
 
-class InputOutcome(_StrictModel):
+class InputOutcome(ClosedModel):
     input_id: CanonicalUuid
     disposition: Literal["complete", "continue", "waiting", "stop"]
     wait_reason: (
@@ -191,7 +186,11 @@ class InputOutcome(_StrictModel):
         return self
 
 
-class _Message[ResponseT: _StrictModel](_StrictModel):
+_Terminal = Answered | Partial | NeedsInput | Failed | Silent | Waiting
+_Response = Progress | _Terminal
+
+
+class _Message[ResponseT: _Response](ClosedModel):
     response: ResponseT
     input_outcomes: list[InputOutcome]
     sources: list[Source]
@@ -217,9 +216,7 @@ class _Message[ResponseT: _StrictModel](_StrictModel):
         )
 
 
-class JarvisTerminal(
-    _Message[Answered | Partial | NeedsInput | Failed | Silent | Waiting]
-):
+class JarvisTerminal(_Message[_Terminal]):
     @model_validator(mode="after")
     def silent_has_no_sources(self) -> Self:
         if isinstance(self.response, Silent) and self.sources:
@@ -233,9 +230,7 @@ class JarvisTerminal(
         return cls.model_validate(value)
 
 
-class JarvisNativeMessage(
-    _Message[Progress | Answered | Partial | NeedsInput | Failed | Silent | Waiting]
-):
+class JarvisNativeMessage(_Message[_Response]):
     @model_validator(mode="after")
     def valid_progress_and_sources(self) -> Self:
         if isinstance(self.response, Progress) and self.input_outcomes:

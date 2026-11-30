@@ -24,8 +24,9 @@ from llm_tools import (
     canonical_json_bytes,
 )
 from llm_tools.content import utf8_slice
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
+from jarvis._model import ClosedModel
 from jarvis.config import decode_config_json
 from jarvis.workspace_mcp import (
     HUMAN_WAIT_SECONDS,
@@ -47,11 +48,7 @@ CATALOG_RPC_LIMIT = 12
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,95}$")]
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-
-class NativeCall(_Closed):
+class NativeCall(ClosedModel):
     product: Product
     name: Name
     arguments_json: str
@@ -67,7 +64,7 @@ class NativeCall(_Closed):
             raise WorkspaceError("invalid_arguments", known_no_effect=True) from None
 
 
-class _Window(_Closed):
+class _Window(ClosedModel):
     offset: Annotated[int, Field(ge=0)] = 0
     digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
 
@@ -81,7 +78,7 @@ class CatalogRead(NativeCall, _Window):
     pass
 
 
-class CatalogResult(_Closed):
+class CatalogResult(ClosedModel):
     visibility: Literal["v1", "v1self", "google_self"] = "google_self"
     json_text: str
     total_bytes: int
@@ -90,7 +87,7 @@ class CatalogResult(_Closed):
     digest: str
 
 
-class CatalogFailure(_Closed):
+class CatalogFailure(ClosedModel):
     type: Literal["WorkspaceCatalogFailure"] = "WorkspaceCatalogFailure"
     product: Product
     operation: str

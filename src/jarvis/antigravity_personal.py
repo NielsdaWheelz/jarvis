@@ -278,25 +278,24 @@ async def resolve_unknown(
         )
 
 
-def recoverable_subscriber_attempt() -> ColumnElement[bool]:
+def turn_owns_attempt() -> ColumnElement[bool]:
     """Recognize the armed turn and delivery that this subscriber can settle."""
     turn = agy_chat_turn.c
     binding = agy_session_binding.c
     delivery = native_input_delivery.c
     attempt = native_attempt.c
     return (
-        select(turn.app_turn_id)
-        .join(agy_session_binding, binding.id == turn.binding_id)
-        .join(message, message.c.id == turn.app_turn_id)
-        .join(native_input_delivery, delivery.message_id == turn.app_turn_id)
+        select(attempt.id)
+        .join(native_input_delivery, delivery.attempt_id == attempt.id)
+        .join(message, message.c.id == delivery.message_id)
+        .join(agy_session_binding, binding.conversation_id == attempt.conversation_id)
         .where(
-            turn.state == "possibly_sent",
             turn.attempt_id == attempt.id,
+            binding.id == turn.binding_id,
+            message.c.id == turn.app_turn_id,
             turn.conversation_id == attempt.conversation_id,
-            binding.conversation_id == turn.conversation_id,
             message.c.source_conversation_id == turn.conversation_id,
             message.c.route_owner == "antigravity_personal",
-            delivery.attempt_id == attempt.id,
             delivery.mode == "interactive",
             attempt.request_fingerprint == turn.request_digest,
             attempt.request
@@ -308,11 +307,11 @@ def recoverable_subscriber_attempt() -> ColumnElement[bool]:
                 "session_id",
                 binding.native_session_id,
             ),
-            active_native_attempt,
+            attempt.product_outcome.is_(None),
             attempt.terminal_at.is_(None),
             ~attempt.recovery_pending,
         )
-        .correlate(native_attempt)
+        .correlate(agy_chat_turn)
         .exists()
     )
 
@@ -541,7 +540,7 @@ async def settle(
         turn = (
             (
                 await connection.execute(
-                    select(agy_chat_turn)
+                    select(agy_chat_turn, turn_owns_attempt().label("owns_attempt"))
                     .where(
                         agy_chat_turn.c.app_turn_id == turn_id,
                         agy_chat_turn.c.conversation_id == owner.scope_id,
@@ -554,6 +553,8 @@ async def settle(
         )
         if turn["state"] in ("settled", "unknown"):
             return
+        if turn["state"] == "possibly_sent" and not turn["owns_attempt"]:
+            raise NativeDefect("subscriber turn does not own its native attempt")
         row = (
             (await connection.execute(select(message).where(message.c.id == turn_id)))
             .mappings()

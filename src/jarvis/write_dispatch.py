@@ -698,14 +698,7 @@ class ActionRecovery:
                     return
                 if current.status == "executing":
                     if current.attempts >= current.execution_contract.max_attempts:
-                        await self._actions.resolve_reconciliation(
-                            action_id=current.id,
-                            status="failed",
-                            result={
-                                "type": "Failure",
-                                "error": {"type": "BudgetExceeded"},
-                            },
-                        )
+                        await self._actions.fail_exhausted_local_action(current.id)
                         continue
                     if not allow_queued_execution:
                         return

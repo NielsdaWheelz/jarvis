@@ -7,12 +7,11 @@ import logging
 from asyncio import to_thread
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from uuid import UUID, uuid4, uuid5
 
 from llm_agent_kernel import NativeDefect
 from llm_tools import canonical_json_bytes
-from provider_runtime.agent_runtime import AgentMessage
 from pydantic import ValidationError
 from sqlalchemy import RowMapping, bindparam, func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -20,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.selectable import CTE
 
 from jarvis.actions import ActionPersistenceDefect
-from jarvis.admission import JarvisOwner
 from jarvis.citation_sources import bind_sources
 from jarvis.db import (
     action,
@@ -54,8 +52,13 @@ from jarvis.native_protocol import (
 )
 from jarvis.ownership import memory_is_admitted
 from jarvis.work_tools import WORK_CREATE_SPEC
-from jarvis.workspace_host import WorkspaceHost
 from jarvis.write_tools import WORKSPACE_MAIL_IMPLEMENTATION
+
+if TYPE_CHECKING:
+    from provider_runtime.agent_runtime import AgentMessage
+
+    from jarvis.admission import JarvisOwner
+    from jarvis.workspace_host import WorkspaceHost
 
 LOGGER = logging.getLogger(__name__)
 

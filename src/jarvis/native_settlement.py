@@ -17,7 +17,6 @@ from provider_runtime.agent_runtime import (
 from sqlalchemy import ColumnElement, RowMapping, case, func, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from jarvis.admission import JarvisOwner
 from jarvis.codex_config import NATIVE_ROUTES
 from jarvis.db import (
     message,
@@ -45,10 +44,12 @@ from jarvis.native_protocol import (
 )
 from jarvis.native_publication import publish_product
 from jarvis.ownership import Database, lock_conversation
-from jarvis.workspace_host import WorkspaceHost
 
 if TYPE_CHECKING:
     from provider_runtime.agent_runtime.neon_control import NeonFirstSampleRefusal
+
+    from jarvis.admission import JarvisOwner
+    from jarvis.workspace_host import WorkspaceHost
 
 LOGGER = logging.getLogger(__name__)
 _ACTIVE_REQUEST = native_attempt.c.request["schema_version"].as_string() == (

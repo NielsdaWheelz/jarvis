@@ -65,7 +65,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.actions import published_workspace_uncertainty, recorded_action_result
-from jarvis.admission import JarvisOwner
 from jarvis.agent_tools import AGENT_DELEGATE_ID
 from jarvis.codex_config import NATIVE_ROUTES
 from jarvis.db import (
@@ -77,7 +76,6 @@ from jarvis.db import (
     proven_native_delivery,
     read_position,
 )
-from jarvis.memory_service import MemoryService
 from jarvis.messages import current_native_retry, latest_control, native_retry_pin
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
@@ -100,6 +98,9 @@ if TYPE_CHECKING:
         NeonFirstSampleRefusal,
         NeonLease,
     )
+
+    from jarvis.admission import JarvisOwner
+    from jarvis.memory_service import MemoryService
 
 
 LOGGER = logging.getLogger(__name__)
@@ -1311,6 +1312,7 @@ async def lock_native_attempt(
     *evidence_columns: ColumnElement[Any],
     live: bool = True,
 ) -> RowMapping:
+    """Lock the conversation before its attempt. Live callbacks require current authority."""
     await lock_conversation(connection, owner.scope_id)
     row = (
         (

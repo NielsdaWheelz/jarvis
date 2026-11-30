@@ -122,7 +122,7 @@ class JarvisService:
         await self._attachments.clean_spool()
         await self._runner.recover_memory()
         await retire_workspace_retries(
-            self._database, self._settings.owner_scope, self._workspace_enrollment()
+            self._database, self._settings.owner_scope, self._workspace_enrollment
         )
         self._startup_ready = True
         self._event_poller.notify_changed()

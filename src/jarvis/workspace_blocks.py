@@ -1,54 +1,56 @@
 """Retire obsolete Google retries while preserving their original effects."""
 
+from asyncio import to_thread
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, update
+from sqlalchemy import text
 
-from jarvis.db import event_cursor, message
 from jarvis.event_tools import POLL_SECONDS
 from jarvis.ownership import Database, lock_conversation
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 
 
 async def retire_workspace_retries(
-    database: Database, scope: str, enrollment: WorkspaceEnrollment | None
+    database: Database, scope: str, enrollment: Callable[[], WorkspaceEnrollment | None]
 ) -> None:
-    # Old blocker and consent rows are immutable history in the new viewer. Only an
-    # already queued host-generated retry could otherwise enter a fresh main turn.
     async with database.begin() as conn:
         await lock_conversation(conn, scope)
-        await conn.execute(
-            update(message)
-            .where(
-                message.c.source_conversation_id == scope,
-                message.c.role == "host",
-                message.c.source == "workspace_retry",
-                message.c.request_state.in_(("pending", "waiting")),
-            )
-            .values(
-                request_state="completed",
-                wait_reason=None,
-                processed_at=func.coalesce(message.c.processed_at, func.now()),
-                native_retry_after=None,
-                processing_parked_at=None,
-                trace=message.c.trace.op("||")({"retired_workspace_retry": True}),
-            )
+        parked = await conn.scalar(
+            text("""
+                WITH retired AS (
+                    UPDATE message SET request_state='completed', wait_reason=NULL,
+                        processed_at=coalesce(processed_at, now()),
+                        native_retry_after=NULL, processing_parked_at=NULL,
+                        trace=trace || '{"retired_workspace_retry": true}'
+                    WHERE source_conversation_id=:scope AND role='host'
+                      AND source='workspace_retry'
+                      AND request_state IN ('pending', 'waiting')
+                )
+                SELECT EXISTS (
+                    SELECT FROM event_cursor WHERE enabled AND next_poll_at IS NULL
+                    AND error->>'code'='ConsentRequired' AND progress ? 'grant_id'
+                )
+            """),
+            {"scope": scope},
         )
-        if enrollment is None or enrollment.pending_label_id is None:
+        if (
+            not parked
+            or (grant := await to_thread(enrollment)) is None
+            or grant.pending_label_id is None
+        ):
             return
-        # The old consent form stopped this cursor indefinitely. Schedule the
-        # next ordinary poll, preserving any ready or entered label acknowledgement.
         await conn.execute(
-            update(event_cursor)
-            .where(
-                event_cursor.c.account_id == enrollment.account,
-                event_cursor.c.progress["grant_id"].as_string()
-                == str(enrollment.grant_id),
-                event_cursor.c.progress["label_id"].as_string()
-                == enrollment.pending_label_id,
-                event_cursor.c.enabled,
-                event_cursor.c.next_poll_at.is_(None),
-                event_cursor.c.error["code"].as_string() == "ConsentRequired",
-            )
-            .values(next_poll_at=datetime.now(UTC) + timedelta(seconds=POLL_SECONDS))
+            text("""
+                UPDATE event_cursor SET next_poll_at=:next_poll
+                WHERE account_id=:account AND progress->>'grant_id'=:grant
+                  AND progress->>'label_id'=:label AND enabled AND next_poll_at IS NULL
+                  AND error->>'code'='ConsentRequired'
+            """),
+            {
+                "account": grant.account,
+                "grant": str(grant.grant_id),
+                "label": grant.pending_label_id,
+                "next_poll": datetime.now(UTC) + timedelta(seconds=POLL_SECONDS),
+            },
         )

@@ -6,7 +6,6 @@ import json
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
-from functools import cache
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -17,7 +16,6 @@ from sqlalchemy import ColumnElement, RowMapping, Text, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 
-from jarvis.action_requests import action_request_spec
 from jarvis.actions import ActionPersistenceDefect, StoredAction, recorded_action
 from jarvis.citation_sources import source_is_available
 from jarvis.db import action, attachment, message, work
@@ -31,15 +29,9 @@ from jarvis.mail_revisions import (
     verified_compose,
 )
 from jarvis.workspace_enrollment import WorkspaceEnrollment
+from jarvis.workspace_history import PROPOSAL_REVISIONS
 from jarvis.workspace_write_models import FrozenDiscard, FrozenWorkspaceWrite
 from jarvis.write_tools import (
-    CALENDAR_CREATE_EVENT_SPEC,
-    CALENDAR_DELETE_EVENT_SPEC,
-    CALENDAR_UPDATE_EVENT_SPEC,
-    DOCS_UPDATE_SPEC,
-    DRIVE_COPY_SPEC,
-    DRIVE_CREATE_SPEC,
-    DRIVE_REVISE_SPEC,
     WORKSPACE_IMPLEMENTATION,
     WORKSPACE_MAIL_IMPLEMENTATION,
     WORKSPACE_MAIL_SNAPSHOT_IMPLEMENTATION,
@@ -47,6 +39,8 @@ from jarvis.write_tools import (
 )
 
 type Record = dict[str, Any]
+
+_PROPOSAL_CONTRACTS = json.dumps(PROPOSAL_REVISIONS)
 
 _DRAFT_REFS = """
     SELECT ref.item, ref.slot,
@@ -652,41 +646,6 @@ def _calendar_fields(event: Record) -> dict[str, str]:
     }
 
 
-@cache
-def _proposal_contracts() -> str:
-    historical = {
-        "gmail.send_draft": (
-            "4ebffb8d6ed82661932d49685968712ae828764402ccac680986268762aeabbc"
-        ),
-        "calendar.create_event": (
-            "2857d94f3bf3cfbb502d409c98d8b9ee0afcb9441a3ecb94c027eaa288c2c768"
-        ),
-        "calendar.update_event": (
-            "8e3b990f0d5f258920a3d9a44ebf420a6cdfd80f273f398b63d5a41f0a0e0bdb"
-        ),
-        "calendar.delete_event": (
-            "3c0230b9dc2b9e94080c24d6df117fa439322cbd0266c1746ecf6806e0dbfafe"
-        ),
-    }
-    versions = {name: {rev: "historical"} for name, rev in historical.items()}
-    versions["gmail.discard_draft"] = {
-        "ae4bfd899ba2d1ee070f0820032540146ccee5ec0e23573ab034049b230df712": "workspace",
-    }
-    specs = (
-        CALENDAR_CREATE_EVENT_SPEC,
-        CALENDAR_UPDATE_EVENT_SPEC,
-        CALENDAR_DELETE_EVENT_SPEC,
-        DRIVE_CREATE_SPEC,
-        DRIVE_COPY_SPEC,
-        DRIVE_REVISE_SPEC,
-        DOCS_UPDATE_SPEC,
-    )
-    for spec in specs:
-        revision = action_request_spec(spec).tool_contract_revision
-        versions.setdefault(str(spec.id), {})[revision] = "workspace"
-    return json.dumps(versions)
-
-
 def _proposal(row: RowMapping) -> Record:
     tool = row["tool_name"]
     result = {"action_id": row["action_id"], "status": row["status"]}
@@ -903,7 +862,7 @@ async def _proposals(
             {
                 "scope": scope,
                 "ids": message_ids,
-                "contracts": _proposal_contracts(),
+                "contracts": _PROPOSAL_CONTRACTS,
             },
         )
         for row in result.mappings():
@@ -927,7 +886,7 @@ async def mail_revision(
             "scope": scope,
             "ids": [message_id],
             "action_id": action_id,
-            "contracts": _proposal_contracts(),
+            "contracts": _PROPOSAL_CONTRACTS,
             "mail_implementation": WORKSPACE_MAIL_IMPLEMENTATION,
         },
     )

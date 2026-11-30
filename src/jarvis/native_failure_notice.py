@@ -18,26 +18,19 @@ from jarvis.actions import ActionPersistenceDefect, recorded_action_result
 from jarvis.db import action, message
 from jarvis.home_notices import enqueue_notice
 from jarvis.ownership import memory_is_admitted
+from jarvis.workspace_history import HISTORICAL, PROPOSAL_REVISIONS, WORKSPACE
 from jarvis.workspace_write_models import CalendarWriteReceipt, DraftWriteReceipt
 from jarvis.write_tools import (
-    CALENDAR_CREATE_EVENT_SPEC,
-    CALENDAR_UPDATE_EVENT_SPEC,
     GMAIL_CREATE_DRAFT_SPEC,
-    HISTORICAL_CALENDAR_CREATE_EVENT_SPEC,
-    HISTORICAL_CALENDAR_UPDATE_EVENT_SPEC,
+    CalendarCreateEventSuccess,
+    CalendarUpdateEventSuccess,
 )
 
 _CALENDAR_WRITES = {
-    (spec.id, action_request_spec(spec).tool_contract_revision): (
-        spec.success_type,
-        verb,
-    )
-    for spec, verb in (
-        (CALENDAR_CREATE_EVENT_SPEC, "created"),
-        (CALENDAR_UPDATE_EVENT_SPEC, "updated"),
-        (HISTORICAL_CALENDAR_CREATE_EVENT_SPEC, "created"),
-        (HISTORICAL_CALENDAR_UPDATE_EVENT_SPEC, "updated"),
-    )
+    ("calendar.create_event", WORKSPACE): (CalendarWriteReceipt, "created"),
+    ("calendar.update_event", WORKSPACE): (CalendarWriteReceipt, "updated"),
+    ("calendar.create_event", HISTORICAL): (CalendarCreateEventSuccess, "created"),
+    ("calendar.update_event", HISTORICAL): (CalendarUpdateEventSuccess, "updated"),
 }
 _DRAFT_WRITES = {
     (
@@ -111,8 +104,12 @@ def _bounded_list(labels: list[str]) -> str:
 async def _calendar_operation(
     connection: AsyncConnection, row: RowMapping
 ) -> tuple[str, str, tuple[str, str, str] | None] | None:
-    spec = _CALENDAR_WRITES.get((row["tool_name"], row["tool_contract_revision"]))
-    if spec is None or row["status"] != "succeeded":
+    tool = row["tool_name"]
+    generation = PROPOSAL_REVISIONS.get(tool, {}).get(row["tool_contract_revision"])
+    if row["status"] != "succeeded" or generation is None:
+        return None
+    spec = _CALENDAR_WRITES.get((tool, generation))
+    if spec is None:
         return None
     success_type, verb = spec
     try:
@@ -215,7 +212,7 @@ async def record_parking_notice(
                     continue
             except (ActionPersistenceDefect, ValidationError):
                 pass
-        if status == "uncertain" and row["tool_name"] == CALENDAR_UPDATE_EVENT_SPEC.id:
+        if status == "uncertain" and row["tool_name"] == "calendar.update_event":
             uncertain.append("calendar change")
             continue
         try:

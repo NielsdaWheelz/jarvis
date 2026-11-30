@@ -36,30 +36,19 @@ from jarvis.mail_files import (
     MailLimit,
     Sha256,
 )
-from jarvis.read_tools import ATTACHMENT_OPERATION_SECONDS
 from jarvis.workspace_catalog import CATALOG_WRITE_ID, WIRE_BYTES, NativeCall
 from jarvis.workspace_write_models import (
-    CalendarWriteReceipt,
     CatalogWriteReceipt,
     CreateDraft,
-    CreateEvent,
-    DeleteEvent,
-    DocsUpdate,
     DraftWriteReceipt,
-    DriveCopy,
-    DriveCreate,
-    DriveRevise,
-    DriveWriteReceipt,
     EventTime,
     GmailEnvelope,
     Mailbox,
     Reminder,
-    UpdateEvent,
     bounded_utf8,
 )
 from jarvis.write_connectors import (
     GoogleWriteFailure,
-    WorkspaceWriteFailure,
     execute_workspace_write,
 )
 
@@ -206,23 +195,6 @@ class CalendarEventSnapshot(_StrictModel):
         return bounded_utf8(value, 1_024, "Calendar identity")
 
 
-class CalendarCreateEventInput(_StrictModel):
-    calendar_id: Annotated[str, Field(min_length=1, max_length=1_024)]
-    event: CalendarWritableEvent
-    notify_attendees: bool
-
-    @field_validator("calendar_id")
-    @classmethod
-    def bounded_id(cls, value: str) -> str:
-        return bounded_utf8(value, 1_024, "calendar ID")
-
-
-class CalendarUpdateEventInput(_StrictModel):
-    expected: CalendarEventSnapshot
-    replacement: CalendarWritableEvent
-    notify_attendees: bool
-
-
 class CalendarCreateEventSuccess(_StrictModel):
     account: Annotated[str | None, Field(min_length=1, max_length=1_024)]
     event: CalendarEventSnapshot
@@ -239,54 +211,6 @@ class CalendarUpdateEventSuccess(_StrictModel):
     _utc_updated_at = field_validator("updated_at")(_utc)
 
 
-class InvalidEvent(_StrictModel):
-    type: Literal["InvalidEvent"] = "InvalidEvent"
-
-
-class CalendarNotFound(_StrictModel):
-    type: Literal["CalendarNotFound"] = "CalendarNotFound"
-
-
-class EventIdConflict(_StrictModel):
-    type: Literal["EventIdConflict"] = "EventIdConflict"
-
-
-class UnsupportedEventType(_StrictModel):
-    type: Literal["UnsupportedEventType"] = "UnsupportedEventType"
-
-
-class EventNotFound(_StrictModel):
-    type: Literal["EventNotFound"] = "EventNotFound"
-
-
-class EventChanged(_StrictModel):
-    type: Literal["EventChanged"] = "EventChanged"
-
-
-class RateLimited(_StrictModel):
-    type: Literal["RateLimited"] = "RateLimited"
-
-
-class ProviderUnavailable(_StrictModel):
-    type: Literal["ProviderUnavailable"] = "ProviderUnavailable"
-
-
-type CalendarCreateEventError = (
-    InvalidEvent
-    | CalendarNotFound
-    | EventIdConflict
-    | UnsupportedEventType
-    | RateLimited
-    | ProviderUnavailable
-)
-type CalendarUpdateEventError = (
-    EventNotFound
-    | EventChanged
-    | InvalidEvent
-    | UnsupportedEventType
-    | RateLimited
-    | ProviderUnavailable
-)
 _GMAIL_FILE_GUIDANCE = (
     "For a Drive item, pass its subject and id. Native Docs need an explicit export. "
     "For a machine file, use a worker and scp into a 0700 request "
@@ -298,40 +222,6 @@ _GMAIL_FILE_GUIDANCE = (
 )
 
 
-HISTORICAL_CALENDAR_CREATE_EVENT_SPEC = ToolSpec[
-    CalendarCreateEventInput, CalendarCreateEventSuccess, CalendarCreateEventError
-](
-    id=ToolId("calendar.create_event"),
-    summary="Create one Google Calendar event.",
-    documentation=PromptDocument(
-        "Create exactly one event. Automatic execution is restricted by host policy "
-        "to verified owner-only calendars and events with no attendees. Timed start "
-        "and end discard fractional seconds; the resulting interval must be positive."
-    ),
-    input_type=CalendarCreateEventInput,
-    success_type=CalendarCreateEventSuccess,
-    error_type=cast(type[CalendarCreateEventError], CalendarCreateEventError),
-    effect=ToolEffect.Write,
-    limits=ToolLimits(262_144, 131_072, 3, 20.0),
-)
-HISTORICAL_CALENDAR_UPDATE_EVENT_SPEC = ToolSpec[
-    CalendarUpdateEventInput, CalendarUpdateEventSuccess, CalendarUpdateEventError
-](
-    id=ToolId("calendar.update_event"),
-    summary="Conditionally replace one Google Calendar event.",
-    documentation=PromptDocument(
-        "Replace the writable projection only when the live event still has the "
-        "complete expected snapshot and etag. Replacement timed start and end "
-        "discard fractional seconds; the resulting interval must be positive. "
-        "The expected snapshot stays exact."
-    ),
-    input_type=CalendarUpdateEventInput,
-    success_type=CalendarUpdateEventSuccess,
-    error_type=cast(type[CalendarUpdateEventError], CalendarUpdateEventError),
-    effect=ToolEffect.Write,
-    limits=ToolLimits(524_288, 131_072, 3, 20.0),
-)
-type WorkspaceFailure = WorkspaceWriteFailure | FileUnavailable | MailLimit
 type GoogleFailure = GoogleWriteFailure | FileUnavailable | MailLimit
 
 
@@ -349,19 +239,11 @@ def _workspace_spec(
         documentation=PromptDocument(documentation),
         input_type=input_type,
         success_type=success_type,
-        error_type=(
-            cast(type[GoogleFailure], GoogleFailure)
-            if name in {"gmail.create_draft", CATALOG_WRITE_ID}
-            else cast(type[WorkspaceFailure], WorkspaceFailure)
-        ),
+        error_type=cast(type[GoogleFailure], GoogleFailure),
         effect=ToolEffect.Write,
         limits=limits,
     )
 
-
-# One executor entry includes the separately bounded provider exchanges and consent.
-_GMAIL_LIMITS = ToolLimits(262_144, 65_536, 1, 180.0)
-_CALENDAR_LIMITS = ToolLimits(262_144, 65_536, 1, 140.0)
 
 GMAIL_CREATE_DRAFT_SPEC = _workspace_spec(
     "gmail.create_draft",
@@ -371,74 +253,7 @@ GMAIL_CREATE_DRAFT_SPEC = _workspace_spec(
     + _GMAIL_FILE_GUIDANCE,
     CreateDraft,
     DraftWriteReceipt,
-    _GMAIL_LIMITS,
-)
-CALENDAR_CREATE_EVENT_SPEC = _workspace_spec(
-    "calendar.create_event",
-    "Create one Calendar event for the enrolled owner alone.",
-    "Supply the calendar and the event fields. The connector verifies the effective "
-    "organizer and suppresses guest notifications.",
-    CreateEvent,
-    CalendarWriteReceipt,
-    _CALENDAR_LIMITS,
-)
-CALENDAR_UPDATE_EVENT_SPEC = _workspace_spec(
-    "calendar.update_event",
-    "Change one verified solo Calendar event.",
-    "Name the event and scope and give the changed fields. The connector verifies "
-    "participation immediately before sending. Clearing the summary, description "
-    "or location and converting all-day events to timed events are unavailable.",
-    UpdateEvent,
-    CalendarWriteReceipt,
-    _CALENDAR_LIMITS,
-)
-CALENDAR_DELETE_EVENT_SPEC = _workspace_spec(
-    "calendar.delete_event",
-    "Delete one verified solo Calendar event.",
-    "Name the calendar, event and scope. A lost acknowledgement is uncertain.",
-    DeleteEvent,
-    CalendarWriteReceipt,
-    _CALENDAR_LIMITS,
-)
-_DRIVE_LIMITS = ToolLimits(32_768, 65_536, 1, ATTACHMENT_OPERATION_SECONDS + 120.0)
-_DOCS_LIMITS = ToolLimits(32_768, 65_536, 1, 140.0)
-DRIVE_CREATE_SPEC = _workspace_spec(
-    "drive.create",
-    "Create one Drive item at its intended destination.",
-    "Give the destination folder, title and one exact source. Authored prose can "
-    "use a Google Doc. Owner uploads, selected Gmail parts and native publications "
-    "keep their bytes. Report the Drive id and verification separately.",
-    DriveCreate,
-    DriveWriteReceipt,
-    _DRIVE_LIMITS,
-)
-DRIVE_COPY_SPEC = _workspace_spec(
-    "drive.copy",
-    "Copy one existing Drive item under a new id.",
-    "Give the source id, destination folder and new title. Copying leaves the "
-    "source in place. If Google may have created the copy, report the uncertainty.",
-    DriveCopy,
-    DriveWriteReceipt,
-    _DRIVE_LIMITS,
-)
-DRIVE_REVISE_SPEC = _workspace_spec(
-    "drive.revise",
-    "Replace the bytes of one Drive file under its current id.",
-    "Use the exact fresh etag returned by Drive metadata and a verified source. "
-    "A conflict requires a fresh observation and the owner's intended edit.",
-    DriveRevise,
-    DriveWriteReceipt,
-    _DRIVE_LIMITS,
-)
-DOCS_UPDATE_SPEC = _workspace_spec(
-    "docs.update",
-    "Apply one ordered edit or suggestion to an existing Google Doc.",
-    "Use the observed Docs revision and the actual tab, segment and UTF-16 "
-    "positions from Docs. Stop on revision conflict. Report provider warnings and "
-    "the observed verification.",
-    DocsUpdate,
-    DriveWriteReceipt,
-    _DOCS_LIMITS,
+    ToolLimits(262_144, 65_536, 1, 180.0),
 )
 CATALOG_WRITE_SPEC = _workspace_spec(
     CATALOG_WRITE_ID,

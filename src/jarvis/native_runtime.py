@@ -985,9 +985,7 @@ async def _settle_native_product(
         )
     except NativeContentDefect as error:
         log_native_failure(LOGGER, error, attempt_id=attempt_id, boundary="terminal")
-        return await fail_native_product(
-            owner, turn, "native protocol requires repair"
-        )
+        return await fail_native_product(owner, turn, "native protocol requires repair")
     except StaleNativeProduct:
         return await _mark_stale(owner, UUID(attempt_id), "request_authority_changed")
 

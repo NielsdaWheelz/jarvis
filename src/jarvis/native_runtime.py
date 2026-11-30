@@ -415,6 +415,7 @@ class NativeRunner:
             parked = await park_unadmitted_input(
                 self.owner,
                 pending.id,
+                cancellation,
                 f"the opening needed {actual} {unit}, limit {limit}",
             )
             if parked:
@@ -568,6 +569,7 @@ class NativeRunner:
                     self.owner,
                     request,
                     protocol_fault,
+                    cancellation,
                     route_selector=self.route_selector,
                     workspace=self.workspace,
                     recover_action=self.recover_action,
@@ -671,6 +673,7 @@ async def _settle_failed_opening(
     owner: JarvisOwner,
     request: NativeRequest,
     protocol_fault: bool,
+    cancellation: CancellationToken,
     *,
     route_selector: RouteSelector,
     workspace: WorkspaceHost | None,
@@ -687,12 +690,11 @@ async def _settle_failed_opening(
             )
         ).one_or_none()
     if row is None and protocol_fault:
-        return await fail_native_product(
-            owner,
-            request.attempt_id,
-            request.input_ids,
-            "native protocol requires repair",
+        (opening_input,) = request.input_ids
+        parked = await park_unadmitted_input(
+            owner, UUID(opening_input), cancellation, "native protocol requires repair"
         )
+        return ProductSettlement(eligibility_changed=parked)
     if row is not None and row[0] is not None and not row[1]:
         return await _settle_native_product(
             owner,
@@ -720,7 +722,7 @@ async def recover_native_products(
     workspace: WorkspaceHost | None = None,
     recover_action: RecoverAction | None = None,
     settle_losses: bool = True,
-) -> tuple[UUID, ...]:
+) -> None:
     """Fence abandoned authority, drain original seals, then account for lost turns."""
     async with owner.database.begin() as connection:
         await lock_conversation(connection, owner.scope_id)
@@ -737,7 +739,6 @@ async def recover_native_products(
                 .returning(native_attempt.c.id)
             )
         ) is not None
-    completed: list[UUID] = []
     counts: Counter[str] = Counter()
     try:
         while True:
@@ -795,7 +796,6 @@ async def recover_native_products(
                 raise
             if result.status is not None:
                 counts[result.status] += 1
-            completed.extend(result.completed)
         if settle_losses:
             await _recover_entered_actions(owner, recover_action)
             confirmed = (
@@ -813,7 +813,6 @@ async def recover_native_products(
                 counts["failed"],
                 counts["stale"],
             )
-    return tuple(completed)
 
 
 async def _recover_entered_actions(
@@ -963,13 +962,7 @@ async def _settle_native_product(
         await _recover_entered_actions(
             owner, recover_action, attempt_id=UUID(attempt_id)
         )
-        return await fail_native_product(
-            owner,
-            attempt_id,
-            turn.input_ids,
-            turn.terminal.failure,
-            initial_delivery_proven=turn.initial_delivery_proven,
-        )
+        return await fail_native_product(owner, turn)
     try:
         final = turn.decode_final()
         rendered = render_terminal(final)
@@ -977,8 +970,7 @@ async def _settle_native_product(
         log_native_failure(LOGGER, error, attempt_id=attempt_id, boundary="terminal")
         return await fail_native_product(
             owner,
-            attempt_id,
-            turn.input_ids,
+            turn,
             "the final response did not meet its content contract",
         )
     try:
@@ -994,7 +986,7 @@ async def _settle_native_product(
     except NativeContentDefect as error:
         log_native_failure(LOGGER, error, attempt_id=attempt_id, boundary="terminal")
         return await fail_native_product(
-            owner, attempt_id, turn.input_ids, "native protocol requires repair"
+            owner, turn, "native protocol requires repair"
         )
     except StaleNativeProduct:
         return await _mark_stale(owner, UUID(attempt_id), "request_authority_changed")

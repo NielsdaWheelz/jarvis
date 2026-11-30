@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4, uuid5
 
 from llm_agent_kernel import (
+    CancellationToken,
     Checkpoint,
     DispatchCompleted,
     DispatchSuspended,
@@ -53,7 +54,6 @@ from provider_runtime.agent_runtime import (
     AgentSubmission,
     AgentSubmissionRejected,
     AgentTerminal,
-    AgentTerminalFailure,
     AgentTurnRef,
     FrozenJsonDict,
     JsonObject,
@@ -234,10 +234,8 @@ def _sections(value: Any) -> PromptSections:
 @dataclass(frozen=True, slots=True)
 class _SealedNativeTurn:
     attempt_id: str
-    input_ids: tuple[InputId, ...]
     output: JsonSchemaAgentOutput
     terminal: AgentTerminal
-    initial_delivery_proven: bool
 
     def decode_final(self) -> JarvisTerminal:
         value = decode_agent_output(self.output, self.terminal)
@@ -249,7 +247,6 @@ class ProductSettlement:
     """The disposition written by this transaction, if any."""
 
     status: Literal["committed", "failed", "stale"] | None = None
-    completed: tuple[UUID, ...] = ()
     eligibility_changed: bool = False
 
 
@@ -279,7 +276,6 @@ async def recover_sealed_turn(
                         "provider_attempt"
                     ),
                     native_attempt.c.request["output"].label("output"),
-                    native_attempt.c.request["input_ids"].label("input_ids"),
                     native_attempt.c.request["route"].as_string().label("route"),
                     native_attempt.c.request["schema_version"]
                     .as_string()
@@ -323,10 +319,8 @@ async def recover_sealed_turn(
         raise NativeDefect("native terminal changed the prepared account or binding")
     return _SealedNativeTurn(
         attempt_id,
-        tuple(map(InputId, row["input_ids"])),
         JsonSchemaAgentOutput(output["name"], output["schema"]),
         terminal,
-        True,
     )
 
 
@@ -1754,7 +1748,7 @@ async def commit_product(
     await owner.require_current(owner.permit("jarvis-product:" + turn.attempt_id))
     async with database.begin() as connection:
         attempt, inputs = await _product_inputs(connection, owner, turn.attempt_id)
-        if attempt is None or attempt["terminal_at"] is None:
+        if attempt["terminal_at"] is None:
             raise NativeDefect("product settlement lacks a native terminal")
         if attempt["settled"]:
             return ProductSettlement()
@@ -1776,7 +1770,7 @@ async def commit_product(
         ):
             # Fencing ends live authority. Recovery can still settle this seal.
             return ProductSettlement()
-        completed, settled_outcomes, response_id = await publish_product(
+        settled_outcomes, response_id = await publish_product(
             connection,
             owner,
             turn.attempt_id,
@@ -1797,7 +1791,7 @@ async def commit_product(
                 },
             )
         )
-    return ProductSettlement("committed", tuple(completed))
+    return ProductSettlement("committed")
 
 
 def dispatch_reply(
@@ -1827,7 +1821,7 @@ async def publish_product(
     *,
     workspace: WorkspaceHost | None,
     interactive: bool = False,
-) -> tuple[list[UUID], list[dict[str, object]], str | None]:
+) -> tuple[list[dict[str, object]], str | None]:
     """Publish carrier-independent Jarvis results in the caller's transaction."""
     statuses = {UUID(item.input_id): item for item in final.input_outcomes}
     if not set(statuses).issubset(inputs):
@@ -1846,7 +1840,6 @@ async def publish_product(
     timestamp = datetime.now(UTC)
     conclusion_id = uuid4() if rendered.content is not None else None
     response_id = str(conclusion_id) if conclusion_id is not None else None
-    completed: list[UUID] = []
     stopping = tuple(
         key for key, item in statuses.items() if item.disposition == "stop"
     )
@@ -2003,8 +1996,6 @@ async def publish_product(
                 "trace": trace,
             }
         )
-        if state in {"completed", "stopped"}:
-            completed.append(identifier)
         settled_outcomes.append(
             {
                 "input_id": str(identifier),
@@ -2045,7 +2036,7 @@ async def publish_product(
             or "send_request" in home
             else "reply",
         )
-    return completed, settled_outcomes, response_id
+    return settled_outcomes, response_id
 
 
 async def _product_inputs(
@@ -2054,8 +2045,7 @@ async def _product_inputs(
     attempt_id: str,
     *,
     delivery: ColumnElement[bool] = proven_native_delivery,
-    fallback_input_ids: tuple[InputId, ...] = (),
-) -> tuple[RowMapping | None, dict[UUID, RowMapping]]:
+) -> tuple[RowMapping, dict[UUID, RowMapping]]:
     await lock_conversation(connection, owner.scope_id)
     delivered = tuple(
         (
@@ -2080,9 +2070,7 @@ async def _product_inputs(
                     message.c.native_retry_after,
                     message.c.trace,
                 )
-                .where(
-                    message.c.id.in_(delivered or tuple(map(UUID, fallback_input_ids)))
-                )
+                .where(message.c.id.in_(delivered))
                 .order_by(message.c.id)
                 .with_for_update()
             )
@@ -2097,13 +2085,11 @@ async def _product_inputs(
                     native_attempt.c.id,
                     native_attempt.c.conversation_id,
                     native_attempt.c.attempt_seq,
-                    native_attempt.c.armed_at,
                     native_attempt.c.terminal_at,
                     native_attempt.c.fenced_at,
                     native_attempt.c.recovery_pending,
                     native_attempt.c.owner_epoch,
                     native_attempt.c.product_outcome.is_not(None).label("settled"),
-                    _ACTIVE_ROUTE.label("route"),
                     native_attempt.c.request["control_sequence"]
                     .as_integer()
                     .label("control_sequence"),
@@ -2115,7 +2101,9 @@ async def _product_inputs(
         .mappings()
         .one_or_none()
     )
-    if attempt is not None and attempt["conversation_id"] != owner.scope_id:
+    if attempt is None:
+        raise NativeDefect("product settlement lacks its original attempt")
+    if attempt["conversation_id"] != owner.scope_id:
         raise NativeDefect("product settlement is outside this conversation")
     inputs: dict[UUID, RowMapping] = {}
     prior: dict[UUID, UUID] = {}
@@ -2126,17 +2114,16 @@ async def _product_inputs(
             or row["processing_parked_at"] is not None
             or row["request_state"] not in {"pending", "waiting"}
             or (
-                attempt is not None
-                and attempt["attempt_seq"]
+                attempt["attempt_seq"]
                 <= row["trace"].get("released_through_native_attempt", 0)
             )
         ):
             continue
         inputs[row["id"]] = row
         previous = row["trace"].get("native_attempt_id")
-        if attempt is not None and previous is not None and previous != attempt_id:
+        if previous is not None and previous != attempt_id:
             prior[row["id"]] = UUID(previous)
-    if attempt is None or not inputs:
+    if not inputs:
         return attempt, inputs
 
     # Controls target messages. Even a prepared later delivery may have reached
@@ -2357,7 +2344,7 @@ async def defer_first_sample_refusal(
 
 
 async def park_unadmitted_input(
-    owner: JarvisOwner, identifier: UUID, reason: str
+    owner: JarvisOwner, identifier: UUID, cancellation: CancellationToken, reason: str
 ) -> bool:
     await owner.require_current(owner.permit("jarvis-hold:" + str(identifier)))
     async with owner.database.begin() as connection:
@@ -2382,7 +2369,7 @@ async def park_unadmitted_input(
             .mappings()
             .one_or_none()
         )
-        if row is None:
+        if row is None or cancellation.cancelled:
             return False
         await _fail_inputs(
             connection, owner, {identifier: row}, reason, attempt_id=None
@@ -2549,13 +2536,12 @@ async def consume_fenced_losses(
 
 async def fail_native_product(
     owner: JarvisOwner,
-    attempt_id: str,
-    input_ids: tuple[InputId, ...],
-    failure: AgentTerminalFailure | str | None,
-    *,
-    initial_delivery_proven: bool = False,
+    turn: _SealedNativeTurn,
+    content_error: str | None = None,
 ) -> ProductSettlement:
     """Settle the original failure under the affected inputs' current authority."""
+    attempt_id = turn.attempt_id
+    failure = content_error or turn.terminal.failure
     await owner.require_current(owner.permit("jarvis-product:" + attempt_id))
     timestamp = datetime.now(UTC)
     reason = (
@@ -2569,33 +2555,21 @@ async def fail_native_product(
         else "the native provider did not complete this turn"
     )
     delivery = proven_native_delivery
-    if initial_delivery_proven:
+    if content_error is None:
         # An accepted seal proves the opening, never a later steer.
         delivery |= (native_input_delivery.c.mode == "initial") & (
             native_input_delivery.c.state == "prepared"
         )
     delivery &= native_input_delivery.c.was_waking
     async with owner.database.begin() as connection:
-        fallback = ()
-        if isinstance(failure, str) and not await connection.scalar(
-            select(native_attempt.c.id).where(native_attempt.c.id == UUID(attempt_id))
-        ):
-            fallback = input_ids
         attempt, inputs = await _product_inputs(
-            connection,
-            owner,
-            attempt_id,
-            delivery=delivery,
-            fallback_input_ids=fallback,
+            connection, owner, attempt_id, delivery=delivery
         )
-        if attempt is not None and attempt["settled"]:
+        if attempt["settled"]:
             return ProductSettlement()
-        if not isinstance(failure, str) and (
-            attempt is None or attempt["terminal_at"] is None
-        ):
+        if attempt["terminal_at"] is None:
             raise NativeDefect("provider failure settlement requires its original seal")
-        already_charged = attempt is not None and not attempt["recovery_pending"]
-        if not already_charged:
+        if attempt["recovery_pending"]:
             await _fail_inputs(
                 connection,
                 owner,
@@ -2603,26 +2577,18 @@ async def fail_native_product(
                 reason,
                 attempt_id=attempt_id,
             )
-        status: Literal["failed", "stale"] | None = None
-        if attempt is not None:
-            changes: dict[str, object] = {
-                "fenced_at": attempt["fenced_at"] or timestamp,
-                "recovery_pending": False,
-            }
-            if attempt["terminal_at"] is not None:
-                status = "failed" if inputs else "stale"
-                changes["product_outcome"] = {
-                    "status": status,
-                    "reason": reason,
-                }
-            await connection.execute(
-                update(native_attempt)
-                .where(native_attempt.c.id == attempt["id"])
-                .values(**changes)
+        status = "failed" if inputs else "stale"
+        await connection.execute(
+            update(native_attempt)
+            .where(native_attempt.c.id == attempt["id"])
+            .values(
+                fenced_at=attempt["fenced_at"] or timestamp,
+                recovery_pending=False,
+                product_outcome={"status": status, "reason": reason},
             )
+        )
         return ProductSettlement(
-            status,
-            eligibility_changed=bool(inputs) and not already_charged,
+            status, eligibility_changed=bool(inputs) and attempt["recovery_pending"]
         )
 
 

@@ -587,7 +587,7 @@ async def settle(
         # A prompt blocked before issuance has no native attempt or tool evidence.
         product_attempt = str(claim or turn_id)
         rendered = render_terminal(final)
-        _, outcomes, response_id = await publish_product(
+        outcomes, response_id = await publish_product(
             connection,
             owner,
             product_attempt,

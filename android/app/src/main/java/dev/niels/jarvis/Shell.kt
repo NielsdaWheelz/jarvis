@@ -1,10 +1,10 @@
 package dev.niels.jarvis
 
 import android.animation.ValueAnimator
+import android.app.Activity
 import android.content.Intent
 import android.os.SystemClock
 import android.view.ViewTreeObserver
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -71,7 +71,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -121,11 +120,10 @@ private fun plateKey(depth: Int, route: Route) = "$depth ${Routes.url(route)}"
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Shell(
-    trail: Trail, incoming: Flow<Intent>, api: HomeApi, history: ChatHistory,
+    activity: Activity, trail: Trail, incoming: Flow<Intent>, api: HomeApi, history: ChatHistory,
     notices: PhoneNotices, todos: TodoReads, drafts: Drafts, authRevision: Int, presence: Presence,
     readPage: suspend (String?) -> ChatPage, confirmReceipt: suspend () -> Boolean,
 ) {
-    val activity = LocalContext.current as ComponentActivity
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var resumed by remember { mutableStateOf(lifecycle.currentState == Lifecycle.State.RESUMED) }
     var resumes by remember { mutableIntStateOf(0) }

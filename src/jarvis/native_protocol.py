@@ -37,6 +37,10 @@ NATIVE_OUTPUT_NAME = "jarvis_home_message_v7"
 PROGRESS_MAX_BYTES = 2_000
 
 
+class _StrictModel(ClosedModel):
+    pass
+
+
 def _terminal_text(value: str) -> str:
     if "\x00" in value:
         raise PydanticCustomError("jarvis_text_nul", "terminal text contains nul")
@@ -49,7 +53,7 @@ def _terminal_text(value: str) -> str:
     return value
 
 
-class Source(ClosedModel):
+class Source(_StrictModel):
     request_id: CanonicalUuid
     kind: Literal["mail", "event"]
     item: str
@@ -57,23 +61,19 @@ class Source(ClosedModel):
     passage: str | None
 
 
-class Presentation(ClosedModel):
+class Presentation(_StrictModel):
     request_id: CanonicalUuid
     ref: ViewRef | FilePageRef | FileRef | NativeDriveFileRef | SourceRef
 
 
-class TodoResult(ClosedModel):
+class TodoResult(_StrictModel):
     todo_id: CanonicalUuid
     request_id: CanonicalUuid
     draft_ref: CanonicalUuid | None
     file_ref: NativeDriveFileRef | None
 
 
-class _NativeResponse(ClosedModel):
-    pass
-
-
-class _Visible[KindT: str](_NativeResponse):
+class _Visible[KindT: str](_StrictModel):
     # Stock chooses a branch as it emits fields. Keep its discriminator first.
     # Canonical hashing ignores property order; rotate main on a wire reordering.
     type: KindT
@@ -127,7 +127,7 @@ class Failed(_Visible[Literal["failed"]]):
     _valid_explanation = field_validator("explanation")(_terminal_text)
 
 
-class Silent(_NativeResponse):
+class Silent(_StrictModel):
     """No public response is needed for these inputs."""
 
     type: Literal["silent"]
@@ -157,7 +157,7 @@ class Progress(_Visible[Literal["progress"]]):
         return value
 
 
-class InputOutcome(ClosedModel):
+class InputOutcome(_StrictModel):
     input_id: CanonicalUuid
     disposition: Literal["complete", "continue", "waiting", "stop"]
     wait_reason: (
@@ -190,7 +190,7 @@ class InputOutcome(ClosedModel):
         return self
 
 
-class _Message[ResponseT: _NativeResponse](ClosedModel):
+class _Message[ResponseT: _StrictModel](_StrictModel):
     response: ResponseT
     input_outcomes: list[InputOutcome]
     sources: list[Source]

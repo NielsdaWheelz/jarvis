@@ -7,7 +7,7 @@ import binascii
 import hashlib
 import json
 
-from jarvis.read_tools import ATTACHMENT_MAX_BYTES
+ATTACHMENT_MAX_BYTES = 100 * 1_024 * 1_024
 
 
 class ProviderContentTooLarge(ValueError):
@@ -16,6 +16,12 @@ class ProviderContentTooLarge(ValueError):
 
 class OriginalTooLarge(ProviderContentTooLarge):
     """The selected decoded original exceeds its admitted byte bound."""
+
+
+def bounded_utf8[T: str | None](value: T, maximum: int, name: str) -> T:
+    if value is not None and len(value.encode()) > maximum:
+        raise ProviderContentTooLarge(f"{name} exceeds its UTF-8 byte bound")
+    return value
 
 
 def decode_gmail_body(

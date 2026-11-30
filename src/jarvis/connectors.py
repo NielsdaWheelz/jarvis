@@ -14,12 +14,13 @@ import secrets
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Literal, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -27,21 +28,30 @@ import httpx
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from llm_tools import ExecutionContext
-from pydantic import ValidationError
 
 from jarvis._atomic_json import read_private_json, replace_private_json
 from jarvis._thread_io import joined_thread
 from jarvis.google_content import OriginalTooLarge as OriginalTooLarge
 from jarvis.google_content import ProviderContentTooLarge as _ProviderTooLarge
+from jarvis.google_content import bounded_utf8
 from jarvis.google_content import decode_gmail_body as decode_gmail_body
 from jarvis.read_tools import (
+    PLACE_ADDRESS_BYTES,
     PLACE_DETAILS_FIELD_MASK,
+    PLACE_ID_BYTES,
+    PLACE_NAME_BYTES,
+    PLACE_TYPE_BYTES,
+    PLACE_TYPE_COUNT,
+    PLACE_URI_BYTES,
     PLACES_API_BASE_URL,
     PLACES_SEARCH_FIELD_MASK,
+    ROUTE_TEXT_BYTES,
+    ROUTE_WARNING_COUNT,
     ROUTES_API_URL,
     ROUTES_FIELD_MASK,
     ConnectorFailure,
     Coordinates,
+    LocationRef,
     MapsDirectionsInput,
     MapsDirectionsSuccess,
     MapsGetPlaceInput,
@@ -755,21 +765,17 @@ class MapsReadConnector:
         if value.location_bias is not None:
             body["locationBias"] = {
                 "circle": {
-                    "center": {
-                        "latitude": value.location_bias.latitude,
-                        "longitude": value.location_bias.longitude,
-                    },
+                    "center": _lat_lng(value.location_bias),
                     "radius": value.location_bias.radius_m,
                 }
             }
-        payload = await self._request(
+        async with self._response(
             "POST",
             f"{PLACES_API_BASE_URL}/places:searchText",
             field_mask=PLACES_SEARCH_FIELD_MASK,
             json_body=body,
             invalid_request="invalid_query",
-        )
-        try:
+        ) as payload:
             raw_places = provider_array(payload.get("places", []), "Places results")
             if len(raw_places) > value.max_results:
                 raise _ProviderTooLarge
@@ -777,31 +783,22 @@ class MapsReadConnector:
                 places=tuple(_place(item) for item in raw_places),
                 observed_at=self._observed_at(),
             )
-        except _ProviderTooLarge:
-            raise ConnectorFailure("provider_response_too_large", attempts=1) from None
-        except (TypeError, ValueError, ValidationError):
-            raise ConnectorFailure("provider_unavailable", attempts=1) from None
         return ReadResponse(result, 1)
 
     async def get_place(
         self, value: MapsGetPlaceInput, *, context: ExecutionContext | None = None
     ) -> ReadResponse[MapsGetPlaceSuccess]:
-        payload = await self._request(
+        async with self._response(
             "GET",
             f"{PLACES_API_BASE_URL}/places/{quote(value.place_id, safe='')}",
             field_mask=PLACE_DETAILS_FIELD_MASK,
             not_found="place_not_found",
             invalid_request="place_not_found",
-        )
-        try:
+        ) as payload:
             place = _place(payload)
             if place.place_id != value.place_id:
                 raise ValueError("Places returned a different stable identity")
             result = MapsGetPlaceSuccess(place=place, observed_at=self._observed_at())
-        except _ProviderTooLarge:
-            raise ConnectorFailure("provider_response_too_large", attempts=1) from None
-        except (TypeError, ValueError, ValidationError):
-            raise ConnectorFailure("provider_unavailable", attempts=1) from None
         return ReadResponse(result, 1)
 
     async def directions(
@@ -833,14 +830,13 @@ class MapsReadConnector:
         }
         if departure is not None:
             body["departureTime"] = _rfc3339(departure)
-        payload = await self._request(
+        async with self._response(
             "POST",
             ROUTES_API_URL,
             field_mask=ROUTES_FIELD_MASK,
             json_body=body,
             invalid_request="invalid_location",
-        )
-        try:
+        ) as payload:
             raw_routes = provider_array(payload.get("routes", []), "Routes results")
             if not raw_routes:
                 raise ConnectorFailure("no_route", attempts=1)
@@ -848,24 +844,21 @@ class MapsReadConnector:
                 raise _ProviderTooLarge
             raw = provider_object(raw_routes[0], "route")
             warnings = provider_array(raw.get("warnings", []), "route warnings")
-            if len(warnings) > 10:
+            if len(warnings) > ROUTE_WARNING_COUNT:
                 raise _ProviderTooLarge
             route = Route(
                 distance_meters=_bounded_integer(raw.get("distanceMeters", 0)),
                 duration_seconds=_duration(provider_string(raw, "duration")),
-                description=_exact_optional(raw, "description", 1_000),
-                warnings=tuple(_exact_string(item, 1_000) for item in warnings),
+                description=_exact_optional(raw, "description", ROUTE_TEXT_BYTES),
+                warnings=tuple(
+                    _exact_string(item, ROUTE_TEXT_BYTES) for item in warnings
+                ),
             )
             result = MapsDirectionsSuccess(routes=(route,), observed_at=now)
-        except ConnectorFailure:
-            raise
-        except _ProviderTooLarge:
-            raise ConnectorFailure("provider_response_too_large", attempts=1) from None
-        except (TypeError, ValueError, ValidationError):
-            raise ConnectorFailure("provider_unavailable", attempts=1) from None
         return ReadResponse(result, 1)
 
-    async def _request(
+    @asynccontextmanager
+    async def _response(
         self,
         method: str,
         url: str,
@@ -873,28 +866,25 @@ class MapsReadConnector:
         field_mask: str,
         json_body: Mapping[str, object] | None = None,
         not_found: str | None = None,
-        invalid_request: str | None = None,
-    ) -> dict[str, object]:
+        invalid_request: str,
+    ) -> AsyncIterator[dict[str, object]]:
         try:
             headers = {
                 "Accept": "application/json",
                 "X-Goog-Api-Key": self._api_key,
                 "X-Goog-FieldMask": field_mask,
             }
-            request_options: dict[str, Any] = {
-                "headers": headers,
-                "follow_redirects": False,
-                "timeout": httpx.Timeout(12.0, connect=5.0),
-            }
             if json_body is not None:
                 headers["Content-Type"] = "application/json"
-                request_options["json"] = json_body
             async with (
                 asyncio.timeout(12.0),
                 self._client.stream(
                     method,
                     url,
-                    **request_options,
+                    headers=headers,
+                    json=json_body,
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(12.0, connect=5.0),
                 ) as response,
             ):
                 if response.status_code == 404 and not_found is not None:
@@ -902,15 +892,18 @@ class MapsReadConnector:
                 if response.status_code == 429:
                     raise ConnectorFailure("rate_limited", attempts=1)
                 if response.status_code == 400:
-                    raise ConnectorFailure(
-                        invalid_request or "provider_unavailable", attempts=1
-                    )
-                if response.status_code < 200 or response.status_code >= 300:
+                    raise ConnectorFailure(invalid_request, attempts=1)
+                if not response.is_success:
                     raise ConnectorFailure("provider_unavailable", attempts=1)
                 payload = await provider_json_body(response, attempts=1)
         except (TimeoutError, httpx.HTTPError, OSError):
             raise ConnectorFailure("provider_unavailable", attempts=1) from None
-        return payload
+        try:
+            yield payload
+        except _ProviderTooLarge:
+            raise ConnectorFailure("provider_response_too_large", attempts=1) from None
+        except (TypeError, ValueError):
+            raise ConnectorFailure("provider_unavailable", attempts=1) from None
 
     def _observed_at(self) -> datetime:
         value = self._now()
@@ -981,9 +974,7 @@ def provider_string(value: Mapping[str, object], key: str) -> str:
 
 
 def provider_text(value: str, maximum: int) -> str:
-    if len(value.encode()) > maximum:
-        raise _ProviderTooLarge
-    return value
+    return bounded_utf8(value, maximum, "provider field")
 
 
 def _exact_string(value: object, maximum: int) -> str:
@@ -1059,36 +1050,34 @@ def _place(value: object) -> Place:
             longitude=longitude,
         )
     types = provider_array(place.get("types", []), "Place types")
-    if len(types) > 32:
+    if len(types) > PLACE_TYPE_COUNT:
         raise _ProviderTooLarge
     links = provider_object(place.get("googleMapsLinks", {}), "Place link")
     uri = links.get("placeUri", place.get("googleMapsUri"))
     if uri is not None and not isinstance(uri, str):
         raise ValueError("Place link is malformed")
     return Place(
-        place_id=provider_text(provider_string(place, "id"), 1_024),
-        display_name=provider_text(provider_string(display, "text"), 512),
-        formatted_address=_exact_optional(place, "formattedAddress", 1_024),
+        place_id=provider_text(provider_string(place, "id"), PLACE_ID_BYTES),
+        display_name=provider_text(provider_string(display, "text"), PLACE_NAME_BYTES),
+        formatted_address=_exact_optional(
+            place, "formattedAddress", PLACE_ADDRESS_BYTES
+        ),
         location=location,
-        types=tuple(_exact_string(item, 128) for item in types),
-        maps_uri=provider_text(uri, 4_096) if uri is not None else None,
+        types=tuple(_exact_string(item, PLACE_TYPE_BYTES) for item in types),
+        maps_uri=provider_text(uri, PLACE_URI_BYTES) if uri is not None else None,
     )
 
 
-def _waypoint(value: object) -> dict[str, object]:
-    if getattr(value, "type", None) == "address":
-        return {"address": cast("Any", value).address}
-    if getattr(value, "type", None) == "place":
-        return {"placeId": cast("Any", value).place_id}
-    coordinates = cast("Any", value).coordinates
-    return {
-        "location": {
-            "latLng": {
-                "latitude": coordinates.latitude,
-                "longitude": coordinates.longitude,
-            }
-        }
-    }
+def _lat_lng(value: Coordinates) -> dict[str, float]:
+    return {"latitude": value.latitude, "longitude": value.longitude}
+
+
+def _waypoint(value: LocationRef) -> dict[str, object]:
+    if value.type == "address":
+        return {"address": value.address}
+    if value.type == "place":
+        return {"placeId": value.place_id}
+    return {"location": {"latLng": _lat_lng(value.coordinates)}}
 
 
 _DURATION = re.compile(r"^(\d+)(?:\.(\d{1,9}))?s$")
@@ -1098,14 +1087,10 @@ def _duration(value: str) -> int:
     match = _DURATION.fullmatch(value)
     if match is None:
         raise ValueError("route duration is malformed")
-    try:
-        seconds = Decimal(value[:-1])
-    except InvalidOperation as exc:
-        raise ValueError("route duration is malformed") from exc
-    rounded = math.ceil(seconds)
-    if rounded > 2_147_483_647:
+    seconds = Decimal(value[:-1])
+    if seconds > 2_147_483_647:
         raise _ProviderTooLarge
-    return rounded
+    return math.ceil(seconds)
 
 
 def _bounded_integer(value: object) -> int:

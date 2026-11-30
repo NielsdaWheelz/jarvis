@@ -510,7 +510,8 @@ _PROPOSALS = (
 SELECT p.message_id,a.id AS action_id,a.status,a.tool_name,
   codec.binding,
   CASE codec.binding
-    WHEN 'workspace' THEN a.execution_contract #> '{workspace,effect}'
+    WHEN 'workspace' THEN (a.execution_contract #> '{workspace,effect}')
+      - ARRAY['requests','source','wire']
     WHEN 'historical' THEN CASE a.tool_name WHEN 'gmail.send_draft'
       THEN (a.execution_contract #> '{mail,snapshot}') - 'body_text'
       ELSE a.arguments->'arguments' END

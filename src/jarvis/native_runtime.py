@@ -87,6 +87,7 @@ from jarvis.messages import (
     StoredMessage,
     causal_component_ids,
     latest_control,
+    live_waking_input,
 )
 from jarvis.native_diagnostics import log_native_failure
 from jarvis.native_journal import (
@@ -222,24 +223,13 @@ class NativeInputs:
         if await self.store.paused(self.owner.scope_id):
             raise NativeDefect("new writes cannot enter while paused")
         async with self.owner.database.connect() as connection:
-            row = (
-                (
-                    await connection.execute(
-                        select(message).where(message.c.id == request_ref)
-                    )
+            live = await connection.scalar(
+                select(live_waking_input).where(
+                    message.c.id == request_ref,
+                    message.c.source_conversation_id == self.owner.scope_id,
                 )
-                .mappings()
-                .one_or_none()
             )
-        if (
-            row is None
-            or row["role"] not in {"owner", "host"}
-            or row["control_kind"] is not None
-            or row["source_conversation_id"] != self.owner.scope_id
-            or row["request_state"] not in {"pending", "waiting"}
-            or row["processing_parked_at"] is not None
-            or str(request_ref) not in lineage.input_ids
-        ):
+        if not live or str(request_ref) not in lineage.input_ids:
             raise NativeDefect("write request_ref is outside delivered live inputs")
 
 

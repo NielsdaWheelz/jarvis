@@ -83,6 +83,7 @@ from jarvis.messages import (
     append_waking_input,
     causal_component_ids,
     latest_control,
+    live_waking_input,
 )
 from jarvis.ownership import Database, lock_conversation
 from jarvis.work_tools import WORK_MUTATION_IDS, validate_work_result
@@ -273,7 +274,7 @@ class ActionStore:
             tool_name, canonical_arguments, origin_message_id
         )
         async with self.engine.begin() as connection:
-            await _lock_new_action(
+            scope, route_owner = await _lock_new_action(
                 connection,
                 origin_message_id,
                 execution_contract,
@@ -289,20 +290,12 @@ class ActionStore:
                     raise ActionPersistenceDefect(
                         "workspace preparation belongs to another action"
                     )
-                origin = (
-                    await connection.execute(
-                        select(
-                            message.c.source_conversation_id, message.c.route_owner
-                        ).where(message.c.id == origin_message_id)
-                    )
-                ).one()
                 candidates = (
                     await connection.execute(
                         select(action)
                         .join(message, message.c.id == action.c.origin_message_id)
                         .where(
-                            message.c.source_conversation_id
-                            == origin.source_conversation_id,
+                            message.c.source_conversation_id == scope,
                             action.c.status.in_(("queued", "executing", "uncertain")),
                             action.c.execution_contract["workspace"][
                                 "account"
@@ -310,7 +303,7 @@ class ActionStore:
                             == frozen.account,
                             *(
                                 (message.c.route_owner == "antigravity_personal",)
-                                if origin.route_owner == "main"
+                                if route_owner == "main"
                                 else ()
                             ),
                         )
@@ -912,26 +905,18 @@ class ActionPositionRecorder:
                 return PositionState(None, True)
             if stored.status != "queued":
                 raise ValueError("action is not eligible for executor entry")
-            origin = (
-                (
-                    await connection.execute(
-                        select(message).where(message.c.id == stored.origin_message_id)
-                    )
+            scope, role, source, live = (
+                await connection.execute(
+                    select(
+                        message.c.source_conversation_id,
+                        message.c.role,
+                        message.c.source,
+                        live_waking_input,
+                    ).where(message.c.id == stored.origin_message_id)
                 )
-                .mappings()
-                .one()
-            )
-            paused = await connection.scalar(
-                latest_control(origin["source_conversation_id"])
-            )
-            if (
-                origin["source_conversation_id"] != self._source_conversation_id
-                or origin["role"] not in {"owner", "host"}
-                or origin["control_kind"] is not None
-                or origin["request_state"] not in {"pending", "waiting"}
-                or origin["processing_parked_at"] is not None
-                or paused == "pause"
-            ):
+            ).one()
+            paused = await connection.scalar(latest_control(scope))
+            if scope != self._source_conversation_id or not live or paused == "pause":
                 raise RecoveryRequired(
                     "originating request no longer authorizes action entry"
                 )
@@ -969,7 +954,7 @@ class ActionPositionRecorder:
                 status="executing",
                 attempts=stored.attempts + 1,
             )
-        self._on_entry(stored, origin["role"], origin["source"])
+        self._on_entry(stored, role, source)
         return PositionState(None, False)
 
     async def dispatch_abandoned(
@@ -1260,11 +1245,8 @@ async def workspace_invocation_live(
                     native_attempt.c.fenced_at.is_(None),
                     native_attempt.c.terminal_at.is_(None),
                     native_attempt.c.product_outcome.is_(None),
-                    message.c.role.in_(("owner", "host")),
                     message.c.source_conversation_id == scope,
-                    message.c.control_kind.is_(None),
-                    message.c.processing_parked_at.is_(None),
-                    message.c.request_state.in_(("pending", "waiting")),
+                    live_waking_input,
                     proven_native_delivery,
                     latest_control(scope)
                     .correlate(None)
@@ -1496,7 +1478,7 @@ async def _lock_new_action(
     invocation_id: UUID,
     tool_name: ToolId,
     payload: object,
-) -> None:
+) -> tuple[str, str]:
     scope = await connection.scalar(
         select(message.c.source_conversation_id).where(message.c.id == origin_id)
     )
@@ -1506,7 +1488,12 @@ async def _lock_new_action(
     inputs = (
         (
             await connection.execute(
-                select(message)
+                select(
+                    message.c.id,
+                    message.c.source_conversation_id,
+                    message.c.route_owner,
+                    live_waking_input,
+                )
                 .where(message.c.id.in_(tuple(map(UUID, contract.input_message_ids))))
                 .order_by(message.c.id)
                 .with_for_update()
@@ -1516,13 +1503,7 @@ async def _lock_new_action(
         .all()
     )
     origin = next((row for row in inputs if row["id"] == origin_id), None)
-    if (
-        origin is None
-        or origin["role"] not in {"owner", "host"}
-        or origin["request_state"] not in {"pending", "waiting"}
-        or origin["processing_parked_at"] is not None
-        or origin["control_kind"] is not None
-    ):
+    if origin is None or not origin["live_waking_input"]:
         raise ActionPersistenceDefect(
             "action origin is no longer a live waking request"
         )
@@ -1588,6 +1569,7 @@ async def _lock_new_action(
         raise ActionPersistenceDefect(
             "action origin was not delivered to its native attempt"
         )
+    return scope, origin["route_owner"]
 
 
 async def _link_native_action(

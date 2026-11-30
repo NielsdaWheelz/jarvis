@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -144,7 +144,7 @@ WHERE {_CHAT_MEMBERSHIP}
 """
 
 _OWED = """
-SELECT final.id, 'owner_input' AS kind, final.created_at
+SELECT final.id
 FROM message final
 WHERE final.source_conversation_id = :scope
   AND final.role = 'assistant' AND final.source = 'native_final'
@@ -162,13 +162,11 @@ WHERE final.source_conversation_id = :scope
 """
 
 
-async def owed_messages(
-    connection: AsyncConnection, scope: str
-) -> tuple[tuple[UUID, Literal["approval", "owner_input"]], ...]:
-    rows = await connection.execute(
-        text(_OWED + "ORDER BY created_at DESC, id DESC"), {"scope": scope}
+async def owed_messages(connection: AsyncConnection, scope: str) -> list[UUID]:
+    ids = await connection.scalars(
+        text(_OWED + "ORDER BY final.created_at DESC, final.id DESC"), {"scope": scope}
     )
-    return tuple((row.id, row.kind) for row in rows)
+    return list(ids)
 
 
 async def _new_state(
@@ -370,7 +368,7 @@ async def conversation(
         item["workspace_block"] = _dated_workspace_block(item["workspace_block"])
         item["sources"] = _source_metadata(item, source_grant)
         item["proposals"] = proposals[item["id"]]
-    owed = [identifier for identifier, _ in await owed_messages(connection, scope)]
+    owed = await owed_messages(connection, scope)
     new, new_total = await _new_state(connection, scope, ids)
     return {
         "items": page[::-1],

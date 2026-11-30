@@ -229,9 +229,9 @@ class Presence:
                     action.c.status == "queued",
                 )
             )
-            owed: list[dict[str, str | None]] = [
-                {"kind": kind, "href": f"/m/{identifier}"}
-                for identifier, kind in await owed_messages(connection, self._scope)
+            owed = [
+                {"kind": "owner_input", "href": f"/m/{identifier}"}
+                for identifier in await owed_messages(connection, self._scope)
             ]
             chat = await conversation_token(connection, self._scope)
 
@@ -279,7 +279,7 @@ class Presence:
                 "since": armed_at.isoformat(),
                 "triggers": [
                     trigger
-                    for trigger in ("you", "mail", "todo", "result", "recovery")
+                    for trigger in ("you", "mail", "todo", "result")
                     if trigger in triggers
                 ],
                 "activity": activity,

@@ -16,7 +16,6 @@ const triggers = {
   mail: "from mail",
   todo: "from your todos",
   result: "a result came back",
-  recovery: "recovering",
 };
 const states = new Set(["idle", "queued", "working", "paused", "standby", "retrying"]);
 const interruptions = new Set(["paused", "standby", "retrying"]);
@@ -47,7 +46,7 @@ function interruption(snapshot, state) {
   if (state === "paused") return snapshot.draining ? "pausing" : "paused";
   if (state === "retrying") return when ? "next try " + when : "retrying";
   if (snapshot.reason === "quota") return "out of quota" + (when ? " · reset reported " + when : "");
-  return "can't reach the model" + (when ? " · next try " + when : "");
+  return "can't reach the model";
 }
 
 function fade(node, from, to, duration) {

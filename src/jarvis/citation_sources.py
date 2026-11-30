@@ -750,8 +750,15 @@ async def read_original_source(
     """Verify one stored source against original reads in its recorded scope."""
     unavailable = {"state": "unavailable"}
     try:
-        ids = cast(list[str], slot["reads"])
-        if not 1 <= len(ids) <= 8 or len(set(ids)) != len(ids):
+        reads = slot["reads"]
+        if not isinstance(reads, list):
+            return unavailable
+        ids = cast(list[Any], reads)
+        if (
+            not 1 <= len(ids) <= 8
+            or not all(isinstance(r, str) for r in ids)
+            or len(set(ids)) != len(ids)
+        ):
             return unavailable
         originals = await _originals(connection, scope, grant, {UUID(r) for r in ids})
         rows = [originals[r] for r in ids]

@@ -177,7 +177,9 @@ read_position = Table(
 
 # Read a frozen UUID in its historical PostgreSQL spellings. Opaque records can
 # also contain arbitrary JSON, which must not abort another grant's admission.
-_workspace_grant_text = action.c.execution_contract["workspace"]["grant_id"].as_string()
+_workspace_grant_text = func.regexp_replace(
+    action.c.execution_contract["workspace"]["grant_id"].as_string(), "^urn:uuid:", ""
+)
 workspace_action_grant = case(
     (
         func.pg_input_is_valid(_workspace_grant_text, "uuid"),

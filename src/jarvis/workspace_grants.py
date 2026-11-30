@@ -41,11 +41,19 @@ async def _identify(
         if existing.subject != current.subject:
             raise WorkspaceError("workspace_grant_identity_conflict")
         return {}
-    rows = await connection.stream(
+    query = (
         select(action, message.c.source_conversation_id)
         .join_from(action, message, message.c.id == action.c.origin_message_id)
         .where(workspace_action_grant == grant_id)
     )
+    if scope is not None:
+        scoped = query.with_only_columns(action.c.id).where(
+            message.c.source_conversation_id == scope
+        )
+        if existing is None:
+            scoped = scoped.where(action.c.status.in_(_OPEN))
+        query = query.where(scoped.correlate(None).exists())
+    rows = await connection.stream(query)
     originals: dict[str, WorkspaceEnrollment | FrozenWorkspaceWrite] = {}
     witnesses: set[str] = set()
     count = 0

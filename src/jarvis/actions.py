@@ -1184,14 +1184,7 @@ class ActionPositionRecorder:
                 .one()
             )
             paused = await connection.scalar(
-                select(message.c.control_kind)
-                .where(
-                    message.c.source_conversation_id
-                    == origin["source_conversation_id"],
-                    message.c.control_kind.is_not(None),
-                )
-                .order_by(message.c.control_sequence.desc())
-                .limit(1)
+                latest_control(origin["source_conversation_id"])
             )
             if (
                 origin["source_conversation_id"] != self._source_conversation_id
@@ -1867,16 +1860,7 @@ async def _lock_new_action(
         row["source_conversation_id"] != scope for row in inputs
     ):
         raise ActionPersistenceDefect("action input scope changed")
-    paused = await connection.scalar(
-        select(message.c.control_kind)
-        .where(
-            message.c.source_conversation_id == scope,
-            message.c.control_kind.is_not(None),
-        )
-        .order_by(message.c.control_sequence.desc())
-        .limit(1)
-    )
-    if paused == "pause":
+    if await connection.scalar(latest_control(scope)) == "pause":
         raise ActionPersistenceDefect("paused conversation cannot admit actions")
     attempt_id = await connection.scalar(
         select(native_invocation.c.attempt_id).where(

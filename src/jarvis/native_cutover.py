@@ -342,15 +342,7 @@ async def cutover_native(
     }
     async with database.begin() as connection:
         await lock_conversation(connection, conversation_id)
-        control = await connection.scalar(
-            select(message.c.control_kind)
-            .where(
-                message.c.source_conversation_id == conversation_id,
-                message.c.control_kind.is_not(None),
-            )
-            .order_by(message.c.control_sequence.desc())
-            .limit(1)
-        )
+        control = await connection.scalar(latest_control(conversation_id))
         if control not in {"pause", "resume"}:
             raise RuntimeError("cutover inventory requires initialized owner control")
         inventory["owner_control"] = control

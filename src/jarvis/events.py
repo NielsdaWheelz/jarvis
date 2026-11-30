@@ -49,7 +49,7 @@ from jarvis.event_tools import (
     validate_event_result,
 )
 from jarvis.input_framing import host_input
-from jarvis.messages import append_waking_input
+from jarvis.messages import append_waking_input, latest_control
 from jarvis.ownership import Database, lock_conversation
 from jarvis.workspace_mcp import WorkspaceError
 
@@ -191,18 +191,7 @@ class EventStore:
         self.notify_changed()
 
     async def _paused(self, connection: AsyncConnection) -> bool:
-        return (
-            await connection.scalar(
-                select(message.c.control_kind)
-                .where(
-                    message.c.source_conversation_id == self._conversation_id,
-                    message.c.control_kind.is_not(None),
-                )
-                .order_by(message.c.control_sequence.desc())
-                .limit(1)
-            )
-            == "pause"
-        )
+        return await connection.scalar(latest_control(self._conversation_id)) == "pause"
 
     async def _load_cursor(
         self, connection: AsyncConnection, *, locked: bool = False

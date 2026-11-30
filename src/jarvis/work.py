@@ -28,7 +28,7 @@ from jarvis.actions import (
 )
 from jarvis.db import message, work
 from jarvis.input_framing import host_input
-from jarvis.messages import append_waking_input
+from jarvis.messages import append_waking_input, latest_control
 from jarvis.ownership import Database, lock_conversation
 from jarvis.work_schedule import (
     IntervalRule,
@@ -420,16 +420,10 @@ class WorkStore:
         owner_date = as_of.astimezone(self._owner_zone).date()
         async with self._database.begin() as connection:
             await lock_conversation(connection, self._conversation_id)
-            control = await connection.scalar(
-                select(message.c.control_kind)
-                .where(
-                    message.c.source_conversation_id == self._conversation_id,
-                    message.c.control_kind.is_not(None),
-                )
-                .order_by(message.c.control_sequence.desc())
-                .limit(1)
-            )
-            if control == "pause":
+            if (
+                await connection.scalar(latest_control(self._conversation_id))
+                == "pause"
+            ):
                 return None
             row = (
                 (

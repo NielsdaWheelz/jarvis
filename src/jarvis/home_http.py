@@ -296,12 +296,12 @@ def create_home_app(
     async def history(before: str | None = None) -> dict[str, Any]:
         if before is None and observe_chat is not None:
             await observe_chat()
-        grant = await source_grant()
-        async with database.connect() as conn:
-            await conn.execute(
-                text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            )
-            try:
+        try:
+            grant = await source_grant()
+            async with database.connect() as conn:
+                await conn.execute(
+                    text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                )
                 result = await conversation(
                     conn,
                     scope,
@@ -309,8 +309,8 @@ def create_home_app(
                     editor_epoch=editor_epoch,
                     source_grant=grant,
                 )
-            except ValueError as exc:
-                raise HTTPException(422, "invalid cursor") from exc
+        except ValueError as exc:
+            raise HTTPException(422, "invalid cursor") from exc
         if before is None:
             async with database.connect() as conn:
                 result["agy_queued"] = (

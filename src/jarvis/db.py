@@ -44,7 +44,7 @@ NAMING_CONVENTION = {
     "uq": "uq_%(table_name)s_%(column_0_name)s",
 }
 
-APPLICATION_SCHEMA_REVISION = "0031"
+APPLICATION_SCHEMA_REVISION = "0032"
 
 metadata = MetaData(naming_convention=NAMING_CONVENTION)
 vector_1536 = cast(TypeEngine[object], VECTOR(EMBEDDING_DIMENSIONS))
@@ -569,7 +569,9 @@ read_position = Table(
     ),
     CheckConstraint("jsonb_typeof(contract) = 'object'", name="contract_object"),
     CheckConstraint(
-        "(state = 'completed') = (result IS NOT NULL AND settlement IS NOT NULL)",
+        "CASE WHEN state = 'completed' THEN (json_typeof(result) = 'object' "
+        "AND jsonb_typeof(settlement) = 'object') IS TRUE "
+        "ELSE result IS NULL AND settlement IS NULL END",
         name="completion",
     ),
 )

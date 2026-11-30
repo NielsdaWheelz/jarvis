@@ -148,12 +148,14 @@ function explanation(data) {
   );
 }
 export function openEditor(panel, path, original, digest, request) {
-  async function mailRequest(url, options) {
+  async function mailRequest(url, options, receipt) {
     const response = await request(url, { allowServerError: true, ...options });
     const payload = await response.json().catch(() => ({}));
-    const data = typeof payload.detail === "object" ? payload.detail : payload;
-    if (!response.ok && !data.state) {
-      let reason = data.reason || (typeof data.detail === "string" ? data.detail : null);
+    const data = payload?.detail && typeof payload.detail === "object" ? payload.detail : payload;
+    if (receipt && ((response.ok && !receipt(data)) || (response.status >= 500 && !data?.state)))
+      throw new Error("operation receipt unavailable");
+    if (!response.ok && !data?.state) {
+      let reason = data?.reason || (typeof data?.detail === "string" ? data.detail : null);
       if (response.status === 410) reason = "missing_draft";
       if (response.status === 413) reason = "attachment size limit exceeded";
       return { state: "failed", reason: reason || "request failed (" + response.status + ")" };
@@ -602,6 +604,15 @@ export function openEditor(panel, path, original, digest, request) {
     });
     choices.replaceChildren(check);
   }
+  function checkSentMail() {
+    const account = live?.account || original.from?.address;
+    const a = link(
+      "check sent mail", "https://mail.google.com/mail/u/" + encodeURIComponent(account) + "/#sent",
+    );
+    a.target = "_blank";
+    a.rel = "noopener";
+    choices.append(a);
+  }
   async function held(data, sentHere = false) {
     if (closed) return;
     blocked = true;
@@ -627,14 +638,7 @@ export function openEditor(panel, path, original, digest, request) {
             ? " · gmail acknowledged the request; the result could not be verified."
             : ""),
       );
-      const account = live?.account || original.from?.address;
-      const a = link(
-        "check sent mail",
-        "https://mail.google.com/mail/u/" + encodeURIComponent(account) + "/#sent",
-      );
-      a.target = "_blank";
-      a.rel = "noopener";
-      choices.append(a);
+      checkSentMail();
       return;
     }
     if (data.state === "save_unknown") {
@@ -707,6 +711,31 @@ export function openEditor(panel, path, original, digest, request) {
       writing = generation,
       id = decision?.operation_id ?? crypto.randomUUID();
     const op = api + "/operations/" + id;
+    function receipt(data) {
+      if (data?.operation_id !== id || data.kind !== kind) return false;
+      switch (data.state) {
+        case "entered":
+        case kind + "_unknown":
+          return true;
+        case "failed":
+          return typeof data.reason === "string";
+        case "sent":
+          return kind === "send" && typeof data.message_id === "string" && Boolean(data.message_id);
+        case "saved":
+          return kind === "save" && /^[0-9a-f]{64}$/.test(data.version) &&
+            Array.isArray(data.files) && data.files.every((f) =>
+              typeof f?.name === "string" && typeof f.type === "string" &&
+              Number.isSafeInteger(f.bytes) && f.bytes >= 0 && Number.isSafeInteger(f.slot) &&
+              f.slot > 0 && /^[0-9a-f]{64}$/.test(f.sha256));
+        default:
+          return false;
+      }
+    }
+    async function lookup() {
+      const data = await mailRequest(op, undefined, receipt);
+      if (!receipt(data)) throw new Error("operation receipt unavailable");
+      return data;
+    }
     let endpoint, options;
     if (decision) {
       endpoint = sendApproval + "/" + encodeURIComponent(decision.id);
@@ -722,9 +751,7 @@ export function openEditor(panel, path, original, digest, request) {
       while (!closed && data.state === "entered" && data.operation_id === id) {
         await new Promise((resolve) => setTimeout(resolve, 650));
         if (closed) return false;
-        data = await mailRequest(op);
-        if (data.operation_id !== id || data.kind !== kind)
-          throw new Error("operation receipt unavailable");
+        data = await lookup();
       }
       if (closed) return false;
       if (data.state === "saved" && data.operation_id === id && kind === "save") {
@@ -767,10 +794,9 @@ export function openEditor(panel, path, original, digest, request) {
     // After a transport loss the only automatic follow-up is reading this same operation.
     async function recover() {
       try {
-        const response = await mailRequest(op);
-        if (response.operation_id !== id) throw new Error();
-        return await settle(response);
-      } catch {
+        return await settle(await lookup());
+      } catch (error) {
+        if (error.login || error.upgrade) throw error;
         blocked = true;
         controls();
         notice(
@@ -779,24 +805,15 @@ export function openEditor(panel, path, original, digest, request) {
             : "save unconfirmed · check status",
         );
         checkAgain("check status", recover);
-        if (kind === "send") {
-          const sent = link(
-            "check sent mail",
-            "https://mail.google.com/mail/u/" + encodeURIComponent(live.account) + "/#sent",
-          );
-          sent.target = "_blank";
-          sent.rel = "noopener";
-          choices.append(sent);
-        }
+        if (kind === "send") checkSentMail();
         return false;
       }
     }
     try {
-      const result = await mailRequest(endpoint, options);
-      if (result.state === "failed" && /^request failed \(5/.test(result.reason || ""))
-        return await recover();
+      const result = await mailRequest(endpoint, options, receipt);
       return await settle(result);
-    } catch {
+    } catch (error) {
+      if (error.login || error.upgrade) throw error;
       return await recover();
     }
   }

@@ -166,9 +166,6 @@ class MemoryWorker:
         self.owner, self.provider, self.memory = owner, provider, memory
         self.routes = routes
 
-    def request_interrupt(self, cancellation: CancellationToken) -> None:
-        cancellation.cancel()
-
     async def ensure_ready(self, cutoff: int, cancellation: CancellationToken) -> None:
         while not cancellation.cancelled:
             try:
@@ -484,9 +481,6 @@ class DreamerWorker:
         self.routes = routes
         self.timezone = ZoneInfo(owner_timezone)
         self.nightly_time = nightly_time.replace(fold=0)
-
-    def request_interrupt(self, cancellation: CancellationToken) -> None:
-        cancellation.cancel()
 
     async def run_one(self, cancellation: CancellationToken) -> bool:
         try:

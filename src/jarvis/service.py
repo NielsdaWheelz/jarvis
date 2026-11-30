@@ -46,10 +46,7 @@ class NativeRunnerPort(Protocol):
     async def close(self) -> None: ...
 
 
-class BackgroundWorkerPort(Protocol):
-    async def run_one(self, cancellation: CancellationToken) -> bool: ...
-
-    def request_interrupt(self, cancellation: CancellationToken) -> None: ...
+type BackgroundWork = Callable[[CancellationToken], Awaitable[bool]]
 
 
 class ActionRecoveryPort(Protocol):
@@ -68,8 +65,8 @@ class JarvisService:
         delivery: FcmSender,
         phone: PhoneSlot,
         runner: NativeRunnerPort,
-        background: BackgroundWorkerPort,
-        dreamer: BackgroundWorkerPort,
+        background: BackgroundWork,
+        dreamer: BackgroundWork,
         action_plan: FrozenToolPlan,
         action_recovery: ActionRecoveryPort,
         delegations: Delegations,
@@ -112,7 +109,6 @@ class JarvisService:
         self._runner.notify_work = self.request_work
         self._active_lock = asyncio.Lock()
         self._active_cancellation: CancellationToken | None = None
-        self._active_background: BackgroundWorkerPort | None = None
         self._background_cancellation: CancellationToken | None = None
         self._delegation_cancellation = CancellationToken()
         self._dream_due = False
@@ -223,11 +219,8 @@ class JarvisService:
                     raise RuntimeError(f"{stopped.get_name()} stopped unexpectedly")
 
     def request_work(self) -> None:
-        if (
-            self._active_background is not None
-            and self._background_cancellation is not None
-        ):
-            self._active_background.request_interrupt(self._background_cancellation)
+        if self._background_cancellation is not None:
+            self._background_cancellation.cancel()
         self._work.set()
 
     def _set_native_wake(self, deadline: datetime | None) -> None:
@@ -249,11 +242,8 @@ class JarvisService:
         self._work.set()
         if self._active_cancellation is not None:
             self._active_cancellation.cancel()
-        if (
-            self._background_cancellation is not None
-            and self._active_background is not None
-        ):
-            self._active_background.request_interrupt(self._background_cancellation)
+        if self._background_cancellation is not None:
+            self._background_cancellation.cancel()
         self._delegation_cancellation.cancel()
 
     def request_delivery(self) -> None:
@@ -370,21 +360,17 @@ class JarvisService:
             self.request_delivery()
         return recovered_actions
 
-    async def _run_background_once(
-        self,
-        worker: BackgroundWorkerPort,
-    ) -> bool:
+    async def _run_background_once(self, worker: BackgroundWork) -> bool:
         if self._work.is_set() or self._shutdown.is_set():
             return False
         cancellation = CancellationToken()
         async with self._active_lock:
-            self._active_background = worker
             self._background_cancellation = cancellation
             if self._work.is_set():
                 cancellation.cancel()
         try:
             started = perf_counter()
-            progressed = await worker.run_one(cancellation)
+            progressed = await worker(cancellation)
             LOGGER.info(
                 "memory idle opportunity: worker=%s elapsed_ms=%.3f "
                 "progressed=%s interrupted=%s",
@@ -398,7 +384,6 @@ class JarvisService:
             async with self._active_lock:
                 if self._background_cancellation is cancellation:
                     self._background_cancellation = None
-                    self._active_background = None
 
     async def _dream_timer(self) -> None:
         while not self._shutdown.is_set():

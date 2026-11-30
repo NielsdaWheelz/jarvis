@@ -346,15 +346,22 @@ class WorkStore:
             self.notify_changed()
         return result
 
-    async def next_due_at(self) -> datetime | None:
+    async def next_due_at(self, as_of: datetime) -> datetime | None:
+        """Next unpaused deadline; publication rechecks eligibility under its lock."""
         async with self._database.begin() as connection:
             wake_at, until = (
                 await connection.execute(
-                    select(func.min(work.c.wake_at), func.min(work.c.wake_until))
+                    select(func.min(work.c.wake_at), func.min(work.c.wake_until)).where(
+                        latest_control(self._conversation_id)
+                        .scalar_subquery()
+                        .is_distinct_from("pause")
+                    )
                 )
             ).one()
         if wake_at is None or until is None or until == date.max:
             return wake_at
+        if until < as_of.astimezone(self._owner_zone).date():
+            return as_of
         expires = resolve_civil(until + timedelta(days=1), time.min, self._owner_zone)
         return min(wake_at, expires)
 

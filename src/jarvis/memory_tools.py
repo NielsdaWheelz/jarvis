@@ -87,11 +87,11 @@ def memory_family(service: MemoryService) -> ToolFamily:
         "paging": "complete-source-content-and-lineage",
     }
     revisions = {
-        MEMORY_VIEW_SPEC.id: 7,
-        MEMORY_OPEN_SPEC.id: 6,
-        MEMORY_ZOOM_SPEC.id: 5,
+        MEMORY_VIEW_SPEC.id: 8,
+        MEMORY_OPEN_SPEC.id: 7,
+        MEMORY_ZOOM_SPEC.id: 6,
         MEMORY_DATE_SPEC.id: 4,
-        MEMORY_SEARCH_SPEC.id: 4,
+        MEMORY_SEARCH_SPEC.id: 5,
     }
     bindings: list[ToolBinding[Any, Any, Any]] = [
         ToolBinding(

@@ -1332,11 +1332,11 @@ underscores; jarvis's internal tools use dotted names):
 
 | tool | input → result |
 | --- | --- |
-| `memory_view` | optional cursor → frozen ready nodes, recent exchanges and continuation. `through` counts the complete prefix and `admitted_through` bounds all source reads |
-| `memory_zoom` | `start`, `count` → two child nodes when `count>1`; when `count=1`, the canonical source part/note, provenance, event part/count and full-event open arguments |
+| `memory_view` | optional cursor → frozen ready nodes with navigation coordinates, recent exchanges and continuation. `through` counts the complete prefix and `admitted_through` bounds all source reads |
+| `memory_zoom` | `generation`, `start`, `count` from a returned node → two child nodes when `count>1`; when `count=1`, the canonical source part/note, provenance, event part/count and full-event open arguments |
 | `memory_date` | `position` → source occurrence time if known and central receipt time; note creation time is identified as such |
-| `memory_search` | query (at most 2,048 code points and 4,096 bytes), optional store/kind filters, `limit` 1–20 (default 10) → ranked results with identity, store, kind, role, provenance (provider, machine, account, conversation, native time), a preview of at most 1 kib with `clipped`, candidate/returned counts and explicit limit/byte-bound omissions |
-| `memory_open` | open 1–20 identities or all retained parts of one event, with optional cursor. `around` opens citable excerpts for one source hit and up to two spoken events per side within its conversation. [window and exact-read contract](issues/memory-conversation-window.md#wire-and-failures) |
+| `memory_search` | query (at most 2,048 code points and 4,096 bytes), optional store/kind filters, `limit` 1–20 (default 10) → ranked results with a copyable `ref` and `full_event` for sources, identity, store, kind, role, provenance (provider, machine, account, conversation, native time), a preview of at most 1 kib with `clipped`, candidate/returned counts and explicit limit/byte-bound omissions |
+| `memory_open` | open 1–20 identities or all retained parts of one event, with optional cursor. `around` returns `window.records` with copyable references for the hit and up to two spoken events per side. [reference contract](issues/memory-event-selector.md#public-contract) · [window selection](issues/memory-conversation-window.md#capability) |
 | `memory_save_note` | `text`, `submission_id` uuid, optional `native_conversation_id` → `{store: memory_log, id, created_at, native_conversation_id}` after commit; no text echo. exact save contract below |
 
 - identities extend the existing closed union with `source_record`.

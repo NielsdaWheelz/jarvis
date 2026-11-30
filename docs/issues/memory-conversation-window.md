@@ -15,6 +15,8 @@ any admitted source part can anchor a window. show up to two spoken events per s
 
 ## wire and failures
 
+the [event-selector cut](memory-event-selector.md#public-contract) moves preview rows to `window.records`. the rules below describe the original release.
+
 one new selector on `memory.open` (mcp `memory_open`). the strict input below uses a placeholder uuid.
 
 ```json

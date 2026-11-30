@@ -93,7 +93,7 @@ from jarvis.memory_server import serve_memory
 from jarvis.memory_service import MemoryService
 from jarvis.memory_tools import compose_memory_catalog
 from jarvis.memory_workers import DreamerRunCompleted, DreamerWorker, MemoryWorker
-from jarvis.messages import MessageStore, ParkedInput
+from jarvis.messages import MessageStore
 from jarvis.native_cutover import (
     MaintenanceWork,
     NativeActivationDefect,
@@ -126,6 +126,7 @@ from jarvis.ownership import (
     deployment_ownership,
     maintenance_ownership,
 )
+from jarvis.parked import list_command, list_parked
 from jarvis.phone import PHONE_DIRECTORY, PhoneSlot
 from jarvis.presence import Presence
 from jarvis.proactivity import WorkWakeTimer
@@ -951,47 +952,6 @@ def _require_mail_cut(history: Sequence[RowMapping], receipt: Path) -> frozenset
             "historical Gmail sends require a complete stopped cut audit"
         )
     return cleared
-
-
-async def list_parked(settings: PausedSettings) -> str:
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
-        inputs = await MessageStore(engine).list_parked(settings.owner_scope)
-    finally:
-        await engine.dispose()
-
-    if not inputs:
-        return "no parked requests"
-
-    groups: dict[tuple[datetime, UUID | None, UUID | None], list[ParkedInput]] = {}
-    for item in inputs:
-        # Uncorroborated and inspection-only rows stand alone.
-        singleton = None if item.attempt_id and item.releasable else item.id
-        groups.setdefault((item.parked_at, item.attempt_id, singleton), []).append(item)
-
-    blocks: list[str] = []
-    for (parked_at, attempt_id, _), members in groups.items():
-        if attempt_id is not None:
-            provenance = f"attempt {attempt_id}"
-        elif (claim := members[0].claimed_attempt_id) is not None:
-            provenance = f"claims attempt {claim} (unverified)"
-        else:
-            provenance = "attempt provenance unverified"
-        lines = [f"{parked_at.isoformat()} · {provenance}"]
-        for item in members:
-            reason = (
-                json.dumps(item.reason, ensure_ascii=False)
-                if item.reason is not None
-                else "reason unavailable"
-            )
-            lines.append(f"  {item.id} {item.role}/{item.source} · {reason}")
-        if members[0].releasable:
-            identifiers = " ".join(str(item.id) for item in members)
-            lines.append(f"  jarvis release-parked {identifiers}")
-        else:
-            lines.append("  inspection only · release requires a live parked request")
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
 
 
 async def release_parked(
@@ -1849,8 +1809,7 @@ def run(arguments: argparse.Namespace) -> int:
             asyncio.run(owner_chat_operator(arguments))
             return 0
         if arguments.command == "list-parked":
-            print(asyncio.run(list_parked(PausedSettings.from_env())))
-            return 0
+            return list_command()
         if arguments.command == "release-parked":
             message_ids = tuple(arguments.message_ids)
             if len(set(message_ids)) != len(message_ids):

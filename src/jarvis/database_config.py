@@ -1,0 +1,93 @@
+"""Database and owner identity settings shared by services and stopped operators."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Annotated, Any, Self
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+)
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+
+def _absolute(path: Path) -> Path:
+    if not path.is_absolute():
+        raise ValueError("configured path must be absolute")
+    return path
+
+
+def _owner_scope(value: str) -> str:
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise ValueError("owner scope must be the stored decimal channel scope")
+    return value
+
+
+AbsolutePath = Annotated[Path, AfterValidator(_absolute)]
+OwnerScope = Annotated[str, AfterValidator(_owner_scope)]
+
+
+class DatabaseSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    database_url: SecretStr = Field(repr=False)
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Self:
+        source = os.environ if environ is None else environ
+        return cls.model_validate(
+            {
+                field: source[name]
+                for field in cls.model_fields
+                if (name := "JARVIS_" + field.upper()) in source
+            }
+        )
+
+    @field_validator("database_url")
+    @classmethod
+    def _valid_database_url(cls, value: SecretStr) -> SecretStr:
+        raw = value.get_secret_value()
+        if not raw or raw != raw.strip():
+            raise ValueError("database URL must be non-empty without edge whitespace")
+        return value
+
+
+class PausedSettings(DatabaseSettings):
+    runtime_state_directory: AbsolutePath
+    owner_scope: OwnerScope
+
+
+def normalize_database_url(database_url: str) -> str:
+    if database_url.startswith("postgresql://"):
+        return database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+    if database_url.startswith("postgres://"):
+        return database_url.replace("postgres://", "postgresql+psycopg://", 1)
+    if database_url.startswith("postgresql+psycopg://"):
+        return database_url
+    msg = "database URL must use PostgreSQL with psycopg"
+    raise ValueError(msg)
+
+
+def create_engine(database_url: str, *, memory_reads: int = 0) -> AsyncEngine:
+    options: dict[str, Any] = {}
+    if memory_reads:
+        from universal_memory.policy import READ_STATEMENT_SECONDS
+
+        options = {
+            "pool_size": memory_reads,
+            "max_overflow": 0,
+            "connect_args": {
+                "options": "-c default_transaction_read_only=on "
+                f"-c statement_timeout={READ_STATEMENT_SECONDS * 1000}"
+            },
+        }
+    return create_async_engine(
+        normalize_database_url(database_url), pool_pre_ping=True, **options
+    )

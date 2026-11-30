@@ -50,7 +50,6 @@ private data class WorkSample(
         "mail" -> "from mail"
         "todo" -> "from your todos"
         "result" -> "a result came back"
-        "recovery" -> "recovering"
         else -> null
     }
 }
@@ -66,7 +65,7 @@ private data class Sample(
         Phase.PAUSED -> if (draining) "pausing" else "paused"
         Phase.STANDBY -> if (reason == "quota") {
             "out of quota" + (until?.let { " · reset reported ${at(it, spoken = spoken)}" } ?: "")
-        } else "can't reach the model" + (until?.let { " · next try ${at(it, spoken = spoken)}" } ?: "")
+        } else "can't reach the model"
         Phase.RETRYING -> "next try ${at(checkNotNull(until), spoken = spoken)}"
         else -> ""
     }
@@ -109,15 +108,11 @@ private data class Sample(
             require(queued.getInt("you") >= 0 && queued.getInt("other") >= 0 && workers >= 0)
             getString("chat") // required by the presence contract
             val owed = getJSONArray("owed").objects().map {
-                when (it.getString("kind")) {
-                    "approval", "owner_input" -> {
-                        val href = it.getString("href")
-                        val id = href.removePrefix("/m/")
-                        require(href == "/m/$id" && canonicalUuid(id))
-                        id
-                    }
-                    else -> throw IllegalArgumentException("invalid owed kind")
-                }
+                require(it.getString("kind") == "owner_input")
+                val href = it.getString("href")
+                val id = href.removePrefix("/m/")
+                require(href == "/m/$id" && canonicalUuid(id))
+                id
             }
             Sample(Instant.parse(getString("as_of")), phase, until, reason, draining, work, owner,
                 workers, owed)
@@ -296,7 +291,7 @@ internal class Presence(private val receiptPending: () -> Boolean) {
             when (checked.phase) {
                 Phase.STANDBY -> announce(checked.statusWords().substringBefore(" · "))
                 Phase.RETRYING -> announce("retrying")
-                Phase.PAUSED -> announce("paused")
+                Phase.PAUSED -> announce(checked.statusWords())
                 else -> Unit
             }
         }

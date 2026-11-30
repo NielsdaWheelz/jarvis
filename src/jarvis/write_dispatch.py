@@ -53,7 +53,7 @@ from jarvis.actions import (
     validate_workspace_receipt,
     workspace_invocation_live,
 )
-from jarvis.admission import ExactToolBudgetFactory
+from jarvis.admission import AdmissionClosed, ExactToolBudgetFactory
 from jarvis.agent_control import AgentController
 from jarvis.agent_tools import (
     AGENT_WRITE_IDS,
@@ -66,6 +66,7 @@ from jarvis.attachments import AttachmentStore
 from jarvis.mail_files import MailFileFailure, MailFiles
 from jarvis.presence import Presence
 from jarvis.read_dispatch import ReadToolDispatcher
+from jarvis.read_positions import ReadPositionClosed
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
 from jarvis.workspace_catalog import NativeCall
 from jarvis.workspace_enrollment import WorkspaceEnrollment
@@ -165,25 +166,33 @@ class WriteToolDispatcher:
 
         async def invoke() -> DispatchResult:
             async with self._dispatch_lane:
+                if cancellation.cancelled or self._closing:
+                    return host_rejected("write_admission_stopped")
                 if binding.spec.id == MEMORY_SAVE_NOTE_SPEC.id:
-                    return await self._read.save_note(
+                    try:
+                        return await self._read.save_note(
+                            binding=binding,
+                            validated_input=validated_input,
+                            plan=plan,
+                            budgets=budgets,
+                            cancellation=cancellation,
+                            lineage=lineage,
+                        )
+                    except ReadPositionClosed:
+                        return host_rejected("write_admission_stopped")
+                if not isinstance(validated_input, ActionRequest):
+                    raise ToolDispatchDefect("application write needs ActionRequest")
+                try:
+                    result = await self._dispatch_action(
                         binding=binding,
-                        validated_input=validated_input,
+                        request=cast(ActionRequest[BaseModel], validated_input),
                         plan=plan,
                         budgets=budgets,
                         cancellation=cancellation,
                         lineage=lineage,
                     )
-                if not isinstance(validated_input, ActionRequest):
-                    raise ToolDispatchDefect("application write needs ActionRequest")
-                result = await self._dispatch_action(
-                    binding=binding,
-                    request=cast(ActionRequest[BaseModel], validated_input),
-                    plan=plan,
-                    budgets=budgets,
-                    cancellation=cancellation,
-                    lineage=lineage,
-                )
+                except AdmissionClosed:
+                    return host_rejected("write_admission_stopped")
                 if detached and result.host_ref is not None:
                     await self._publish_outcome(UUID(result.host_ref))
                 return result
@@ -233,7 +242,7 @@ class WriteToolDispatcher:
                     and linked.attempts == 0
                 ):
                     if cancellation.cancelled or self._closing:
-                        raise asyncio.CancelledError
+                        return host_rejected("write_admission_stopped")
                     result = await execute_recorded_action(
                         self._actions,
                         action_id=linked.id,
@@ -344,10 +353,10 @@ class WriteToolDispatcher:
             if authorize is not None:
                 await authorize(connection)
             if cancellation.cancelled or self._closing:
-                raise asyncio.CancelledError
+                raise AdmissionClosed("write admission stopped")
 
         if cancellation.cancelled or self._closing:
-            raise asyncio.CancelledError
+            return host_rejected("write_admission_stopped")
         action_id = uuid4()
         frozen = None
         prepare_attempts = 0

@@ -42,6 +42,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis import action_contracts
+from jarvis.admission import AdmissionClosed
 from jarvis.agent_control import classify_agent_receipt
 from jarvis.agent_tools import (
     AGENT_DELEGATE_ID,
@@ -84,6 +85,7 @@ from jarvis.messages import (
     causal_component_ids,
     latest_control,
     live_waking_input,
+    waking_input_identity,
 )
 from jarvis.ownership import Database, lock_conversation
 from jarvis.work_tools import WORK_MUTATION_IDS, validate_work_result
@@ -1492,6 +1494,7 @@ async def _lock_new_action(
                     message.c.id,
                     message.c.source_conversation_id,
                     message.c.route_owner,
+                    waking_input_identity,
                     live_waking_input,
                 )
                 .where(message.c.id.in_(tuple(map(UUID, contract.input_message_ids))))
@@ -1503,7 +1506,7 @@ async def _lock_new_action(
         .all()
     )
     origin = next((row for row in inputs if row["id"] == origin_id), None)
-    if origin is None or not origin["live_waking_input"]:
+    if origin is None or not origin["waking_input_identity"]:
         raise ActionPersistenceDefect(
             "action origin is no longer a live waking request"
         )
@@ -1511,8 +1514,6 @@ async def _lock_new_action(
         row["source_conversation_id"] != scope for row in inputs
     ):
         raise ActionPersistenceDefect("action input scope changed")
-    if await connection.scalar(latest_control(scope)) == "pause":
-        raise ActionPersistenceDefect("paused conversation cannot admit actions")
     attempt_id = await connection.scalar(
         select(native_invocation.c.attempt_id).where(
             native_invocation.c.id == invocation_id
@@ -1545,10 +1546,7 @@ async def _lock_new_action(
         .one()
     )
     if (
-        attempt["fenced_at"] is not None
-        or attempt["terminal_at"] is not None
-        or attempt["settled"]
-        or invocation["request_message_id"] != origin_id
+        invocation["request_message_id"] != origin_id
         or invocation["tool_id"] != str(tool_name)
         or contract.claim_id != str(attempt_id)
         or contract.model_step_ordinal != invocation["ordinal"]
@@ -1568,6 +1566,17 @@ async def _lock_new_action(
     if delivered is None:
         raise ActionPersistenceDefect(
             "action origin was not delivered to its native attempt"
+        )
+    if (
+        attempt["fenced_at"] is not None
+        or attempt["terminal_at"] is not None
+        or attempt["settled"]
+        or await connection.scalar(latest_control(scope)) == "pause"
+    ):
+        raise AdmissionClosed("native callback no longer admits actions")
+    if not origin["live_waking_input"]:
+        raise ActionPersistenceDefect(
+            "action origin is no longer a live waking request"
         )
     return scope, origin["route_owner"]
 

@@ -59,7 +59,7 @@ from sqlalchemy import text as sql_text
 from universal_memory import MemoryError, render_ready_view
 
 from jarvis.actions import ActionStore, retired_worker_predicate
-from jarvis.admission import ExactToolBudgetFactory, JarvisOwner
+from jarvis.admission import AdmissionClosed, ExactToolBudgetFactory, JarvisOwner
 from jarvis.antigravity_personal import (
     ACP_REQUEST_SCHEMA,
     Permissions,
@@ -88,6 +88,7 @@ from jarvis.messages import (
     causal_component_ids,
     latest_control,
     live_waking_input,
+    waking_input_identity,
 )
 from jarvis.native_diagnostics import log_native_failure
 from jarvis.native_journal import (
@@ -219,17 +220,30 @@ class NativeInputs:
     async def require_live_request(
         self, lineage: NativeDispatchLineage, request_ref: UUID
     ) -> None:
-        await self.owner.require_current(lineage.permit)
-        if await self.store.paused(self.owner.scope_id):
-            raise NativeDefect("new writes cannot enter while paused")
+        if str(request_ref) not in lineage.input_ids:
+            raise NativeDefect("write request_ref is outside delivered live inputs")
         async with self.owner.database.connect() as connection:
-            live = await connection.scalar(
-                select(live_waking_input).where(
-                    message.c.id == request_ref,
-                    message.c.source_conversation_id == self.owner.scope_id,
+            row = (
+                await connection.execute(
+                    select(
+                        live_waking_input,
+                        latest_control(self.owner.scope_id)
+                        .correlate(None)
+                        .scalar_subquery()
+                        .label("control"),
+                    ).where(
+                        message.c.id == request_ref,
+                        message.c.source_conversation_id == self.owner.scope_id,
+                        waking_input_identity,
+                    )
                 )
-            )
-        if not live or str(request_ref) not in lineage.input_ids:
+            ).one_or_none()
+        if row is None:
+            raise NativeDefect("write request_ref is outside delivered live inputs")
+        await self.owner.require_current(lineage.permit)
+        if row.control == "pause" or self.cancellation.cancelled:
+            raise AdmissionClosed("new writes cannot enter after stop")
+        if not row.live_waking_input:
             raise NativeDefect("write request_ref is outside delivered live inputs")
 
 

@@ -362,14 +362,6 @@ class MemoryService:
     async def save_main_note(self, text: str, position: str) -> NoteReceipt:
         return await self.save_note(text, self.main_submission(position))
 
-    async def recover_main_note(self, text: str, position: str) -> NoteReceipt | None:
-        # Ownership serializes with any earlier append transaction. This records
-        # an existing fact even after revocation; it never authorizes an append.
-        async with self.database.begin() as connection:
-            return await self.library.recover_note(
-                connection, text, self.main_submission(position)
-            )
-
     async def pending_publication(
         self, *, best_effort: bool = False
     ) -> tuple[Publication, ...]:

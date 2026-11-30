@@ -103,42 +103,8 @@ class PostgresReadRecorder:
             or contract["replay_policy"] != ReplayPolicy.ReDispatchable.value
         ):
             raise ValueError("note recovery requires its original local position")
-        async with self._database.connect() as connection:
-            row = (
-                (
-                    await connection.execute(
-                        select(read_position).where(
-                            read_position.c.position == str(position)
-                        )
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-        if row is None:
-            return None
-        if row["contract"] != contract:
-            raise ValueError("local note invocation contract changed")
-        if row["state"] == "completed":
-            return cast(ToolResult, row["result"])
-        receipt = await memory.recover_main_note(arguments["text"], str(position))
-        if receipt is None:
-            return None
-        if row["reservation"] is None:
-            raise ValueError("a committed note has no original reservation")
-        reservation = Reservation(**row["reservation"])
-        result: ToolResult = {
-            "type": "Success",
-            "value": receipt.model_dump(mode="json"),
-        }
-        settlement = Settlement(0, len(canonical_json_bytes(result)))
-        if (
-            reservation.max_attempts != 0
-            or settlement.actual_output_bytes > reservation.max_output_bytes
-        ):
-            raise ValueError("local note receipt exceeds its original reservation")
         async with self._database.begin() as connection:
-            original = (
+            row = (
                 (
                     await connection.execute(
                         select(read_position)
@@ -147,13 +113,33 @@ class PostgresReadRecorder:
                     )
                 )
                 .mappings()
-                .one()
+                .one_or_none()
             )
-            if original["result"] is not None and (
-                original["result"] != result
-                or original["settlement"] != asdict(settlement)
+            if row is None:
+                return None
+            if row["contract"] != contract:
+                raise ValueError("local note invocation contract changed")
+            if row["state"] == "completed":
+                return cast(ToolResult, row["result"])
+            # A committed note remains evidence after its lane is revoked.
+            receipt = await memory.library.recover_note(
+                connection, arguments["text"], memory.main_submission(str(position))
+            )
+            if receipt is None:
+                return None
+            if row["reservation"] is None:
+                raise ValueError("a committed note has no original reservation")
+            reservation = Reservation(**row["reservation"])
+            result: ToolResult = {
+                "type": "Success",
+                "value": receipt.model_dump(mode="json"),
+            }
+            settlement = Settlement(0, len(canonical_json_bytes(result)))
+            if (
+                reservation.max_attempts != 0
+                or settlement.actual_output_bytes > reservation.max_output_bytes
             ):
-                raise ValueError("local note position terminal result changed")
+                raise ValueError("local note receipt exceeds its original reservation")
             await connection.execute(
                 update(read_position)
                 .where(read_position.c.position == str(position))
@@ -164,7 +150,7 @@ class PostgresReadRecorder:
                     updated_at=datetime.now(UTC),
                 )
             )
-        return result
+            return result
 
     async def recover_note_save(
         self,

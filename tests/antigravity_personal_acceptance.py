@@ -28,51 +28,54 @@ from jarvis.presence import Presence
 
 
 class OwnerRoute(unittest.IsolatedAsyncioTestCase):
-    async def test_owner_replay_and_host_event_keep_their_original_routes(self):
-        database = create_async_engine(os.environ["JARVIS_AGY_TEST_DSN"])
-        self.addAsyncCleanup(database.dispose)
-        store = MessageStore(database)
-        scope = str(uuid4())
-        with tempfile.TemporaryDirectory() as directory:
-            pages = Path(directory)
+    def setUp(self) -> None:
+        self.database = create_async_engine(os.environ["JARVIS_AGY_TEST_DSN"])
+        self.addAsyncCleanup(self.database.dispose)
+        self.store = MessageStore(self.database)
+        self.scope = str(uuid4())
 
-            async def submit(submission_id, body, ref, uploads, *, control=None):
-                result = await store.submit(
-                    submission_id,
-                    body,
-                    ref,
-                    uploads,
-                    control=control,
-                    scope=scope,
-                    spool=pages,
-                    pages=pages,
-                )
-                return result.message.id, result.inserted
-
-            app = create_home_app(
-                database=database,
-                scope=scope,
-                owner_timezone="UTC",
-                work=None,
-                attachments=AsyncMock(),
-                submit=submit,
-                pages=pages,
-                phone=None,
-                presence=None,
+    def home_client(
+        self, root: Path, runner: NativeRunner | None = None
+    ) -> AsyncClient:
+        async def submit(submission_id, body, ref, uploads, *, control=None):
+            result = await self.store.submit(
+                submission_id,
+                body,
+                ref,
+                uploads,
+                control=control,
+                scope=self.scope,
+                spool=root,
+                pages=root,
             )
-            headers = {
-                "origin": HOME_ORIGIN,
-                "X-Jarvis-Viewer-Contract": "one-main-v2",
-            }
-            async with AsyncClient(
-                transport=ASGITransport(app=app),
-                base_url=HOME_ORIGIN,
-                headers=headers,
-            ) as client:
+            return result.message.id, result.inserted
+
+        app = create_home_app(
+            database=self.database,
+            scope=self.scope,
+            owner_timezone="UTC",
+            work=None,
+            attachments=AsyncMock(),
+            submit=submit,
+            pages=root,
+            phone=None,
+            presence=runner.presence if runner else None,
+            observe_chat=runner.observe_owner if runner else None,
+            permissions=runner.permissions if runner else None,
+        )
+        return AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url=HOME_ORIGIN,
+            headers={"origin": HOME_ORIGIN, "X-Jarvis-Viewer-Contract": "one-main-v2"},
+        )
+
+    async def test_owner_replay_and_host_event_keep_their_original_routes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            async with self.home_client(Path(directory)) as client:
                 first_url = f"/api/messages/{uuid4()}"
                 first = await client.put(first_url, json={"text": "first"})
                 self.assertEqual(first.status_code, 201, first.text)
-                async with database.connect() as connection:
+                async with self.database.connect() as connection:
                     self.assertEqual(
                         await connection.scalar(
                             text("SELECT route_owner FROM message WHERE id=:id"),
@@ -80,7 +83,7 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                         ),
                         "main",
                     )
-                async with database.begin() as connection:
+                async with self.database.begin() as connection:
                     await connection.execute(
                         text(
                             "UPDATE message SET request_state='completed' WHERE id=:id"
@@ -93,7 +96,7 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                             "(conversation_id, route, model, effort) "
                             "VALUES (:scope, 'antigravity_personal', 'carbon', 'high')"
                         ),
-                        {"scope": scope},
+                        {"scope": self.scope},
                     )
                 new_url = f"/api/messages/{uuid4()}"
                 queued = await client.put(new_url, json={"text": "new"})
@@ -106,21 +109,25 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                 replay = await client.put(first_url, json={"text": "first"})
                 self.assertEqual(replay.json()["id"], first.json()["id"])
 
-                async with database.begin() as connection:
+                async with self.database.begin() as connection:
                     event = await append_waking_input(
                         connection,
                         role="host",
                         source="fixture",
                         text="host work",
-                        source_conversation_id=scope,
+                        source_conversation_id=self.scope,
                         source_message_id=str(uuid4()),
                         created_at=datetime.now(UTC),
                     )
                 self.assertEqual(
-                    (await store.next_pending_input(source_conversation_id=scope)).id,
+                    (
+                        await self.store.next_pending_input(
+                            source_conversation_id=self.scope
+                        )
+                    ).id,
                     event.message.id,
                 )
-                async with database.connect() as connection:
+                async with self.database.connect() as connection:
                     self.assertEqual(
                         await connection.scalar(
                             text("SELECT route_owner FROM message WHERE id=:id"),
@@ -130,14 +137,9 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                     )
 
     async def test_real_jarvis_wire_survives_resume_and_fences_uncertain_prompt(self):
-        database = create_async_engine(os.environ["JARVIS_AGY_TEST_DSN"])
-        self.addAsyncCleanup(database.dispose)
-        scope = str(uuid4())
-        store = MessageStore(database)
-        owner = JarvisOwner(database, scope)
+        owner = JarvisOwner(self.database, self.scope)
         memory = AsyncMock()
         memory.library.ready_view.return_value = SimpleNamespace(admitted_through=0)
-        presence = Presence(database, scope)
         dispatcher = SimpleNamespace(check_effects=lambda: False)
         profile = SimpleNamespace(
             ordered_grants=(),
@@ -151,8 +153,8 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
             ),
         )
         runner = NativeRunner(
-            store=store,
-            opening_reads=database,
+            store=self.store,
+            opening_reads=self.database,
             owner=owner,
             kernel_runtime=None,
             route_selector=None,
@@ -165,7 +167,7 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
             memory=memory,
             dispatcher_factory=lambda *_: dispatcher,
             actions=None,
-            presence=presence,
+            presence=Presence(self.database, self.scope),
         )
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
@@ -200,45 +202,14 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                 bridge_directory=str(root),
                 bridge_gid=0,
                 launcher=["/usr/bin/env"],
-                enrollment=f"fixture-{scope}",
+                enrollment=f"fixture-{self.scope}",
                 tier="fixture",
                 qualified=[("carbon", "high")],
             )
 
-            async def submit(submission_id, body, ref, uploads, *, control=None):
-                result = await store.submit(
-                    submission_id,
-                    body,
-                    ref,
-                    uploads,
-                    control=control,
-                    scope=scope,
-                    spool=root,
-                    pages=root,
-                )
-                return result.message.id, result.inserted
-
-            app = create_home_app(
-                database=database,
-                scope=scope,
-                owner_timezone="UTC",
-                work=None,
-                attachments=AsyncMock(),
-                submit=submit,
-                pages=root,
-                phone=None,
-                presence=presence,
-                observe_chat=runner.observe_owner,
-                permissions=runner.permissions,
-            )
-            headers = {"origin": HOME_ORIGIN, "X-Jarvis-Viewer-Contract": "one-main-v2"}
             with patch.object(HostConfig, "load", return_value=host):
-                await store.set_owner_chat_route(scope, ("carbon", "high"))
-                async with AsyncClient(
-                    transport=ASGITransport(app=app),
-                    base_url=HOME_ORIGIN,
-                    headers=headers,
-                ) as client:
+                await self.store.set_owner_chat_route(self.scope, ("carbon", "high"))
+                async with self.home_client(root, runner) as client:
                     first_url = f"/api/messages/{uuid4()}"
                     (root / "hold-opening").touch()
                     self.assertEqual(
@@ -342,14 +313,14 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("must never show", history)
                     self.assertNotIn("answer to wait", history)
 
-                async with database.connect() as connection:
+                async with self.database.connect() as connection:
                     claims = (
                         await connection.execute(
                             text(
                                 "SELECT state, attempt_id FROM agy_chat_turn"
                                 " WHERE conversation_id=:scope"
                             ),
-                            {"scope": scope},
+                            {"scope": self.scope},
                         )
                     ).all()
                     self.assertEqual(
@@ -366,7 +337,7 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
                                 " WHERE conversation_id=:scope"
                                 " AND submission_evidence IS NOT NULL"
                             ),
-                            {"scope": scope},
+                            {"scope": self.scope},
                         ),
                         0,
                     )

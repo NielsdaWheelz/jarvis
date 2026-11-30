@@ -1,13 +1,5 @@
 # testing redesign
 
-problem: the owner-approved testing reset
-removes all behavioral tests, fixtures, evaluation data, and qualification runners.
-the standing replacement remains separately scoped and unimplemented.
+the september reset retired the general behavioral suite, evaluation data, pytest dependencies and postgres ci job. the standing replacement remains open until the owner chooses which cases should gate a change and where they run. today ci runs static, type, package and installed-entry checks through `scripts/verify`. [reset](https://github.com/NielsdaWheelz/jarvis/commit/fff7bafa53785622bcdb4b0cc36c2460664b020a) · [ci](../../.github/workflows/ci.yml)
 
-impact: `scripts/verify` establishes static and package-build evidence only.
-it provides no standing jarvis behavioral regression coverage. native and worker
-changes completed their authorized temporary integration/live proof, which
-qualifies the recorded artifacts rather than later changes or the whole product.
-
-evidence: the reset removes `tests/`, `eval/`, qualification scripts and helpers,
-pytest dependencies, dependency-suite reruns, and ci's disposable postgres service.
+later releases added manual checks for capture replay, subscriber routing and permissions, gmail attachment access, enrollment and google consent. the capture and subscriber checks require a disposable migrated postgres database. the subscriber’s local protocol double covers controlled failures. keep those scenarios until installed-client and intended-host qualification results are archived. [manual checks](../../tests) · [subscriber release decision](https://github.com/NielsdaWheelz/jarvis/pull/151) · [outstanding live qualification](antigravity-personal-live.md)

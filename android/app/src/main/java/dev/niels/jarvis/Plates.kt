@@ -533,7 +533,7 @@ internal data class Edition(
     ).joinToString(if (spoken) ", " else " · ")
 }
 
-internal data class Work(val editions: List<Edition>) {
+internal data class Work(val historyDigest: String?, val editions: List<Edition>) {
     fun pins(zone: ZoneId): Map<DiscussionRef.Artifact, String> {
         fun day(edition: Edition) = edition.published?.atZone(zone)?.toLocalDate()
         val counts = editions.groupingBy(::day).eachCount()
@@ -552,12 +552,22 @@ internal data class Work(val editions: List<Edition>) {
 
 internal suspend fun HomeApi.work(slug: String): Work? {
     val data = read("/api/artifacts/$slug") ?: return null
+    require(data.getString("slug") == slug)
     val current = data.getString("current")
-    return Work(data.getJSONArray("editions").objects().map {
+    return Work(data.historyDigest(), data.getJSONArray("editions").objects().map {
         val revision = it.getString("rev")
         Edition(DiscussionRef.Artifact(slug, revision), it.getString("title"), it.string("description"),
             it.string("change"), it.string("published_at")?.let(Instant::parse), revision == current)
     })
+}
+
+private val historyDigestPattern = Regex("[0-9a-f]{64}")
+
+internal fun JSONObject.historyDigest(): String? {
+    if (!has("history_digest")) return null
+    val digest = get("history_digest")
+    require(digest is String && historyDigestPattern.matches(digest))
+    return digest
 }
 
 /** an edition as a row, on the shelf and the work plate: its change or title over its caps. */

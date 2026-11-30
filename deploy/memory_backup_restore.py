@@ -1,7 +1,6 @@
 """Operator-side staging and reporting for a network-isolated memory restore."""
 
 import fcntl
-import hashlib
 import json
 import os
 import plistlib
@@ -10,12 +9,10 @@ import shutil
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
 
 from memory_backup_storage import (
     GENERATION,
@@ -25,6 +22,7 @@ from memory_backup_storage import (
     measure,
     settings,
 )
+from reader_image import ReaderImage
 
 from jarvis._atomic_json import read_private_json, replace_private_json, sync_directory
 
@@ -74,76 +72,19 @@ def download(config, generation, name, target, limit):
         return config.read(f"{generation}/{name}", output, limit=limit)
 
 
-def load_reader(archive, image):
-    runtime = json.loads(subprocess.check_output(["docker", "context", "inspect"]))[0][
-        "Endpoints"
-    ]["docker"]["Host"]
-    require(
-        runtime.startswith("unix://")
-        and not os.environ.get("DOCKER_CONTEXT")
-        and not os.environ.get("DOCKER_HOST"),
-        "select a local docker engine through its native context",
-    )
-    with tarfile.open(archive) as bundle:
-        (descriptor,) = json.load(bundle.extractfile("index.json"))["manifests"]
-        require(descriptor["digest"] == image, "archive names a different reader")
-        with bundle.extractfile(
-            f"blobs/sha256/{image.removeprefix('sha256:')}"
-        ) as index:
-            packed = hashlib.file_digest(index, "sha256").hexdigest()
-    require(image == f"sha256:{packed}", "archive does not contain the pinned index")
-    subprocess.run(
-        ["docker", "image", "load", "--input", archive],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    require(
-        subprocess.check_output(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-        == image,
-        "reader image identity differs from the manifest",
-    )
-
-
-def isolated_read(stage, image, remaining):
-    name = f"jarvis-memory-restore-{uuid4().hex}"
+def isolated_read(stage, reader, deadline):
     work = stage / "work"
     work.mkdir(mode=0o700)
-    try:
-        result = subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--pull",
-                "never",
-                "--name",
-                name,
-                "--network",
-                "none",
-                "--mount",
-                f"type=bind,src={stage},dst=/input,readonly",
-                "--mount",
-                f"type=bind,src={work},dst=/work",
-                image,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=remaining,
-        )
-        return json.loads(result.stdout), result.returncode
-    finally:
-        subprocess.run(
-            ["docker", "rm", "--force", name],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-            check=False,
-        )
+    result = reader.run(
+        [
+            "--mount",
+            f"type=bind,src={stage},dst=/input,readonly",
+            "--mount",
+            f"type=bind,src={work},dst=/work",
+        ],
+        deadline=deadline,
+    )
+    return json.loads(result.stdout), result.returncode
 
 
 def full_sync(fd):
@@ -296,13 +237,15 @@ def restore(location, generation, destination, started_utc, started):
                 )
                 phase = "decrypt dump and load pinned reader"
                 decrypt(kit, stage / "database.age", stage / "database.dump")
-                load_reader(archive, image)
+                reader = ReaderImage(archive, image)
                 phase = "restore and verify isolated memory reads"
                 remaining = DEADLINE_SECONDS - (time.monotonic() - started)
                 require(
                     remaining > 0, "restore missed the two-hour deadline before reading"
                 )
-                reader_report, exit_code = isolated_read(stage, image, remaining)
+                reader_report, exit_code = isolated_read(
+                    stage, reader, started + DEADLINE_SECONDS
+                )
                 elapsed = time.monotonic() - started
                 report.update(reader=reader_report, seconds_to_read=round(elapsed, 3))
                 require(

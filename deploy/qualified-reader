@@ -19,7 +19,7 @@ def require(value, message):
 
 
 def qualify(image):
-    from memory_backup_restore import load_reader
+    from reader_image import ReaderImage
 
     require(re.fullmatch(IMAGE, image), "invalid reader image digest")
     archive = Path(os.environ["JARVIS_RECOVERY_KIT"]) / "readers" / (image[7:] + ".tar")
@@ -27,7 +27,7 @@ def qualify(image):
         archive.is_file() and not archive.is_symlink(),
         "qualified reader archive is missing",
     )
-    load_reader(archive, image)
+    loaded = ReaderImage(archive, image)
     query = (
         "import hashlib,json;from pathlib import Path;"
         "from jarvis.db import APPLICATION_SCHEMA_REVISION;"
@@ -36,26 +36,19 @@ def qualify(image):
         "recovery_schema=SCHEMA_REVISION,"
         "lock=hashlib.sha256(Path('/opt/jarvis/uv.lock').read_bytes()).hexdigest())))"
     )
-    actual = subprocess.check_output(
+    result = loaded.run(
         [
-            "docker",
-            "run",
-            "--rm",
-            "--pull",
-            "never",
-            "--network",
-            "none",
             "--read-only",
             "--workdir",
             "/opt/jarvis/deploy",
             "--entrypoint",
             "/opt/jarvis/.venv/bin/python",
-            image,
-            "-Bc",
-            query,
-        ]
+        ],
+        ["-Bc", query],
+        stderr=None,
     )
-    reader = json.loads(actual)
+    result.check_returncode()
+    reader = json.loads(result.stdout)
     require(
         reader.pop("application_schema") == reader["recovery_schema"],
         "reader recovery schema differs from its application schema",

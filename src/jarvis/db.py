@@ -38,7 +38,7 @@ from jarvis.database_config import (
 ASSISTANT_MEMORY_READS = 1
 SERVICE_MEMORY_READS = READ_POOL_SIZE - ASSISTANT_MEMORY_READS
 
-APPLICATION_SCHEMA_REVISION = "0035"
+APPLICATION_SCHEMA_REVISION = "0036"
 
 metadata = MetaData()
 
@@ -119,6 +119,14 @@ owner_shown = Table(
     Column("message_id", UUID(as_uuid=True), primary_key=True),
     Column("shown_at", DateTime(timezone=True), server_default=FetchedValue()),
     Column("via", Text),
+)
+
+workspace_grant_subject = Table(
+    "workspace_grant_subject",
+    metadata,
+    Column("grant_id", UUID(as_uuid=True), primary_key=True),
+    Column("subject", Text, nullable=False),
+    Column("provenance", Text, nullable=False),
 )
 
 action = Table(

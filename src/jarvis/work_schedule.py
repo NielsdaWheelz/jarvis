@@ -164,27 +164,11 @@ def resolve_occurrence(rule: CalendarRule, local_date: date) -> datetime:
 
 def resolve_civil(local_date: date, at: time, zone: ZoneInfo) -> datetime:
     """Choose the earlier fold and shift gaps forward by the offset change."""
-    local = datetime.combine(local_date, at)
-    try:
-        candidates = [
-            local.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)
-        ]
-        returned = [item.astimezone(zone).replace(tzinfo=None) for item in candidates]
-        valid = [
-            instant
-            for instant, roundtrip in zip(candidates, returned, strict=True)
-            if roundtrip == local
-        ]
-        if valid:
-            return min(valid)
-        # A gap's forward roundtrip advances by its actual offset change.
-        return min(
-            instant
-            for instant, roundtrip in zip(candidates, returned, strict=True)
-            if roundtrip > local
-        )
-    except (OverflowError, ValueError):
-        raise ScheduleError("out_of_range") from None
+    # ZoneInfo's first offset gives the earlier fold and the pre-gap offset.
+    instant = _utc(datetime.combine(local_date, at, zone).replace(fold=0))
+    if at.tzinfo is not None:
+        raise TypeError("a civil clock time must be naive")
+    return instant
 
 
 def _index(rule: CalendarRule, day: date) -> int:
@@ -224,21 +208,17 @@ def first_occurrence(rule: RepeatRule, at: datetime) -> Occurrence:
     at = _utc(at)
     if isinstance(rule, IntervalRule):
         return Occurrence(at, None)
-    try:
-        local_date = at.astimezone(_zone(rule)).date()
-    except (OverflowError, ValueError) as exc:
-        if isinstance(exc, ScheduleError):
-            raise
-        raise ScheduleError("out_of_range") from None
-    index = _index(rule, local_date)
-    if index < 0 or _date(rule, index) < local_date:
+    zone = _zone(rule)
+    clock = time.fromisoformat(rule.at)
+    # UTC offsets are strictly less than one day in magnitude. At most one
+    # nominal date before the UTC date of the bound can still qualify.
+    index = max(0, _index(rule, at.date()) - 1)
+    while True:
+        nominal = _date(rule, index)
+        local = datetime.combine(nominal, clock, zone)
+        if local >= at:
+            return Occurrence(_utc(local), nominal)
         index += 1
-    nominal = _date(rule, index)
-    instant = resolve_occurrence(rule, nominal)
-    if instant < at:
-        nominal = _date(rule, index + 1)
-        instant = resolve_occurrence(rule, nominal)
-    return Occurrence(instant, nominal)
 
 
 def due_window(

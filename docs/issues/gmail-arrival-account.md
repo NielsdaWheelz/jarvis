@@ -1,0 +1,7 @@
+# gmail arrivals lose mailbox identity across full enrollment
+
+the active cursor binds its grant and pending label. the cursor row uses the account email as its key. a published arrival uses the email and gmail message id. google identifies an account by its stable subject. gmail addresses a message within a user mailbox and documents an immutable message id. its public contract gives no cross-account uniqueness guarantee. [cursor and publication](../../src/jarvis/events.py) · [google identity](https://developers.google.com/identity/openid-connect/openid-connect) · [gmail message lookup](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get)
+
+at `b99eef69`, synthetic signed enrollments, the stopped arrival handoff and a loopback poller reproduced two outcomes. after a subject changed email, the same message queued twice. a pending acknowledgement on the old address remained in its old cursor. after a different subject took the old address, a colliding message id kept the earlier content and the poller removed the label from the new message. installed incidence is unknown. [stopped handoff and repair](../../src/jarvis/cli.py) · [related write admission finding](workspace-action-account.md)
+
+resolution must distinguish mailbox and consent generation. demonstrate one arrival across a rename, distinct arrivals for two mailboxes, and an exact original-grant repair after interruption. preserve already published message identities and report historical rows whose mailbox cannot be established.

@@ -10,7 +10,6 @@ from uuid import UUID, uuid4
 
 from jarvis.connectors import provider_array, provider_object
 from jarvis.event_tools import EmailAdded, provider_id
-from jarvis.events import Observation
 from jarvis.read_tools import text_preview
 from jarvis.workspace_mcp import (
     WorkspaceMcpClient,
@@ -90,7 +89,7 @@ def eligible_labels(labels: set[str]) -> bool:
 
 def observation(
     message: dict[str, object], account: str, thread: str, label: str, now: datetime
-) -> Observation | None:
+) -> EmailAdded | None:
     message_id = identity(message)
     if "threadId" in message and message["threadId"] != thread:
         raise ValueError("message belongs to a different thread")
@@ -119,7 +118,7 @@ def observation(
         subject is not None and not isinstance(subject, str)
     ):
         raise ValueError("invalid gmail metadata")
-    event = EmailAdded(
+    return EmailAdded(
         account=account,
         observed_at=now,
         message_id=message_id,
@@ -130,4 +129,3 @@ def observation(
         subject=text_preview(subject) if isinstance(subject, str) else None,
         inbox="INBOX" in labels,
     )
-    return Observation("email_event", (account, message_id), event, source_at or now)

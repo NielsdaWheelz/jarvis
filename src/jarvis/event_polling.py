@@ -11,11 +11,12 @@ from pydantic import ValidationError
 
 from jarvis.event_tools import (
     POLL_SECONDS,
+    EmailAdded,
     MailAcknowledgment,
     MailProgress,
     MailResidual,
 )
-from jarvis.events import Cursor, EventStore, Failure, Observation
+from jarvis.events import Cursor, EventStore, Failure
 from jarvis.gmail_arrivals import (
     GmailArrivalSource,
     eligible_labels,
@@ -119,24 +120,23 @@ class EventPoller:
     async def _commit(
         self,
         cursor: Cursor,
-        progress: MailProgress,
-        observations: tuple[Observation, ...] = (),
+        progress: MailProgress | EmailAdded,
         *,
         complete: bool = False,
         failure: Failure | None = None,
     ) -> Cursor:
         if self._stop is not None and self._stop.is_set():
             raise _NotAdmitted
-        if not await self._store.commit_progress(
+        committed = await self._store.commit_progress(
             cursor,
             progress,
-            observations,
             complete=complete,
             failure=failure,
             partial=self._partial,
-        ):
+        )
+        if committed is None:
             raise _NotAdmitted
-        return replace(cursor, progress=progress)
+        return replace(cursor, progress=committed)
 
     async def _acknowledge(
         self, cursor: Cursor, label: str, *, recovering: bool
@@ -289,13 +289,7 @@ class EventPoller:
                     )
                     if fact is None or await self._store.has_sent_echo(message_id):
                         continue
-                    ready = await self._commit(
-                        cursor,
-                        cursor.progress.with_state(
-                            MailAcknowledgment(message_id=message_id, phase="ready")
-                        ),
-                        (fact,),
-                    )
+                    ready = await self._commit(cursor, fact)
                     cleared = await self._acknowledge(ready, label, recovering=False)
                     if cleared is None:
                         return

@@ -22,7 +22,7 @@ from jarvis.home_pages import DEFAULT_EXPORT
 from jarvis.memory_service import MemoryService
 from jarvis.messages import IngressUnavailable, MessageStore, OwnerControl
 from jarvis.native_runtime import NativeRunOutcome
-from jarvis.ownership import Database
+from jarvis.ownership import OwnedDatabase
 from jarvis.phone import PhoneSlot
 from jarvis.presence import Presence
 from jarvis.proactivity import WorkWakeTimer
@@ -60,7 +60,7 @@ class JarvisService:
         self,
         *,
         settings: Settings,
-        database: Database,
+        database: OwnedDatabase,
         paused: PausedState,
         delivery: FcmSender,
         phone: PhoneSlot,
@@ -204,8 +204,7 @@ class JarvisService:
                 await self._drain()
         finally:
             self.request_shutdown()
-            for task in (timer, delivery, dream):
-                task.cancel()
+            self._database.cancel_between_transactions(timer, delivery, dream)
             results = await asyncio.gather(*tasks, return_exceptions=True)
             try:
                 await self._runner.close()

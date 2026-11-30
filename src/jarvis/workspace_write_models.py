@@ -159,40 +159,6 @@ class Reminder(_StrictModel):
     minutes: Annotated[int, Field(ge=0, le=40_320)]
 
 
-class CalendarWritableEvent(_StrictModel):
-    summary: Annotated[str, Field(max_length=1_024)]
-    description: Annotated[str | None, Field(max_length=16_384)]
-    location: Annotated[str | None, Field(max_length=4_096)]
-    start: EventTime
-    end: EventTime
-    recurrence: Annotated[
-        tuple[Annotated[str, Field(max_length=1_024)], ...],
-        Field(max_length=20),
-    ]
-    use_default_reminders: bool
-    reminders: Annotated[tuple[Reminder, ...], Field(max_length=10)]
-
-    @field_validator("summary")
-    @classmethod
-    def bounded_summary(cls, value: str) -> str:
-        return bounded_utf8(value, 1_024, "event summary")
-
-    @field_validator("description")
-    @classmethod
-    def bounded_description(cls, value: str | None) -> str | None:
-        return None if value is None else bounded_utf8(value, 16_384, "description")
-
-    @field_validator("location")
-    @classmethod
-    def bounded_location(cls, value: str | None) -> str | None:
-        return None if value is None else bounded_utf8(value, 4_096, "location")
-
-    @field_validator("recurrence")
-    @classmethod
-    def bounded_recurrence(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(bounded_utf8(item, 1_024, "recurrence") for item in value)
-
-
 type ResourceId = Annotated[
     str, Field(min_length=1, max_length=1024, pattern=r"^[^\s\x00-\x1f\x7f]+$")
 ]
@@ -219,12 +185,6 @@ class CreateDraft(_StrictModel):
     files: FileList
 
 
-class EventRef(_StrictModel):
-    calendar_id: ResourceId
-    event_id: ResourceId
-    scope: Scope
-
-
 class CalendarChanges(_Changes):
     summary: Annotated[str, Field(max_length=1024)] | None = None
     description: Annotated[str, Field(max_length=16384)] | None = None
@@ -246,53 +206,6 @@ class CalendarChanges(_Changes):
         bounds = {"summary": 1024, "description": 16384, "location": 4096}
         name = str(info.field_name)
         return None if value is None else bounded_utf8(value, bounds[name], name)
-
-
-class CreateEvent(_StrictModel):
-    calendar: ResourceId
-    fields: CalendarWritableEvent
-
-
-class DeleteEvent(_StrictModel):
-    event_ref: EventRef
-
-
-class _Change[Tag: str, Value](_StrictModel):
-    field: Tag
-    value: Value
-
-
-type CalendarFieldChange = Annotated[
-    _Change[Literal["summary"], Annotated[str, Field(max_length=1024)]]
-    | _Change[Literal["description"], Annotated[str, Field(max_length=16_384)] | None]
-    | _Change[Literal["location"], Annotated[str, Field(max_length=4096)] | None]
-    | _Change[Literal["start"], EventTime]
-    | _Change[Literal["end"], EventTime]
-    | _Change[
-        Literal["recurrence"],
-        Annotated[
-            tuple[Annotated[str, Field(max_length=1024)], ...], Field(max_length=20)
-        ],
-    ]
-    | _Change[Literal["use_default_reminders"], StrictBool]
-    | _Change[
-        Literal["reminders"], Annotated[tuple[Reminder, ...], Field(max_length=10)]
-    ],
-    Field(discriminator="field"),
-]
-
-
-class UpdateEvent(_StrictModel):
-    event_ref: EventRef
-    changes: Annotated[
-        tuple[CalendarFieldChange, ...], Field(min_length=1, max_length=10)
-    ]
-
-    @model_validator(mode="after")
-    def unique_changes(self) -> Self:
-        if len({change.field for change in self.changes}) != len(self.changes):
-            raise ValueError("duplicate event change")
-        return self
 
 
 class DraftObservation(DraftRef):

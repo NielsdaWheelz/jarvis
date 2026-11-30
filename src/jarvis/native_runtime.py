@@ -87,6 +87,8 @@ from jarvis.messages import (
     StoredMessage,
     causal_component_ids,
     latest_control,
+    live_waking_input,
+    waking_input_identity,
 )
 from jarvis.native_diagnostics import log_native_failure
 from jarvis.native_journal import (
@@ -224,32 +226,24 @@ class NativeInputs:
             row = (
                 await connection.execute(
                     select(
-                        message.c.role,
-                        message.c.control_kind,
-                        message.c.source_conversation_id,
-                        message.c.request_state,
-                        message.c.processing_parked_at,
+                        live_waking_input,
                         latest_control(self.owner.scope_id)
                         .correlate(None)
                         .scalar_subquery()
                         .label("control"),
-                    ).where(message.c.id == request_ref)
+                    ).where(
+                        message.c.id == request_ref,
+                        message.c.source_conversation_id == self.owner.scope_id,
+                        waking_input_identity,
+                    )
                 )
             ).one_or_none()
-        if (
-            row is None
-            or row.role not in {"owner", "host"}
-            or row.control_kind is not None
-            or row.source_conversation_id != self.owner.scope_id
-        ):
+        if row is None:
             raise NativeDefect("write request_ref is outside delivered live inputs")
         await self.owner.require_current(lineage.permit)
         if row.control == "pause" or self.cancellation.cancelled:
             raise AdmissionClosed("new writes cannot enter after stop")
-        if (
-            row.request_state not in {"pending", "waiting"}
-            or row.processing_parked_at is not None
-        ):
+        if not row.live_waking_input:
             raise NativeDefect("write request_ref is outside delivered live inputs")
 
 

@@ -305,6 +305,16 @@ async def append_waking_input(
     return InboundInsert(stored, inserted=False)
 
 
+waking_input_identity = (
+    message.c.role.in_(("owner", "host")) & message.c.control_kind.is_(None)
+).label("waking_input_identity")
+live_waking_input = (
+    waking_input_identity
+    & message.c.request_state.in_(("pending", "waiting"))
+    & message.c.processing_parked_at.is_(None)
+).label("live_waking_input")
+
+
 def latest_control(scope: str):
     return (
         select(message.c.control_kind)

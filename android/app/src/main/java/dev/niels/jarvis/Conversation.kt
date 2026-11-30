@@ -488,7 +488,8 @@ internal fun MessagePlate(
 ) {
     val read = remember(route) { ReadState<ChatMessage>() }
     val path = "/api/messages/${route.id}"
-    read.load(route to sending, reload) {
+    val polling = history.attending && !sending
+    read.load(route, reload, poll = polling) {
         val epoch = history.authorizationEpoch
         val row = api.read(path)?.let {
             if (it.optString("id") != route.id) throw org.json.JSONException("invalid message response")
@@ -498,9 +499,8 @@ internal fun MessagePlate(
         row
     }
     val row = read.data
-    val speaker = if (row?.owner == true) "you" else "jarvis"
-    Plate("message", row?.let { "$speaker, ${at(it.stamp.at, spoken = true)}" }, LocalDismissPlate.current, keys = {}) {
-        read.status("opening this message")
+    Plate("message", row?.let { "${it.speaker}, ${at(it.stamp.at, spoken = true)}" }, LocalDismissPlate.current, keys = {}) {
+        read.status("opening this message", polled = polling)
         if (read.received && row == null) BasicText("this message is no longer available", style = type.murmur)
         if (row != null) {
             val viewport = remember { ChatViewport() }
@@ -539,8 +539,7 @@ private fun ChatCard(
     val carried = row.id in history.marked
     val ink = inks.ink
     val time = if (detached) at(row.stamp.at) else clock(row.stamp.at)
-    val speaker = if (row.owner) "you" else "jarvis"
-    val prefix = listOfNotNull("new".takeIf { fresh && carried }, speaker, if (detached) at(row.stamp.at, spoken = true) else time, "needs a reply".takeIf { owed }).joinToString(", ")
+    val prefix = listOfNotNull("new".takeIf { fresh && carried }, row.speaker, if (detached) at(row.stamp.at, spoken = true) else time, "needs a reply".takeIf { owed }).joinToString(", ")
     val style = when {
         row.owner -> type.owner
         trace -> type.row.copy(color = inks.faded)
@@ -581,6 +580,7 @@ private fun ChatCard(
                 if (time.contains(' ')) BasicText(time, style = type.caps) else Time(time)
             }
             Column(Modifier.weight(1f).alignByBaseline()) {
+                if (row.systemAuthor) BasicText("system", style = type.murmur)
                 if (markdown.root.firstChild != null || !things) {
                     MessageMarkdown(message, markdown, { follow(it, null) }, direct, style, closingTime.takeUnless { things })
                 }
@@ -619,6 +619,7 @@ private fun ChatCard(
                     }
                     if (closingTime != null) SilentTime(closingTime)
                 }
+                row.systemStatus?.let { BasicText(it, style = type.murmur) }
             }
         }
     }

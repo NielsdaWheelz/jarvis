@@ -55,7 +55,7 @@ LEFT JOIN LATERAL (
              WHERE d.attempt_id = a.id AND d.message_id = m.id)
  AND EXISTS (
      SELECT FROM message n
-     WHERE n.source_conversation_id = m.source_conversation_id AND n.role = 'assistant'
+     WHERE n.source_conversation_id = m.source_conversation_id
        AND n.source = 'native_failure' AND n.processed_at = m.processing_parked_at
        AND n.trace->>'native_attempt_id' = m.trace->>'native_attempt_id'
  )

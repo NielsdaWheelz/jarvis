@@ -758,6 +758,14 @@ function workspaceBlock(block) {
   return group;
 }
 
+const statusLabels = {
+  reply_unpublished: "reply could not be published",
+  processing_paused: "processing paused",
+  delivery_unknown: "delivery unconfirmed",
+  turn_failed: "turn failed",
+  turn_stopped: "turn stopped",
+};
+
 function renderMessage(m, existing) {
   const node = existing || el("article");
   node.id = "msg-" + m.id;
@@ -772,7 +780,9 @@ function renderMessage(m, existing) {
     const clock = stampTime(m.at);
     if (m.source === "native_progress") when.textContent = clock;
     else stampDigits(when, clock);
-    stamp.append(el("strong", m.role === "owner" ? "you" : "jarvis", "sr-only"), when);
+    const system = m.display_author === "system";
+    stamp.append(el("span", system ? "system" : m.role === "owner" ? "you" : "jarvis",
+      system ? "system-author" : "sr-only"), when);
     node.append(stamp);
     Object.assign(node.dataset, { role: m.role, source: m.source, day: localDay });
   }
@@ -843,6 +853,17 @@ function renderMessage(m, existing) {
   if (node.controls) node.controls.replaceWith(controls);
   else node.append(controls);
   node.controls = controls;
+  const status = statusLabels[m.system_status];
+  if (status) {
+    if (!node.systemStatus) {
+      node.systemStatus = el("small", undefined, "system-status secondary");
+      node.append(node.systemStatus);
+    }
+    node.systemStatus.textContent = "system · " + status;
+  } else if (node.systemStatus) {
+    node.systemStatus.remove();
+    node.systemStatus = null;
+  }
   node.dataset.at = m.at;
   node.dataset.order = instant(m.at) + m.id;
   if (!existing) attention.render(node, m);
@@ -1181,6 +1202,7 @@ async function messages(ver, paired) {
     chatToken = paired.chat;
     lastArrivingTerminal = paired.you ? arriving?.id || null : null;
   } else if (arriving) lastArrivingTerminal = arriving.id;
+  const headChanged = latestId && latestId !== latest;
   latest = latestId ?? latest;
   if (initial || visitOpening) {
     const boundary = [...transcript.querySelectorAll("article")].find((node) =>
@@ -1203,7 +1225,7 @@ async function messages(ver, paired) {
       }) || arriving;
       scrollChat(Math.max(before, insetPosition(first)));
     }
-  } else if (follow && !initial && rows.length && chat.clientHeight &&
+  } else if (follow && headChanged && !initial && chat.clientHeight &&
     chat.scrollHeight - before - chat.clientHeight < 48) scrollChat(chat.scrollHeight);
   if (!isDetail(location.pathname)) restoreChatReturn();
   if (arriving) refreshChat(ver, true);

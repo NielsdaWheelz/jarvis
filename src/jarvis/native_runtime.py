@@ -97,7 +97,7 @@ from jarvis.native_journal import (
     PostgresNativeJournal,
     recover_sealed_turn,
 )
-from jarvis.native_protocol import render_terminal
+from jarvis.native_protocol import FINAL_CONTENT_REJECTED, render_terminal
 from jarvis.native_publication import NativeContentDefect, publish_progress
 from jarvis.native_settlement import (
     ProductSettlement,
@@ -978,7 +978,7 @@ async def _settle_native_product(
         return await fail_native_product(
             owner,
             turn,
-            "the final response did not meet its content contract",
+            FINAL_CONTENT_REJECTED,
         )
     try:
         return await commit_product(

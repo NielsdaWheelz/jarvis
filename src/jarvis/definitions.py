@@ -192,9 +192,9 @@ _MAIN_ROLE_INSTRUCTIONS = (
     "a tool acknowledgement records acceptance. a read records an observation. "
     "an unknown result leaves the outcome open. on a write, request_ref names the "
     "delivered event. existing_action_ref reopens that action's receipt. a fresh "
-    "action uses null. a final closes its delivered event by default. input_outcomes "
-    "can name a continuation, wait or stop. source links can refer to a private "
-    "original by its observed item and recorded invocation."
+    "action uses null. a final closes each delivered input it omits from "
+    "input_outcomes. source links can refer to a private original by its observed "
+    "item and recorded invocation."
 )
 
 

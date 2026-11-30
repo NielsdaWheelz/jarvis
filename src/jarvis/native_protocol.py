@@ -33,7 +33,8 @@ type TerminalOutcome = Literal[
 type ConclusionKind = Literal["conversation", "silent"]
 
 NATIVE_REQUEST_SCHEMA = "jarvis-native-request.v9"
-NATIVE_OUTPUT_NAME = "jarvis_home_message_v7"
+NATIVE_OUTPUT_NAME = "jarvis_home_message_v8"
+FINAL_CONTENT_REJECTED = "the final response did not meet its content contract"
 PROGRESS_MAX_BYTES = 2_000
 
 
@@ -157,42 +158,39 @@ class Progress(_Visible[Literal["progress"]]):
         return value
 
 
-class InputOutcome(_StrictModel):
+class InputDisposition(_StrictModel):
     input_id: CanonicalUuid
-    disposition: Literal["complete", "continue", "waiting", "stop"]
-    wait_reason: (
-        Literal["external_reconciliation", "owner_input", "configuration"] | None
-    )
-    action_refs: list[CanonicalUuid]
+    disposition: Literal["complete", "continue", "stop"]
 
-    @model_validator(mode="after")
-    def valid_blocker(self) -> InputOutcome:
-        if len(self.action_refs) != len(set(self.action_refs)):
+
+class InputWait(_StrictModel):
+    input_id: CanonicalUuid
+    disposition: Literal["waiting"]
+    wait_reason: Literal["owner_input", "configuration"]
+
+
+class ExternalReconciliationWait(_StrictModel):
+    input_id: CanonicalUuid
+    disposition: Literal["waiting"]
+    wait_reason: Literal["external_reconciliation"]
+    action_refs: Annotated[
+        list[CanonicalUuid],
+        Field(min_length=1, description="distinct actions this input is waiting on"),
+    ]
+
+    @field_validator("action_refs")
+    @classmethod
+    def unique_refs(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
             raise PydanticCustomError(
                 "jarvis_action_refs_duplicate", "action references must be unique"
             )
-        if self.disposition != "waiting":
-            if self.wait_reason is not None or self.action_refs:
-                raise PydanticCustomError(
-                    "jarvis_nonwaiting_has_blocker",
-                    "nonwaiting disposition has no blocker",
-                )
-        elif self.wait_reason is None:
-            raise PydanticCustomError(
-                "jarvis_waiting_missing_blocker",
-                "waiting disposition requires a blocker",
-            )
-        elif bool(self.action_refs) != (self.wait_reason == "external_reconciliation"):
-            raise PydanticCustomError(
-                "jarvis_blocker_action_refs_mismatch",
-                "action references disagree with the blocker",
-            )
-        return self
+        return value
 
 
 class _Message[ResponseT: _StrictModel](_StrictModel):
     response: ResponseT
-    input_outcomes: list[InputOutcome]
+    input_outcomes: list[InputDisposition | InputWait | ExternalReconciliationWait]
     sources: list[Source]
 
     @model_validator(mode="after")
@@ -207,7 +205,10 @@ class _Message[ResponseT: _StrictModel](_StrictModel):
 
     @property
     def waits_for_owner(self) -> bool:
-        return any(item.wait_reason == "owner_input" for item in self.input_outcomes)
+        return any(
+            isinstance(item, InputWait) and item.wait_reason == "owner_input"
+            for item in self.input_outcomes
+        )
 
     @property
     def has_question(self) -> bool:

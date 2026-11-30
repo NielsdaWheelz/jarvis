@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 MessageRole = Literal["owner", "assistant", "host"]
 OwnerControl = Literal["pause", "resume"]
 ChatRoute = Literal["main", "antigravity_personal"]
+UNPUBLISHED_REPLY_SOURCE = "native_reply_unpublished"
 
 # A capacity refusal retains its origin but only explicit pins steer admission.
 native_retry_pin = case(
@@ -337,7 +338,7 @@ def latest_control(scope: str):
 async def causal_component_ids(
     connection: AsyncConnection, request_ids: tuple[UUID, ...]
 ) -> tuple[UUID, ...]:
-    """Recover complete causal components, including siblings of each input."""
+    """Recover request trees plus the original inputs of a rejected reply event."""
     if not request_ids:
         return ()
     rows = await connection.execute(
@@ -345,8 +346,23 @@ async def causal_component_ids(
         WITH RECURSIVE ancestors AS (
           SELECT id, parent_request_id FROM message WHERE id = ANY(:ids)
           UNION
-          SELECT parent.id, parent.parent_request_id FROM message parent
-          JOIN ancestors child ON child.parent_request_id = parent.id
+          SELECT parent.id, parent.parent_request_id FROM ancestors child
+          JOIN message event ON event.id = child.id
+          LEFT JOIN native_attempt failed ON event.source = :unpublished_reply_source
+            AND failed.id = CASE WHEN event.source = :unpublished_reply_source
+                                 THEN event.source_message_id::uuid END
+            AND failed.conversation_id = event.source_conversation_id
+            AND failed.product_outcome #>> '{followup_input,id}' = event.id::text
+          CROSS JOIN LATERAL (
+            SELECT child.parent_request_id AS id
+            UNION
+            SELECT value::uuid
+            FROM jsonb_array_elements_text(
+              failed.product_outcome #> '{followup_input,affected_input_ids}'
+            )
+          ) edge
+          JOIN message parent ON parent.id = edge.id
+            AND parent.source_conversation_id = event.source_conversation_id
         ), component AS (
           SELECT id FROM ancestors WHERE parent_request_id IS NULL
           UNION
@@ -354,7 +370,10 @@ async def causal_component_ids(
           JOIN component parent ON child.parent_request_id = parent.id
         ) SELECT id FROM component ORDER BY id
         """),
-        {"ids": list(request_ids)},
+        {
+            "ids": list(request_ids),
+            "unpublished_reply_source": UNPUBLISHED_REPLY_SOURCE,
+        },
     )
     return tuple(rows.scalars())
 
@@ -797,7 +816,14 @@ class MessageStore:
                                 agy_chat_turn.c.conversation_id == scope,
                                 agy_chat_turn.c.state.in_(("queued", "prepared")),
                             )
-                            .values(state="settled", result={"status": "cancelled"})
+                            .values(
+                                state="settled",
+                                result={
+                                    "status": "cancelled",
+                                    "response_id": None,
+                                    "input_outcomes": [],
+                                },
+                            )
                             .returning(agy_chat_turn.c.app_turn_id)
                         )
                     )

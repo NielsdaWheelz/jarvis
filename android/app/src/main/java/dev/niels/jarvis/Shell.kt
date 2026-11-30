@@ -418,7 +418,7 @@ internal fun Plate(
         }.background(inks.leaf).semantics { paneTitle = title }) {
             Line()
             Column(Modifier.fillMaxWidth().weight(1f), content = content)
-            LocalProblem.current.value?.let { FootStatus(it, Gutter) }
+            LocalProblem.current.value?.let { FootStatus(it) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = keys)
         }
     }

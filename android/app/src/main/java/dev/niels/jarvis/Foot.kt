@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
@@ -65,7 +64,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.util.UUID
@@ -111,8 +109,6 @@ internal fun Foot(
     val composerProblem = refused ?: drafts.problem ?: "message or files are too large.".takeIf {
         words.toByteArray(Charsets.UTF_8).size > TextLimit
     }
-    // the stream's text edge (Conversation.kt's 24dp list padding), so the field's words stand on the turn's axis.
-    val axis = 24.dp + ownerAxis()
     var reached by rememberSaveable { mutableStateOf(listOf<String>()) }
 
     fun keepWords() {
@@ -216,7 +212,7 @@ internal fun Foot(
         contents = listOf(
             {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                    (problem ?: history.writeProblem)?.let { FootStatus(it, Gutter) }
+                    (problem ?: history.writeProblem)?.let { FootStatus(it) }
                     if (!history.latest.authorityLost) {
                         val controlWords = pendingControl?.second?.wire
                         val feedback = when {
@@ -224,11 +220,11 @@ internal fun Foot(
                             sendingControl -> "sending $controlWords…"
                             else -> "$controlWords receipt unavailable."
                         }
-                        feedback?.let { FootStatus(it, Gutter) }
+                        feedback?.let { FootStatus(it) }
                     }
                     if (!history.latest.authorityLost && page == Page.Conversation && !keyboardUp) Docket(talk, reached) { reached = it }
                     if (draft != null && draft.files.isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = axis, end = 16.dp),
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = Gutter, end = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             for (file in draft.files) key(draft.id, file.slot) {
                                 val thumbnail by produceState<Bitmap?>(null, file.sha256) {
@@ -257,7 +253,7 @@ internal fun Foot(
                     val bound = draft?.ref
                     val next = asking
                     if (!updateRequired && next != null && bound != null) {
-                        Column(Modifier.padding(start = axis, end = 16.dp)) {
+                        Column(Modifier.padding(start = Gutter, end = 16.dp)) {
                             BasicText("move these words from ${referenceTitle(bound, api, reload)} to ${referenceTitle(next, api, reload)}?", style = type.murmur)
                             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                                 WordButton("move", {
@@ -269,7 +265,7 @@ internal fun Foot(
                         }
                     } else if (bound != null) {
                         val title = referenceTitle(bound, api, reload)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = axis, end = 4.dp),
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = Gutter, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Hanging(Mark.About, rowStyle, Modifier.weight(1f).clearAndSetSemantics { contentDescription = "about $title" }) {
                                 BasicText(title, style = rowStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -277,9 +273,9 @@ internal fun Foot(
                             if (!updateRequired && !drafts.locked) SortButton(Sort.Remove, "stop writing about $title", { drafts.reference(null) }, size = SortSize.InRow)
                         }
                     }
-                    composerProblem?.let { FootStatus(it, axis) }
+                    composerProblem?.let { FootStatus(it) }
                     when {
-                        confirmDiscard && !updateRequired -> Column(Modifier.padding(start = axis, end = 16.dp)) {
+                        confirmDiscard && !updateRequired -> Column(Modifier.padding(start = Gutter, end = 16.dp)) {
                             BasicText("discard these words? a send that did arrive stays in the conversation.", style = type.murmur)
                             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                                 WordButton("keep", ::keepWords)
@@ -294,9 +290,9 @@ internal fun Foot(
                             ReceiptCheck.Checking -> "checking whether your message arrived…"
                             ReceiptCheck.Unavailable -> "could not check whether your message arrived"
                             ReceiptCheck.Missing -> ReceiptUnknown
-                        }, axis)
-                        sending && sendingWords -> FootStatus("sending…", axis)
-                        drafts.copying > 0 -> FootStatus("adding files", axis)
+                        })
+                        sending && sendingWords -> FootStatus("sending…")
+                        drafts.copying > 0 -> FootStatus("adding files")
                     }
                 }
             },
@@ -304,22 +300,21 @@ internal fun Foot(
                 if (draft != null) Column(Modifier.fillMaxWidth()) {
                     Line(ink = if (fieldFocused && !drafts.locked) inks.ink else inks.rule,
                         weight = if (fieldFocused && !drafts.locked) 2.dp else 1.dp)
-                    Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.width(axis), contentAlignment = Alignment.CenterStart) {
-                            val control = offeredControl()
-                            if (control != null && !history.latest.authorityLost) {
-                                val retry = pendingControl != null && !sendingControl
-                                SortButton(
-                                    when {
-                                        retry -> Sort.Again
-                                        control == OwnerControl.PAUSE -> Sort.Pause
-                                        else -> Sort.Resume
-                                    },
-                                    if (retry) "retry ${control.wire}" else control.wire,
-                                    { sendControl(control) },
-                                    enabled = !sendingControl,
-                                )
-                            }
+                    val control = if (history.latest.authorityLost) null else offeredControl()
+                    Row(Modifier.fillMaxWidth().padding(start = if (control == null) Gutter else 0.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (control != null) {
+                            val retry = pendingControl != null && !sendingControl
+                            SortButton(
+                                when {
+                                    retry -> Sort.Again
+                                    control == OwnerControl.PAUSE -> Sort.Pause
+                                    else -> Sort.Resume
+                                },
+                                if (retry) "retry ${control.wire}" else control.wire,
+                                { sendControl(control) },
+                                enabled = !sendingControl,
+                            )
                         }
                         val hand = type.owner
                         if (updateRequired) {
@@ -421,8 +416,8 @@ internal fun Foot(
 }
 
 @Composable
-internal fun FootStatus(words: String, start: Dp) {
-    BasicText(words, Modifier.padding(start = start, end = 16.dp, top = 4.dp, bottom = 4.dp)
+internal fun FootStatus(words: String) {
+    BasicText(words, Modifier.padding(start = Gutter, end = 16.dp, top = 4.dp, bottom = 4.dp)
         .semantics { liveRegion = LiveRegionMode.Polite }, type.murmur)
 }
 

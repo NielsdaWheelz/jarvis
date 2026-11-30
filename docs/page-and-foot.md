@@ -158,10 +158,10 @@ an owner control.
    goes to the next new reply (paging older as today), else to the live edge,
    and the same act is a custom accessibility action (a selected tab has no
    click for a screen reader).
-2. composer: the field, `add`, `send`, and owner control in the field's
-   reserved leading gutter. the field starts on the shared axis, with typed
-   and held words in hand and a faded placeholder. the crossing is a
-   straight lift. sending makes the field read-only in faded ink. after
+2. composer: the field starts at the page margin or directly after a visible
+   owner control. it uses the remaining width up to `add` and `send`.
+   typed and held words use hand. the placeholder is faded.
+   sending makes the field read-only in faded ink. after
    10s `remove` appears, spoken "stop waiting". a held send shows its status,
    `send` (enabled only when the receipt check says missing) and `remove`
    (asks "discard these words?" with keep / discard). the draft protocol
@@ -174,9 +174,8 @@ an owner control.
 5. status words: "could not save shown messages", a failed hand-off outside,
    or an owner control's outcome. status words are read-only.
 
-**owner control.** integration puts the 24dp icon in the field's reserved
-leading gutter, in a 48dp hit box centred 24dp from the leading edge in
-the common layout. it is reachable on each leaf, including with the
+**owner control.** when offered, the 24dp icon occupies a 48dp hit box at
+the leading edge of the composer. it is reachable on each leaf with the
 keyboard up. a plate covers the entire foot, including its semantics.
 fresh presence offers `pause` when unpaused or `resume` when paused. an
 unresolved control offers `retry pause` or `retry resume` by its saved intent,
@@ -599,9 +598,9 @@ emulator, fixtures (units in brackets):
     cormorant, `Workspace.kt` and `WorkspaceTapActivity` are gone; every
     `Sort` has a §8 row; former consent and block remedy tests are gone.
 24. [A paper] antiphon (ruling 13), at font scales 1.0, 1.3 and 2.0:
-    the turn, field and held draft use hand on the same measured axis;
-    the placeholder and in-flight draft are faded. the turn's time is
-    on the first baseline in the margin, and a textless turn starts its
+    the turn, field and held draft use hand. only the posted turn reserves
+    space for its time. the placeholder and in-flight draft are faded. the
+    turn's time is on the first baseline in the margin, and a textless turn starts its
     handles there. reply and notice end with time; a trace draws no time
     and keeps it in speech. stock backs the entire notice out to both
     edges, handles, code and tables. pasted or quoted blocks in a turn

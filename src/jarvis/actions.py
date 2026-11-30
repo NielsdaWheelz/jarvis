@@ -527,21 +527,16 @@ class ActionStore:
                 await check_admitted(connection)
             return stored
 
-    async def accepted_actions(self, request_id: UUID) -> tuple[StoredAction, ...]:
+    async def action_in_component(
+        self, request_id: UUID, action_id: UUID
+    ) -> StoredAction | None:
         async with self.engine.connect() as connection:
             ids = await causal_component_ids(connection, (request_id,))
-            rows = (
-                (
-                    await connection.execute(
-                        select(action)
-                        .where(action.c.origin_message_id.in_(ids))
-                        .order_by(action.c.created_at, action.c.id)
-                    )
-                )
-                .mappings()
-                .all()
+            query = select(action).where(
+                action.c.id == action_id, action.c.origin_message_id.in_(ids)
             )
-        return tuple(map(_stored_action, rows))
+            row = (await connection.execute(query)).mappings().one_or_none()
+        return None if row is None else _stored_action(row)
 
     async def get(
         self, action_id: UUID, *, source_conversation_id: str | None = None

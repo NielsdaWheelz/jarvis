@@ -384,14 +384,14 @@ class ResolutionInsert:
     inserted: bool
 
 
-def _workspace_effect_target(effect: FrozenWorkspaceWrite) -> str:
+def _workspace_effect_targets(effect: FrozenWorkspaceWrite) -> set[str]:
     write = effect.effect
     if isinstance(write, FrozenCompose) and write.old is not None:
-        return f"gmail:{write.old.draft_id}"
+        return {f"gmail:{write.old.draft_id}"}
     if isinstance(write, FrozenDriveRevise | FrozenDocsUpdate):
-        return f"drive:{write.id}"
+        return {f"drive:{write.id}"}
     if isinstance(write, FrozenCalendar) and write.event_id is not None:
-        return f"calendar:{write.event_id}"
+        return {f"calendar:{write.event_id}"}
     if isinstance(write, FrozenCatalogWrite):
         arguments = write.arguments()
         names = {
@@ -402,13 +402,25 @@ def _workspace_effect_target(effect: FrozenWorkspaceWrite) -> str:
             "sheets": ("spreadsheetId",),
         }[write.product]
         product = "drive" if write.product in ("docs", "sheets") else write.product
+        targets: set[str] = set()
         for name in names:
             if isinstance(identifier := arguments.get(name), str) and identifier:
-                return f"{product}:{identifier}"
+                targets.add(f"{product}:{identifier}")
+                break
+        # A copy reads its source and creates a distinct destination.
+        if (
+            write.product == "drive"
+            and write.name in ("create_file", "copy_file")
+            and isinstance(destination := arguments.get("pregeneratedId"), str)
+            and destination
+        ):
+            targets.add(f"drive:{destination}")
+        if targets:
+            return targets
         target = [write.product, write.name, arguments]
     else:
         target = write.model_dump(mode="json", exclude={"editor"})
-    return hashlib.sha256(canonical_json_bytes(target)).hexdigest()
+    return {hashlib.sha256(canonical_json_bytes(target)).hexdigest()}
 
 
 class ActionStore:
@@ -480,12 +492,11 @@ class ActionStore:
                         )
                     )
                 ).mappings()
-                target = _workspace_effect_target(frozen)
+                targets = _workspace_effect_targets(frozen)
                 for previous in candidates:
                     original = _stored_action(previous).workspace_effect
-                    if (
-                        original is not None
-                        and _workspace_effect_target(original) == target
+                    if original is not None and not targets.isdisjoint(
+                        _workspace_effect_targets(original)
                     ):
                         raise WorkspaceError("uncertain", known_no_effect=True)
             row = (

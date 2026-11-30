@@ -90,7 +90,11 @@ class MemoryToolDispatcher:
             raise ToolDispatchDefect("memory read dispatch failed") from exc
         if result["type"] == "Success":
             output = cast(dict[str, Any], result["value"])
-            for row in output.get("records", ()):
+            window = output.get("window")
+            records = (
+                window["records"] if window is not None else output.get("records", ())
+            )
+            for row in records:
                 if "error" not in row:
                     reference = RecordReference.model_validate_json(
                         canonical_json_bytes(
@@ -102,7 +106,7 @@ class MemoryToolDispatcher:
                 page_type = ViewPage if tool_id == MEMORY_VIEW_SPEC.id else ZoomResult
                 page = page_type.model_validate_json(canonical_json_bytes(output))
                 for node in page.nodes:
-                    self._references[node.reference_for(page.generation)] = None
+                    self._references[node.reference] = None
             else:
                 page = None
             if isinstance(page, ViewPage):

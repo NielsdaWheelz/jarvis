@@ -41,13 +41,31 @@ def publish(path, data, mode=0o600, owner=0, group=0):
 
 
 def service_account(name):
-    subprocess.run(
-        ["systemd-sysusers", "-"],
-        input=f"g {name}\nu {name} - - /nonexistent /usr/sbin/nologin\n",
-        text=True,
-        check=True,
-    )
-    return grp.getgrnam(name), pwd.getpwnam(name)
+    try:
+        group = grp.getgrnam(name)
+    except KeyError:
+        subprocess.run(["groupadd", "--system", name], check=True)
+        group = grp.getgrnam(name)
+    try:
+        user = pwd.getpwnam(name)
+    except KeyError:
+        subprocess.run(
+            [
+                "useradd",
+                "--system",
+                "--gid",
+                name,
+                "--home-dir",
+                "/nonexistent",
+                "--no-create-home",
+                "--shell",
+                "/usr/sbin/nologin",
+                name,
+            ],
+            check=True,
+        )
+        user = pwd.getpwnam(name)
+    return group, user
 
 
 def memory_identity():

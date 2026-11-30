@@ -888,28 +888,52 @@ class Token(Closed):
             if size > GOOGLE_OUTPUT_BYTES:
                 break
             sizes.append(size)
-        terminal: R | None = None
-        for count in reversed(range(1, len(sizes))):
-            end = self.offset + count
-            advance, why = None, reason
-            if end < len(items):
+
+        def finish(end: int, advance: Resume | None, why: str | None) -> R:
+            return frame(end, advance, why).model_copy(
+                update={"items": items[self.offset : end]}
+            )
+
+        end = self.offset + len(sizes) - 1
+        if end == len(items):
+            page = frame(end, None, reason)
+            if _page_size(page) + sizes[-1] <= GOOGLE_OUTPUT_BYTES:
+                return page.model_copy(update={"items": items[self.offset :]})
+            if end == self.offset:
+                raise WorkspaceError("partial")
+            end -= 1
+
+        # All positive local prefixes share coverage and selection. Within a
+        # decimal width their base64 cursors also have exactly the same length.
+        # Measure one real frame per width, even when omissions are extensive.
+        terminal = None
+        previous_width = 0
+        budget = 0
+        resumable = False
+        for stop in range(end, self.offset, -1):
+            width = len(str(stop))
+            if width != previous_width:
                 if digest is None:
                     digest = _digest(data)
-                suffix = self.model_copy(update={"offset": end, "page_digest": digest})
+                suffix = self.model_copy(update={"offset": stop, "page_digest": digest})
                 try:
                     advance = Resume(cursor=suffix.encode())
                 except ValueError:
-                    why = "continuation_size_limit"
-            page = frame(end, advance, why)
-            if _page_size(page) + sizes[count] <= GOOGLE_OUTPUT_BYTES:
-                result = page.model_copy(update={"items": items[self.offset : end]})
-                if end == len(items) or advance is not None:
-                    return result
-                # A shorter offset can still fit the independent cursor bound.
+                    advance = None
+                resumable = advance is not None
+                why = reason if resumable else "continuation_size_limit"
+                budget = GOOGLE_OUTPUT_BYTES - _page_size(frame(stop, advance, why))
+                previous_width = width
+            if sizes[stop - self.offset] <= budget:
+                if resumable:
+                    suffix = self.model_copy(
+                        update={"offset": stop, "page_digest": digest}
+                    )
+                    return finish(stop, Resume(cursor=suffix.encode()), reason)
                 if terminal is None:
-                    terminal = result
+                    terminal = stop
         if terminal is not None:
-            return terminal
+            return finish(terminal, None, "continuation_size_limit")
         if self.offset < len(items):
             reason = "item_exceeds_result_limit"
         return _bounded_page(frame(self.offset, None, reason))

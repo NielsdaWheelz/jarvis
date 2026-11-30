@@ -78,6 +78,16 @@ class MailProgress(_Closed):
             raise ValueError("unsettled mail cannot have a completed scan")
         return self
 
+    def with_state(
+        self, state: MailAcknowledgment | MailResidual | None
+    ) -> MailProgress:
+        ack, residual = (
+            (None, state) if isinstance(state, MailResidual) else (state, None)
+        )
+        return MailProgress(
+            grant_id=self.grant_id, label_id=self.label_id, ack=ack, residual=residual
+        )
+
 
 class SourceError(_Closed):
     episode_id: UUID

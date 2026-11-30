@@ -13,7 +13,6 @@ from llm_tools import (
     PolicyEpoch,
     PromptDocument,
     ReplayPolicy,
-    ToolBinding,
     ToolEffect,
     ToolFamily,
     ToolId,
@@ -290,16 +289,17 @@ def workspace_implementation(tool: ToolId) -> str:
     return WORKSPACE_WRITE_IMPLEMENTATION
 
 
-def _workspace_binding(
+def workspace_write_family(
+    reads: ToolFamily,
     spec: ToolSpec[Any, Any, Any],
     writes: WorkspaceWrites,
-) -> ToolBinding[Any, Any, Any]:
+) -> ToolFamily:
     async def execute(
         value: BaseModel, context: ExecutionContext
     ) -> HandlerSuccess[Any]:
         return await execute_workspace_write(writes, context)
 
-    return request_binding(
+    write = request_binding(
         spec=spec,
         handler=execute,
         replay_policy=ReplayPolicy.BilledOnce,
@@ -307,19 +307,6 @@ def _workspace_binding(
         policy_epoch=PolicyEpoch("jarvis-workspace-main-v2"),
         policy_inputs={"action_max_attempts": 1},
     )
-
-
-def gmail_write_family(writes: WorkspaceWrites) -> ToolFamily:
     return ToolFamily(
-        "gmail",
-        (GMAIL_CREATE_DRAFT_SPEC,),
-        (_workspace_binding(GMAIL_CREATE_DRAFT_SPEC, writes),),
-    )
-
-
-def catalog_write_family(writes: WorkspaceWrites) -> ToolFamily:
-    return ToolFamily(
-        "workspace",
-        (CATALOG_WRITE_SPEC,),
-        (_workspace_binding(CATALOG_WRITE_SPEC, writes),),
+        reads.namespace, (*reads.declarations, spec), (*reads.bindings, write)
     )

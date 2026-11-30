@@ -12,7 +12,6 @@ from llm_tools import (
     BraveSearchProvider,
     SafeWebReader,
     ToolCatalog,
-    ToolFamily,
     Unavailable,
     WebSearchInput,
     WebSearchPolicy,
@@ -58,8 +57,9 @@ from jarvis.workspace_reads import (
 from jarvis.workspace_write_models import DraftEditorStamp
 from jarvis.workspace_writes import WorkspaceWrites
 from jarvis.write_tools import (
-    catalog_write_family,
-    gmail_write_family,
+    CATALOG_WRITE_SPEC,
+    GMAIL_CREATE_DRAFT_SPEC,
+    workspace_write_family,
 )
 
 
@@ -162,9 +162,7 @@ def build_tool_composition(
         editor_stamp=draft_stamp,
     )
     gmail_reads, calendar_reads, drive_reads = workspace_read_families(google_read)
-    gmail_writes = gmail_write_family(workspace_writes)
     native_reads = catalog_reads(workspace, google_read.grant_id, workspace_access)
-    native_writes = catalog_write_family(workspace_writes)
     maps = MapsReadConnector(
         client=maps_http,
         api_key=settings.maps_api_key.get_secret_value(),
@@ -178,17 +176,10 @@ def build_tool_composition(
     catalog = ToolCatalog.compose(
         (
             agent_family(agents),
-            *(
-                ToolFamily(
-                    reads.namespace,
-                    reads.declarations + writes.declarations,
-                    reads.bindings + writes.bindings,
-                )
-                for reads, writes in (
-                    (gmail_reads, gmail_writes),
-                    (native_reads, native_writes),
-                )
+            workspace_write_family(
+                gmail_reads, GMAIL_CREATE_DRAFT_SPEC, workspace_writes
             ),
+            workspace_write_family(native_reads, CATALOG_WRITE_SPEC, workspace_writes),
             calendar_reads,
             drive_reads,
             maps_family(maps),

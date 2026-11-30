@@ -241,7 +241,7 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     const snapshot = { depth: 0, rows: new Map(), next: null, partial: false };
     view.list = snapshot;
     controls(selector, folder, ref.subject);
-    if (folder) page.append(attachButton(
+    if (folder?.can_attach === true) page.append(attachButton(
       () => ({ kind: "drive_file", subject: ref.subject, id: folder.id }), folder.name,
     ));
     const title = folder?.name || (selector.q ? "search results" : selector.recent ? "recent" : "my drive");
@@ -383,8 +383,9 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     const copied = el("span");
     copied.setAttribute("role", "status");
     let attachRef = { kind: "drive_file", subject: ref.subject, id: ref.id };
-    tools.append(official("open in drive", item.url),
-      attachButton(() => attachRef, item.name),
+    tools.append(official("open in drive", item.url));
+    if (item.can_attach === true) tools.append(attachButton(() => attachRef, item.name));
+    tools.append(
       button(ref.page ? "copy page link" : "copy file link", async () => {
         const path = drivePath(ref);
         try {

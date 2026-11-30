@@ -338,38 +338,6 @@ class DriveSourceFile:
     sha256: str
 
 
-class SubmissionSource(_StrictModel):
-    submission_id: UUID
-
-
-class GmailPartSource(_StrictModel):
-    gmail_observation: MailObservation
-    part_selector: GoogleId
-
-    @model_validator(mode="after")
-    def observed(self) -> Self:
-        if self.part_selector not in self.gmail_observation.file_selectors:
-            raise ValueError("gmail part needs its observed selector")
-        return self
-
-
-class NativePublicationSource(_StrictModel):
-    native_file_id: UUID
-    manifest_sha256: Sha256
-
-
-class DriveTextSource(_StrictModel):
-    text: str
-    format: Literal["doc", "markdown", "plain"] = "doc"
-
-
-class DriveNewSource(_StrictModel):
-    new_type: Literal["folder", "doc", "sheet", "slides"]
-
-
-type DriveBinarySource = SubmissionSource | GmailPartSource | NativePublicationSource
-
-
 class DriveCreateSource(_StrictModel):
     """Closed source objects are portable through the tool-schema compiler."""
 
@@ -382,39 +350,25 @@ class DriveCreateSource(_StrictModel):
     format: Literal["doc", "markdown", "plain"] | None = None
     new_type: Literal["folder", "doc", "sheet", "slides"] | None = None
 
-    @property
-    def value(self) -> DriveBinarySource | DriveTextSource | DriveNewSource:
+    @model_validator(mode="after")
+    def selected(self) -> Self:
         fields = {
             name for name in type(self).model_fields if getattr(self, name) is not None
         }
-        if fields == {"submission_id"} and self.submission_id is not None:
-            return SubmissionSource(submission_id=self.submission_id)
-        if fields == {"gmail_observation", "part_selector"} and (
-            self.gmail_observation is not None and self.part_selector is not None
+        if fields not in (
+            {"submission_id"},
+            {"gmail_observation", "part_selector"},
+            {"native_file_id", "manifest_sha256"},
+            {"text"},
+            {"text", "format"},
+            {"new_type"},
         ):
-            return GmailPartSource(
-                gmail_observation=self.gmail_observation,
-                part_selector=self.part_selector,
-            )
-        if fields == {"native_file_id", "manifest_sha256"} and (
-            self.native_file_id is not None and self.manifest_sha256 is not None
+            raise ValueError("exactly one drive source is required")
+        if (
+            self.gmail_observation is not None
+            and self.part_selector not in self.gmail_observation.file_selectors
         ):
-            return NativePublicationSource(
-                native_file_id=self.native_file_id,
-                manifest_sha256=self.manifest_sha256,
-            )
-        if self.text is not None and (
-            fields == {"text"}
-            or (fields == {"text", "format"} and self.format is not None)
-        ):
-            return DriveTextSource(text=self.text, format=self.format or "doc")
-        if fields == {"new_type"} and self.new_type is not None:
-            return DriveNewSource(new_type=self.new_type)
-        raise ValueError("exactly one drive source is required")
-
-    @model_validator(mode="after")
-    def selected(self) -> Self:
-        _ = self.value
+            raise ValueError("gmail part needs its observed selector")
         return self
 
 
@@ -437,9 +391,8 @@ class DriveRevise(_StrictModel):
 
     @model_validator(mode="after")
     def blob_source(self) -> Self:
-        selected = self.source.value
-        if isinstance(selected, DriveNewSource) or (
-            isinstance(selected, DriveTextSource) and selected.format == "doc"
+        if self.source.new_type is not None or (
+            self.source.text is not None and self.source.format in (None, "doc")
         ):
             raise ValueError(
                 "provide a file or plain/markdown source for a blob revision"

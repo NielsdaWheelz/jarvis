@@ -916,8 +916,6 @@ def main():
     inspect_mode = inspect_cmd.add_mutually_exclusive_group()
     inspect_mode.add_argument("--idle", action="store_true")
     inspect_mode.add_argument("--online", action="store_true")
-    guards_cmd = commands.add_parser("install-guards")
-    guards_cmd.add_argument("units", type=unit_names)
     serving_cmd = commands.add_parser("verify-serving")
     serving_cmd.add_argument("commit", type=commit_sha)
     serving_cmd.add_argument("units", type=unit_names)
@@ -957,9 +955,6 @@ def main():
     command = args.command
     if command == "inspect-database":
         inspect_database(args.idle, args.online)
-    elif command == "install-guards":
-        require(not (STATE / "held").exists(), "another deployment hold exists")
-        guard_units(args.units, install=True)
     elif command == "verify-serving":
         verify_serving(args.units, args.commit)
     elif command == "agent-client-source":

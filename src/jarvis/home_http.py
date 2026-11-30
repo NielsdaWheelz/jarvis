@@ -505,13 +505,11 @@ def create_home_app(
         snapshot = await run_in_threadpool(catalog.snapshot)
         return {"view": snapshot.home()}
 
-    async def artifacts() -> dict[str, Any]:
-        snapshot = await run_in_threadpool(catalog.snapshot)
-        return {"items": snapshot.listing(), "timezone": owner_timezone}
+    def artifacts() -> dict[str, Any]:
+        return {"items": catalog.snapshot().listing(), "timezone": owner_timezone}
 
-    async def artifact(slug: str) -> dict[str, Any]:
-        snapshot = await run_in_threadpool(catalog.snapshot)
-        item = snapshot.work(slug)
+    def artifact(slug: str) -> dict[str, Any]:
+        item = catalog.snapshot().work(slug)
         if item is None:
             raise HTTPException(404)
         return {**item, "timezone": owner_timezone}

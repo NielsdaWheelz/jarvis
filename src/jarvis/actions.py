@@ -331,10 +331,7 @@ class ActionStore:
                     raise ActionPersistenceDefect(
                         "workspace preparation belongs to another action"
                     )
-                if workspace_grant is None or (frozen.grant_id, frozen.account) != (
-                    workspace_grant.grant_id,
-                    workspace_grant.account,
-                ):
+                if workspace_grant is None or not frozen.issued_by(workspace_grant):
                     raise ActionPersistenceDefect(
                         "workspace action lacks its issuing grant"
                     )
@@ -344,7 +341,6 @@ class ActionStore:
                         .join(message, message.c.id == action.c.origin_message_id)
                         .outerjoin(
                             workspace_grant_subject,
-                            workspace_action_grant,
                             workspace_grant_subject.c.grant_id
                             == workspace_action_grant,
                         )

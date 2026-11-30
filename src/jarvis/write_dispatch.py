@@ -384,12 +384,10 @@ class WriteToolDispatcher:
                             before_send=before_prepare,
                         )
                 prepare_attempts, prepare_seconds = meter.attempts, meter.elapsed
-                if (frozen.action_id, frozen.tool, frozen.grant_id, frozen.account) != (
+                if (frozen.action_id, frozen.tool) != (
                     action_id,
                     tool_id,
-                    grant.grant_id,
-                    grant.account,
-                ):
+                ) or not frozen.issued_by(grant):
                     raise ToolDispatchDefect(
                         "workspace preparation changed its action identity"
                     )

@@ -36,6 +36,7 @@ from jarvis.mail_files import (
 )
 from jarvis.read_tools import GoogleId
 from jarvis.workspace_catalog import CHUNK_BYTES, NativeCall
+from jarvis.workspace_enrollment import WorkspaceEnrollment
 
 
 def bounded_utf8(value: str, maximum: int, name: str) -> str:
@@ -469,6 +470,14 @@ class FrozenWorkspaceWrite(ClosedModel):
         | FrozenCatalogWrite,
         Field(discriminator="tool"),
     ]
+
+    def issued_by(self, grant: WorkspaceEnrollment) -> bool:
+        account = (
+            Mailbox(name=None, address=grant.account).address
+            if isinstance(self.effect, FrozenCompose)
+            else grant.account
+        )
+        return self.grant_id == grant.grant_id and self.account == account
 
     @property
     def tool(self) -> str:

@@ -54,7 +54,7 @@ from provider_runtime.agent_runtime import (
     NativeTerminalEvidence,
     OutputSchemaMismatch,
 )
-from sqlalchemy import case, func, or_, select, true, update
+from sqlalchemy import case, exists, func, or_, select, true, update
 from sqlalchemy import text as sql_text
 from universal_memory import MemoryError, render_ready_view
 
@@ -190,25 +190,27 @@ class NativeInputs:
 
     async def poll(self, request: NativeRequest, through_checkpoint: Checkpoint | None):
         del through_checkpoint
-        if self.cancellation.cancelled or await self.store.paused(self.owner.scope_id):
+        if self.cancellation.cancelled:
             return Preempt("owner_stop")
+        fenced = exists().where(
+            native_attempt.c.id == UUID(request.attempt_id),
+            or_(
+                native_attempt.c.owner_epoch != str(self.owner.token),
+                native_attempt.c.fenced_at.is_not(None),
+            ),
+        )
         async with self.owner.database.connect() as connection:
-            attempt = (
-                (
-                    await connection.execute(
-                        select(
-                            native_attempt.c.owner_epoch, native_attempt.c.fenced_at
-                        ).where(native_attempt.c.id == UUID(request.attempt_id))
+            control, stale = (
+                await connection.execute(
+                    select(
+                        latest_control(self.owner.scope_id).scalar_subquery(), fenced
                     )
                 )
-                .mappings()
-                .one_or_none()
-            )
-            if attempt is not None and (
-                attempt["owner_epoch"] != str(self.owner.token)
-                or attempt["fenced_at"] is not None
-            ):
-                return Preempt("owner_fenced")
+            ).one()
+        if control == "pause":
+            return Preempt("owner_stop")
+        if stale:
+            return Preempt("owner_fenced")
         return NoNewInput()
 
     async def require_live_request(

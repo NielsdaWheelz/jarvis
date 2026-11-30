@@ -1,6 +1,7 @@
 package dev.niels.jarvis
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -122,6 +123,7 @@ internal class PhoneNotices private constructor(private val context: Context) {
     private var foreground: Boolean? = null
     private var visibility = 0L
     private val postingReplies = mutableSetOf<String>()
+    private var requestedGroupCount: Int? = null
     private var revision = 0L
     private val groupHandler = Handler(Looper.getMainLooper())
     private val reconcileGroup = Runnable { settleGroup() }
@@ -157,7 +159,7 @@ internal class PhoneNotices private constructor(private val context: Context) {
             post(id, (stored as String).substringBefore(' '))
             held.edit().remove(id).apply()
         }
-        if (waiting.isNotEmpty()) updateGroup(replyTags().size)
+        if (waiting.isNotEmpty()) updateGroup()
     }
 
     @Synchronized
@@ -181,7 +183,7 @@ internal class PhoneNotices private constructor(private val context: Context) {
             if (held.edit().putString(id, kind).commit()) return
         }
         post(id, kind)
-        if (kind == REPLY) updateGroup(replyTags().size)
+        if (kind == REPLY) updateGroup()
     }
 
     @Synchronized
@@ -195,7 +197,7 @@ internal class PhoneNotices private constructor(private val context: Context) {
     fun sweep(snapshot: BeforeRead, page: ChatPage) {
         val previous = snapshot.active.associateBy { it.tag }
         val active = manager.activeNotifications.associateBy { it.tag }
-        val replies = replyTags()
+        val cancelledReplies = mutableSetOf<String>()
         val shown = page.messages.filter { it.tracked && it.id !in page.new }
         confirmHeld(snapshot.revision, shown.map { it.id })
         for (message in shown) {
@@ -205,10 +207,11 @@ internal class PhoneNotices private constructor(private val context: Context) {
             val kind = notice.notification.channelId
             if (kind == REPLY || (kind == QUESTION && message.id !in page.owed)) {
                 manager.cancel(tag, notice.id)
-                if (replies.remove(tag)) reconcileGroupAfterQueue()
+                if (kind == REPLY) cancelledReplies.add(tag)
             }
         }
-        updateGroup(replies.size)
+        if (cancelledReplies.isNotEmpty()) reconcileGroupAfterQueue()
+        updateGroup(active.values, cancelledReplies)
     }
 
     private fun post(id: String, kind: String) {
@@ -234,22 +237,11 @@ internal class PhoneNotices private constructor(private val context: Context) {
         groupHandler.postDelayed(reconcileGroup, 250)
     }
 
-    private fun replyTags(): MutableSet<String> {
-        val active = manager.activeNotifications.filter {
-            it.notification.channelId == REPLY && it.notification.group == ReplyGroup && it.tag != ReplyGroup
-        }.mapTo(mutableSetOf()) { it.tag }
-        // Android can cancel children with their summary. Account for queued posts
-        // until the manager acknowledges them as active.
-        postingReplies.removeAll(active)
-        return active
-    }
-
     @Synchronized
     private fun settleGroup() {
-        val active = replyTags()
         // A blocked or rate-limited post may never be acknowledged. Don't invent
         // a count or cancel an apparently empty group based on that uncertainty.
-        updateGroup(active.size)
+        updateGroup()
         postingReplies.clear()
     }
 
@@ -259,22 +251,37 @@ internal class PhoneNotices private constructor(private val context: Context) {
         updateGroup()
     }
 
-    @Synchronized
-    private fun updateGroup() = updateGroup(replyTags().size)
-
-    private fun updateGroup(count: Int) {
+    private fun updateGroup(
+        active: Collection<StatusBarNotification> = manager.activeNotifications.asList(),
+        cancelled: Set<String> = emptySet(),
+    ) {
+        val replies = active.filter {
+            it.notification.channelId == REPLY && it.notification.group == ReplyGroup && it.tag != ReplyGroup
+        }.mapTo(mutableSetOf()) { it.tag }
+        postingReplies.removeAll(replies)
+        replies.removeAll(cancelled)
+        val count = replies.size
+        val summary = active.firstOrNull { it.tag == ReplyGroup }
+        val title = "jarvis · $count new"
+        // An older, different request can still be queued even when the shade already looks right.
+        val matches = if (count == 0) summary == null
+            else summary?.notification?.extras?.getString(Notification.EXTRA_TITLE) == title
+        if (requestedGroupCount == count && matches) return
         if (count == 0) {
-            if (postingReplies.isEmpty()) manager.cancel(ReplyGroup, 0)
-        } else if (manager.allows(REPLY)) {
-            val summary = notification(context, REPLY, "jarvis · $count new", Intent(context, MainActivity::class.java))
+            if (postingReplies.isNotEmpty()) return
+            manager.cancel(ReplyGroup, 0)
+        } else {
+            if (!manager.allows(REPLY)) return
+            val notice = notification(context, REPLY, title, Intent(context, MainActivity::class.java))
                 .setGroup(ReplyGroup)
                 .setGroupSummary(true)
                 .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
                 .setOnlyAlertOnce(true)
                 .setDeleteIntent(groupDismissed(ReplyGroup))
                 .setAutoCancel(false)
-            manager.notify(ReplyGroup, 0, summary.build())
+            manager.notify(ReplyGroup, 0, notice.build())
         }
+        requestedGroupCount = count
     }
 
     private fun groupDismissed(tag: String): PendingIntent {

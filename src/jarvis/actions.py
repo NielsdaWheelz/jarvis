@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
-from typing import Annotated, Literal, cast
+from typing import Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from llm_agent_kernel import NativeDispatchLineage
@@ -25,10 +24,7 @@ from llm_tools import (
     ToolId,
     ToolResult,
     canonical_json_bytes,
-    raw_input_digest,
 )
-from llm_tools.execution import ParsedJson
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import (
     ColumnElement,
     RowMapping,
@@ -45,6 +41,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from jarvis import action_contracts
 from jarvis.agent_control import classify_agent_receipt
 from jarvis.agent_tools import (
     AGENT_DELEGATE_ID,
@@ -113,14 +110,9 @@ from jarvis.write_connectors import (
 )
 from jarvis.write_tools import (
     GMAIL_CREATE_DRAFT_SPEC,
-    RETIRED_DRAFT_WRITE_IDS,
-    WORKSPACE_IMPLEMENTATION,
     WORKSPACE_MAIL_IMPLEMENTATION,
-    WORKSPACE_MAIL_SNAPSHOT_IMPLEMENTATION,
     WORKSPACE_MAIL_SNAPSHOT_REVISIONS,
-    WORKSPACE_WRITE_IMPLEMENTATION,
     WRITE_TOOL_IDS,
-    workspace_implementation,
 )
 
 ActionStatus = Literal[
@@ -145,185 +137,15 @@ _JOB_TERMINAL_STATUS: dict[JobDisposition, TerminalActionStatus] = {
 LOCAL_RETRY_ACTION_IDS = WORK_MUTATION_IDS.union(
     EVENT_MUTATION_IDS, {AGENT_DELEGATE_ID, SUBMISSION_ABANDON_SPEC.id}
 )
-ACTION_MAX_ATTEMPTS = 2
-_MAX_CONTRACT_TEXT = 256
 _MAX_RESOLUTION_TEXT_BYTES = 262_144
-_HEX_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _LEGACY_DELEGATION_REVISIONS = ("jarvis-agent-control-v12", "jarvis-agent-control-v13")
-_RETIRED_AGENT_REVISIONS = (
-    "jarvis-agent-control-v1",
-    "jarvis-agent-control-v2",
-    "jarvis-agent-control-v3",
-    "jarvis-agent-control-v4",
-    "jarvis-agent-control-v5",
-    "jarvis-agent-control-v6",
-    "jarvis-agent-control-v7",
-    "jarvis-agent-control-v8",
-    "jarvis-agent-control-v9",
-    "jarvis-agent-control-v10",
-    "jarvis-agent-control-v11",
-    *_LEGACY_DELEGATION_REVISIONS,
-)
-_RETIRED_CODEX_REVISIONS = ("jarvis-codex-control-v1", "jarvis-codex-control-v2")
 
 
 GMAIL_WRITE_NAMES = ("gmail.create_draft", "gmail.update_draft", "gmail.send_draft")
-_RETIRED_ATTACHMENT_WRITES = {"attachment.retain", "attachment.delete"}
-_RETIRED_WORKSPACE_REVISIONS = {
-    tool: {f"jarvis-{tool.replace('.', '-')}-v{i}" for i in range(1, last + 1)}
-    for tool, last in (
-        ("gmail.create_draft", 2),
-        ("gmail.update_draft", 2),
-        ("gmail.send_draft", 3),
-        ("calendar.create_event", 4),
-        ("calendar.update_event", 4),
-        ("calendar.delete_event", 2),
-    )
-}
-_RETIRED_WORKSPACE_REVISIONS[GMAIL_CREATE_DRAFT_SPEC.id].update(
-    (WORKSPACE_IMPLEMENTATION, WORKSPACE_MAIL_SNAPSHOT_IMPLEMENTATION)
-)
-
-
-# These issued actions still carry a typed frozen effect. Recovery can settle
-# their recorded position locally, but no current binding can dispatch them.
-_RETIRED_FROZEN_TOOLS = frozenset(
-    {
-        "calendar.create_event",
-        "calendar.update_event",
-        "calendar.delete_event",
-        "drive.create",
-        "drive.copy",
-        "drive.revise",
-        "docs.update",
-    }
-)
-for _tool in _RETIRED_FROZEN_TOOLS:
-    _RETIRED_WORKSPACE_REVISIONS.setdefault(_tool, set()).add(WORKSPACE_IMPLEMENTATION)
-
-for _tool in RETIRED_DRAFT_WRITE_IDS:
-    _RETIRED_WORKSPACE_REVISIONS[_tool] = {WORKSPACE_IMPLEMENTATION}
-
-for _tool in WRITE_TOOL_IDS:
-    if workspace_implementation(_tool) == WORKSPACE_WRITE_IMPLEMENTATION:
-        _RETIRED_WORKSPACE_REVISIONS.setdefault(_tool, set()).add(
-            WORKSPACE_IMPLEMENTATION
-        )
-
-_RETIRED_WORK_REVISIONS = {
-    str(tool): f"jarvis-work-{tool.removeprefix('work.')}-v2"
-    for tool in WORK_MUTATION_IDS
-}
 
 
 class ActionPersistenceDefect(RuntimeError):
     """The durable action ledger is absent, stale, or internally inconsistent."""
-
-
-class _ExecutionEnvelope(BaseModel):
-    """common immutable evidence, without interpreting a retired target."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-    tool_contract_revision: Annotated[str, Field(min_length=1, max_length=256)]
-    implementation_revision: Annotated[str, Field(min_length=1, max_length=256)]
-    policy_revision: Annotated[str, Field(min_length=1, max_length=256)]
-    plan_revision: Annotated[str, Field(min_length=1, max_length=256)]
-    tool_effect: Literal[ToolEffect.Write]
-    replay_policy: Literal[ReplayPolicy.ReDispatchable, ReplayPolicy.BilledOnce]
-    input_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-    max_attempts: Literal[1, 2]
-    claim_id: Annotated[str, Field(min_length=1, max_length=256)]
-    through_checkpoint: Annotated[str, Field(min_length=1, max_length=36)]
-    model_step_ordinal: Annotated[int, Field(ge=1)]
-    input_message_ids: Annotated[tuple[str, ...], Field(min_length=1)]
-
-    @field_validator(
-        "tool_contract_revision",
-        "implementation_revision",
-        "policy_revision",
-        "plan_revision",
-        "claim_id",
-    )
-    @classmethod
-    def canonical_text(cls, value: str) -> str:
-        if value != value.strip():
-            raise ValueError("execution-contract text must be canonical")
-        if len(value.encode("utf-8")) > _MAX_CONTRACT_TEXT:
-            raise ValueError("execution-contract text exceeds its UTF-8 bound")
-        return value
-
-    @field_validator("through_checkpoint")
-    @classmethod
-    def canonical_checkpoint(cls, value: str) -> str:
-        return _canonical_uuid(value, "through checkpoint")
-
-    @field_validator("input_message_ids")
-    @classmethod
-    def canonical_ids(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        canonical = tuple(_canonical_uuid(value, "message") for value in values)
-        if len(canonical) != len(set(canonical)):
-            raise ValueError("execution-contract message IDs must be unique")
-        return canonical
-
-    @model_validator(mode="after")
-    def consistent_lineage(self) -> _ExecutionEnvelope:
-        expected_attempts = (
-            1 if self.replay_policy is ReplayPolicy.BilledOnce else ACTION_MAX_ATTEMPTS
-        )
-        if self.max_attempts != expected_attempts:
-            raise ValueError("action attempt ceiling disagrees with its replay policy")
-        if self.through_checkpoint != self.input_message_ids[-1]:
-            raise ValueError("through checkpoint must be the final admitted input")
-        return self
-
-    def as_json(self) -> dict[str, object]:
-        return cast(dict[str, object], self.model_dump(mode="json", exclude_unset=True))
-
-
-class ExecutionContract(_ExecutionEnvelope):
-    """current execution authority always has the current target schema."""
-
-    schema_version: Literal["jarvis.action.v2"]
-    agent_target: AgentWriteTarget | None = None
-    agent_placement: AgentPlacement | None = None
-    workspace: FrozenWorkspaceWrite | None = None
-    workspace_prepare_attempts: Annotated[int, Field(ge=0)] = 0
-    workspace_prepare_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0.0
-    workspace_prepare_human_elapsed: Annotated[
-        float, Field(ge=0, le=120, allow_inf_nan=False)
-    ] = 0.0
-    workspace_prepare_consent_rounds: Annotated[int, Field(ge=0, le=3)] = 0
-
-    def as_json(self) -> dict[str, object]:
-        value = cast(dict[str, object], self.model_dump(mode="json"))
-        if self.agent_placement is None:
-            del value["agent_placement"]
-        if self.workspace is None:
-            del value["workspace"]
-            del value["workspace_prepare_attempts"]
-            del value["workspace_prepare_seconds"]
-        # Only a historical contract carries a human wait.
-        for key in (
-            "workspace_prepare_human_elapsed",
-            "workspace_prepare_consent_rounds",
-        ):
-            if key not in self.model_fields_set:
-                del value[key]
-        return value
-
-
-class _ArchivedExecutionContract(_ExecutionEnvelope):
-    model_config = ConfigDict(extra="allow", frozen=True, hide_input_in_errors=True)
-
-
-def _common_execution_envelope(value: object) -> _ExecutionEnvelope:
-    if not isinstance(value, dict):
-        raise ValueError("stored execution contract must be an object")
-    fields = _json_object(cast(dict[str, object], value), "stored execution contract")
-    return _ExecutionEnvelope.model_validate(
-        {key: fields[key] for key in _ExecutionEnvelope.model_fields if key in fields}
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,7 +153,7 @@ class StoredAction:
     id: UUID
     tool_name: ToolId
     arguments: dict[str, object]
-    execution_contract: _ExecutionEnvelope
+    execution_contract: action_contracts.ActionContract
     status: ActionStatus
     attempts: int
     execute_after: datetime | None
@@ -357,14 +179,14 @@ class StoredAction:
         return InvocationPosition(str(self.id))
 
     @property
-    def current_execution_contract(self) -> ExecutionContract:
-        if not isinstance(self.execution_contract, ExecutionContract):
+    def current_execution_contract(self) -> action_contracts.ExecutionContract:
+        if not isinstance(self.execution_contract, action_contracts.ExecutionContract):
             raise ActionPersistenceDefect("archived action has no execution authority")
         return self.execution_contract
 
     @property
     def workspace_effect(self) -> FrozenWorkspaceWrite | None:
-        if isinstance(self.execution_contract, ExecutionContract):
+        if isinstance(self.execution_contract, action_contracts.ExecutionContract):
             return self.execution_contract.workspace
         return None
 
@@ -436,7 +258,7 @@ class ActionStore:
         *,
         tool_name: ToolId,
         arguments: Mapping[str, object],
-        execution_contract: ExecutionContract,
+        execution_contract: action_contracts.ExecutionContract,
         origin_message_id: UUID,
         action_id: UUID | None = None,
         created_at: datetime | None = None,
@@ -447,8 +269,8 @@ class ActionStore:
         timestamp = created_at or datetime.now(UTC)
         _aware(timestamp, "action creation time")
         canonical_arguments = _json_object(dict(arguments), "action arguments")
-        _validate_new_action(
-            tool_name, canonical_arguments, execution_contract, origin_message_id
+        execution_contract.check_action(
+            tool_name, canonical_arguments, origin_message_id
         )
         async with self.engine.begin() as connection:
             await _lock_new_action(
@@ -1726,7 +1548,7 @@ def _same_workspace_ack(ack: object, latest: object) -> bool:
 async def _lock_new_action(
     connection: AsyncConnection,
     origin_id: UUID,
-    contract: ExecutionContract,
+    contract: action_contracts.ExecutionContract,
     invocation_id: UUID,
     tool_name: ToolId,
     payload: object,
@@ -1845,19 +1667,16 @@ async def require_locked_action(
     connection: AsyncConnection, action_id: UUID
 ) -> StoredAction:
     """Order existing-action transitions with admission, owner control and repair."""
-    origin = (
-        await connection.execute(
-            select(message.c.source_conversation_id, action.c.execution_contract)
-            .join(action, message.c.id == action.c.origin_message_id)
-            .where(action.c.id == action_id)
-        )
-    ).one_or_none()
-    if origin is None:
+    scope = await connection.scalar(
+        select(message.c.source_conversation_id)
+        .join(action, message.c.id == action.c.origin_message_id)
+        .where(action.c.id == action_id)
+    )
+    if scope is None:
         raise ActionPersistenceDefect("action does not exist")
     # The origin and its scope are immutable. Every request and native writer
     # takes this scope lock before changing the facts that authorize a transition.
-    await lock_conversation(connection, origin.source_conversation_id)
-    _common_execution_envelope(origin.execution_contract)
+    await lock_conversation(connection, scope)
     rows = await connection.execute(
         select(action).where(action.c.id == action_id).with_for_update()
     )
@@ -1916,25 +1735,9 @@ def _stored_action(row: RowMapping) -> StoredAction:
             "cancelled",
         }:
             raise ValueError("action status is invalid")
-        envelope = _common_execution_envelope(row["execution_contract"])
-        if (
-            row["execution_contract"].get("schema_version") is None
-            or row["tool_name"] in _RETIRED_ATTACHMENT_WRITES
-            or retired_worker_revision(
-                str(row["tool_name"]), envelope.implementation_revision
-            )
-            or envelope.implementation_revision
-            in _RETIRED_WORKSPACE_REVISIONS.get(str(row["tool_name"]), set())
-            or envelope.implementation_revision
-            == _RETIRED_WORK_REVISIONS.get(str(row["tool_name"]))
-        ):
-            if status not in {"succeeded", "failed", "uncertain", "cancelled"}:
-                raise ValueError("retired action must drain before activation")
-            contract = _ArchivedExecutionContract.model_validate(
-                row["execution_contract"]
-            )
-        else:
-            contract = ExecutionContract.model_validate(row["execution_contract"])
+        contract = action_contracts.read_contract(
+            row["execution_contract"], row["tool_name"], status
+        )
         attempts = cast(int, row["attempts"])
         if type(attempts) is not int or not 0 <= attempts <= contract.max_attempts:
             raise ValueError("action attempts violate the execution contract")
@@ -1965,59 +1768,9 @@ def _stored_action(row: RowMapping) -> StoredAction:
         raise ActionPersistenceDefect("stored action is invalid") from exc
 
 
-def _validate_new_action(
-    tool_name: ToolId,
-    arguments: dict[str, object],
-    contract: _ExecutionEnvelope,
-    origin_message_id: UUID,
-    *,
-    historical: bool = False,
-) -> None:
-    ToolId(str(tool_name))
-    if not historical and not isinstance(contract, ExecutionContract):
-        raise ValueError("archived action has no execution authority")
-    if contract.tool_effect is not ToolEffect.Write:
-        raise ValueError("actions require the Write effect")
-    if not historical and (
-        (tool_name in AGENT_WRITE_IDS and tool_name != AGENT_DELEGATE_ID)
-        or tool_name in WRITE_TOOL_IDS
-    ) != (contract.replay_policy is ReplayPolicy.BilledOnce):
-        raise ValueError("write action replay policy differs from its tool family")
-    if raw_input_digest(ParsedJson(arguments)) != contract.input_digest:
-        raise ValueError("execution contract has a different input digest")
-    if str(origin_message_id) not in contract.input_message_ids:
-        raise ValueError("origin request must be delivered in this attempt")
-    if isinstance(contract, ExecutionContract):
-        frozen_tool = tool_name in WRITE_TOOL_IDS or (
-            historical
-            and tool_name in _RETIRED_FROZEN_TOOLS
-            and contract.implementation_revision == WORKSPACE_WRITE_IMPLEMENTATION
-        )
-        if frozen_tool != (contract.workspace is not None):
-            raise ValueError("workspace write requires its exact frozen effect")
-        if contract.workspace is not None and (
-            contract.workspace.tool != tool_name
-            or contract.implementation_revision != workspace_implementation(tool_name)
-        ):
-            raise ValueError("workspace effect differs from its binding")
-        if contract.workspace is None and (
-            contract.workspace_prepare_seconds
-            or contract.workspace_prepare_attempts
-            or contract.workspace_prepare_human_elapsed
-            or contract.workspace_prepare_consent_rounds
-        ):
-            raise ValueError("only workspace actions have a preparation budget")
-    if not historical and arguments.get("request_ref") != str(origin_message_id):
-        raise ValueError("origin request differs from the exact ActionRequest")
-
-
 def _validate_stored_action(stored: StoredAction) -> None:
-    _validate_new_action(
-        stored.tool_name,
-        stored.arguments,
-        stored.execution_contract,
-        stored.origin_message_id,
-        historical=True,
+    stored.execution_contract.check_action(
+        stored.tool_name, stored.arguments, stored.origin_message_id, stored=True
     )
     _aware(stored.created_at, "stored action creation time")
     if stored.execute_after is not None:
@@ -2043,7 +1796,7 @@ def _validate_stored_action(stored: StoredAction) -> None:
         raise ValueError("decided approval action is missing its decision time")
     if stored.status in {"succeeded", "failed", "uncertain"} and stored.result is None:
         raise ValueError("resolved action is missing its result")
-    if isinstance(stored.execution_contract, _ArchivedExecutionContract):
+    if not isinstance(stored.execution_contract, action_contracts.ExecutionContract):
         return
     worker = str(stored.tool_name).startswith(("agent.", "codex."))
     if worker and (
@@ -2155,7 +1908,7 @@ def _action_identity(
 ) -> tuple[
     ToolId,
     dict[str, object],
-    _ExecutionEnvelope,
+    action_contracts.ActionContract,
     UUID,
     datetime | None,
     datetime,
@@ -2242,14 +1995,13 @@ async def recorded_action_result(
 def stored_action_result(stored: StoredAction | None) -> ToolResult | None:
     if stored is None:
         return None
-    if isinstance(stored.execution_contract, _ArchivedExecutionContract):
+    if not isinstance(stored.execution_contract, action_contracts.ExecutionContract):
         if is_registered_delegation(stored):
             return _registration_result(stored)
         if legacy_managed_worker(stored) and stored.status in {"succeeded", "failed"}:
             return _stored_tool_result(stored)
         if (
-            stored.tool_name
-            in _RETIRED_WORKSPACE_REVISIONS.keys() | _RETIRED_ATTACHMENT_WRITES
+            stored.tool_name in action_contracts.ARCHIVED_RESULT_TOOLS
             and stored.status in {"succeeded", "failed"}
             and stored.result
             and stored.result.get("type") in {"Success", "Failure"}
@@ -2306,7 +2058,7 @@ async def published_workspace_uncertainty(
 
 def action_replay_result(stored: StoredAction) -> ToolResult | None:
     """Return the immutable callback result, independently of later host outcomes."""
-    if isinstance(stored.execution_contract, _ArchivedExecutionContract):
+    if not isinstance(stored.execution_contract, action_contracts.ExecutionContract):
         raise ActionPersistenceDefect("archived actions cannot replay")
     if is_registered_delegation(stored):
         return _registration_result(stored)
@@ -2553,21 +2305,16 @@ def retired_worker_predicate(
     tool: ColumnElement[str], revision: ColumnElement[str]
 ) -> ColumnElement[bool]:
     return or_(
-        and_(tool.like("agent.%"), revision.in_(_RETIRED_AGENT_REVISIONS)),
-        and_(tool.like("codex.%"), revision.in_(_RETIRED_CODEX_REVISIONS)),
-    )
-
-
-def retired_worker_revision(tool: str, revision: str) -> bool:
-    """Identify only the known retired worker bindings, without decoding payloads."""
-    return (tool.startswith("codex.") and revision in _RETIRED_CODEX_REVISIONS) or (
-        tool.startswith("agent.") and revision in _RETIRED_AGENT_REVISIONS
+        *(
+            and_(tool.like(f"{family}.%"), revision.in_(revisions))
+            for family, revisions in action_contracts.RETIRED_WORKER_REVISIONS.items()
+        )
     )
 
 
 def retired_worker_action(stored: StoredAction) -> bool:
     """Retired worker records are opaque; current malformed rows stay defects."""
-    return retired_worker_revision(
+    return action_contracts.retired_worker_revision(
         str(stored.tool_name), stored.execution_contract.implementation_revision
     )
 
@@ -2679,7 +2426,7 @@ def delegation_state(stored: StoredAction) -> DelegationState:
 
 def action_resolution_text(stored: StoredAction) -> str:
     """Frame the immutable outcome as host evidence, never owner speech."""
-    if not isinstance(stored.execution_contract, ExecutionContract):
+    if not isinstance(stored.execution_contract, action_contracts.ExecutionContract):
         return (
             f"historical action {stored.id}; tool: {stored.tool_name}; "
             f"recorded status: {stored.status}; original receipt retained."
@@ -2729,7 +2476,7 @@ def public_resolution_result(stored: StoredAction) -> dict[str, object]:
     if (
         stored.tool_name in WORK_MUTATION_IDS
         and stored.status in {"succeeded", "failed"}
-        and isinstance(stored.execution_contract, ExecutionContract)
+        and isinstance(stored.execution_contract, action_contracts.ExecutionContract)
     ):
         result = _stored_tool_result(stored)
         if result["type"] == "Success" or result["error"].get("type") in {
@@ -2912,16 +2659,6 @@ def _json_object(value: dict[str, object], name: str) -> dict[str, object]:
     return cast(dict[str, object], decoded)
 
 
-def _canonical_uuid(value: str, name: str) -> str:
-    try:
-        canonical = str(UUID(value))
-    except (AttributeError, ValueError) as exc:
-        raise ValueError(f"{name} ID must be a canonical UUID") from exc
-    if value != canonical:
-        raise ValueError(f"{name} ID must be a canonical UUID")
-    return canonical
-
-
 def _iso_datetime(value: object, name: str) -> datetime:
     if not isinstance(value, str):
         raise ActionPersistenceDefect(f"{name} must be an RFC3339 string")
@@ -2939,13 +2676,11 @@ def _aware(value: datetime, name: str) -> None:
 
 
 __all__ = [
-    "ACTION_MAX_ATTEMPTS",
     "LOCAL_RETRY_ACTION_IDS",
     "ActionPersistenceDefect",
     "ActionPositionRecorder",
     "ActionStatus",
     "ActionStore",
-    "ExecutionContract",
     "ResolutionInsert",
     "StoredAction",
     "TerminalActionStatus",
@@ -2959,6 +2694,5 @@ __all__ = [
     "recorded_action_result",
     "require_locked_action",
     "retired_worker_action",
-    "retired_worker_revision",
     "terminal_report_pending",
 ]

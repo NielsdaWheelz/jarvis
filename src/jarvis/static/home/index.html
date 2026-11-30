@@ -87,14 +87,25 @@
         <div id="draft-choice" hidden></div>
         <div id="file-list"></div>
         <label class="sr-only" for="message">message jarvis</label>
-        <div id="writing">
+        <div class="compose-line">
           <textarea id="message" rows="1" placeholder="to jarvis"></textarea>
+          <label class="attach" id="attach" title="attach files">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5.5v13" />
+              <path d="M5.5 12h13" stroke-width="1.1" />
+            </svg>
+            <input id="files" type="file" multiple aria-label="attach" />
+          </label>
+          <button id="send" type="submit" aria-label="send" title="send">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 19.5V5 M12 4.8l5.4 5.4" />
+              <path d="M12 4.8 6.6 10.2" stroke-width="1.1" />
+            </svg>
+          </button>
         </div>
         <div id="file-problem" role="status"></div>
         <div id="compose-actions">
-          <label class="attach" id="attach">attach<input id="files" type="file" multiple aria-label="attach" /></label>
           <span id="receipt" role="status"></span>
-          <button id="send" type="submit" aria-label="send">send</button>
           <button id="stop-waiting" type="button" hidden>stop waiting</button>
           <button id="retry-send" type="submit" hidden>retry</button>
           <button id="discard" type="button" hidden>discard</button>

@@ -225,7 +225,7 @@ internal fun Time(time: String, modifier: Modifier = Modifier, style: TextStyle 
 internal val Gutter = 28.dp
 
 /**
- * the owner's axis: how far right of the text edge his words start, turn and field alike. 56dp, or a [Time] of
+ * the owner's axis: how far right of a posted turn's time its words start. 56dp, or a [Time] of
  * `00:00` in caps and 12dp beyond it when that is wider, so his time in the margin never meets
  * his words.
  */

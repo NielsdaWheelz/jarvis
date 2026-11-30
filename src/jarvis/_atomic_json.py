@@ -4,7 +4,7 @@ import json
 import os
 import stat
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import cast
 
@@ -23,7 +23,9 @@ def read_private_json(path: Path) -> Mapping[str, object] | None:
     return cast("dict[str, object]", value)
 
 
-def replace_private_json(path: Path, value: Mapping[str, object]) -> None:
+def replace_private_json(
+    path: Path, value: Mapping[str, object], *, sync: Callable[[int], object] = os.fsync
+) -> None:
     parent = path.parent
     if not path.is_absolute() or not parent.is_dir():
         raise ValueError("runtime-state path must be absolute with an existing parent")
@@ -35,10 +37,20 @@ def replace_private_json(path: Path, value: Mapping[str, object]) -> None:
     encoded = json.dumps(
         value, ensure_ascii=False, separators=(",", ":"), sort_keys=True
     )
-    replace_bytes(path, (encoded + "\n").encode(), 0o600)
+    replace_bytes(path, (encoded + "\n").encode(), 0o600, sync=sync)
 
 
-def replace_bytes(path: Path, payload: bytes, mode: int) -> None:
+def sync_directory(path: Path, sync: Callable[[int], object] = os.fsync) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        sync(fd)
+    finally:
+        os.close(fd)
+
+
+def replace_bytes(
+    path: Path, payload: bytes, mode: int, *, sync: Callable[[int], object] = os.fsync
+) -> None:
     """Publish complete bytes durably in an existing directory."""
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", dir=path.parent
@@ -49,12 +61,8 @@ def replace_bytes(path: Path, payload: bytes, mode: int) -> None:
             os.fchmod(stream.fileno(), mode)
             stream.write(payload)
             stream.flush()
-            os.fsync(stream.fileno())
+            sync(stream.fileno())
         os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        sync_directory(path.parent, sync)
     finally:
         temporary.unlink(missing_ok=True)

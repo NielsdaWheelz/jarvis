@@ -26,7 +26,7 @@ from memory_backup_storage import (
     settings,
 )
 
-from jarvis._atomic_json import read_private_json, replace_private_json
+from jarvis._atomic_json import read_private_json, replace_private_json, sync_directory
 
 DEADLINE_SECONDS = 7200
 
@@ -146,19 +146,27 @@ def isolated_read(stage, image, remaining):
         )
 
 
+def full_sync(fd):
+    fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+
+
 def retain(kit, generation, stage, image_archive):
     directory = kit / "held"
     directory.mkdir(mode=0o700, exist_ok=True)
     require(private(directory, 0o700), "held storage must be owner-private")
+    sync_directory(kit)
     selected = directory / "current.json"
     receipt = read_private_json(selected)
     if receipt is not None:
         previous = receipt["generation"]
         require(re.fullmatch(GENERATION, previous), "invalid held generation")
         if generation.split("-")[0] <= previous.split("-")[0]:
+            # A prior attempt may have replaced the pointer just before a failed sync.
+            sync_directory(directory, full_sync)
             return previous
     with tempfile.TemporaryDirectory(dir=directory) as scratch:
         staged = Path(scratch)
+        files = {}
         for source, name in (
             (stage / "database.age", "database.age"),
             (stage / "manifest.age", "manifest.age"),
@@ -168,16 +176,19 @@ def retain(kit, generation, stage, image_archive):
             shutil.copyfile(source, target)
             with target.open("rb") as stream:
                 os.fsync(stream.fileno())
-            require(
-                measure(source) == measure(target), "held ciphertext or image mismatch"
-            )
-        files = {file.name: measure(file) for file in staged.iterdir()}
+            files[name] = measure(target)
+            require(files[name] == measure(source), "held ciphertext or image mismatch")
+        sync_directory(staged)
         candidate = directory / generation
         if candidate.is_dir():
             # A previous interrupted promotion can leave an unselected directory.
             shutil.rmtree(candidate)
         os.rename(staged, candidate)
-        replace_private_json(selected, {"generation": generation, "files": files})
+        sync_directory(directory)
+        # Flush the held volume through the pointer bytes, then through its rename.
+        replace_private_json(
+            selected, {"generation": generation, "files": files}, sync=full_sync
+        )
     if receipt is not None:
         shutil.rmtree(directory / previous)
     return generation

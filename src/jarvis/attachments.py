@@ -21,6 +21,7 @@ from llm_tools import ToolResult, canonical_json_bytes
 from sqlalchemy import RowMapping, Select, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from jarvis._atomic_json import sync_directory
 from jarvis._thread_io import joined_thread
 from jarvis.actions import (
     action_replay_result,
@@ -152,17 +153,9 @@ def copy_verified(
     source.seek(0)
 
 
-def _sync_directory(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _persist_uploads(spool: Path, uploads: tuple[WebUpload, ...]) -> None:
     spool.mkdir(mode=0o700, exist_ok=True)
-    _sync_directory(spool.parent)
+    sync_directory(spool.parent)
     for upload in uploads:
         with tempfile.NamedTemporaryFile(
             dir=spool, prefix=".incoming-", delete=False
@@ -177,7 +170,7 @@ def _persist_uploads(spool: Path, uploads: tuple[WebUpload, ...]) -> None:
                 )
             finally:
                 temporary.unlink(missing_ok=True)
-    _sync_directory(spool)
+    sync_directory(spool)
 
 
 async def register_ingress(
@@ -569,7 +562,7 @@ class AttachmentStore:
         path = self._spool / upload_spool_name(identifier, digest)
         try:
             path.unlink(missing_ok=True)
-            _sync_directory(self._spool)
+            sync_directory(self._spool)
         except OSError:
             logging.getLogger(__name__).warning(
                 "settled submission %s awaits spool cleanup", identifier

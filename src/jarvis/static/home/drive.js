@@ -100,6 +100,7 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
   const page = $("drive");
   const canvas = $("canvas");
   let active = null;
+  const rowLink = ".drive-list li > a:first-child";
 
   function close() {
     if (!active) return;
@@ -110,16 +111,19 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
 
   function remember(origin) {
     if (!active?.list || page.hidden) return;
-    const row = origin?.closest?.("[data-drive-id]");
+    const row = origin?.closest?.(rowLink);
     const before = history.state?.filesPosition;
     changeState({ filesPosition: {
       depth: active.list.depth,
       scroll: canvas.scrollTop,
-      row: row?.dataset.driveId || before?.row,
+      href: row?.getAttribute("href") || before?.href,
     } });
   }
   canvas.addEventListener("scrollend", () => remember(document.activeElement));
-  page.addEventListener("focusin", event => remember(event.target));
+  page.addEventListener("focusin", event => {
+    const row = event.target.closest(rowLink);
+    if (row && row.getAttribute("href") !== history.state?.filesPosition?.href) remember(row);
+  });
 
   async function read(path, signal, binary = false) {
     let response;
@@ -184,7 +188,6 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
       el("small", originStatus(record.state, record.disposition) + " · received " + time(record.received_at)),
       downloadOrigin(record),
     );
-    row.firstChild.dataset.driveId = record.id;
     return row;
   }
 
@@ -223,6 +226,18 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     const { signal } = view.controller;
     const selector = folder ? { folder: folder.id } : history.state?.filesSelector || { folder: "root" };
     const previous = history.state?.filesPosition;
+    const initialFocus = document.activeElement;
+    let returnHref = previous?.href;
+    function restoreFocus(section) {
+      if (!returnHref || signal.aborted) return;
+      const row = [...section.querySelectorAll(rowLink)].find(link => link.getAttribute("href") === returnHref);
+      if (!row) return;
+      returnHref = null;
+      if (document.activeElement === initialFocus) {
+        canvas.scrollTop = previous.scroll;
+        row.focus({ preventScroll: true });
+      }
+    }
     const snapshot = { depth: 0, rows: new Map(), next: null, partial: false };
     view.list = snapshot;
     controls(selector, folder, ref.subject);
@@ -256,6 +271,7 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
           else pending.replaceChildren();
           if (selected) [...list.querySelectorAll("a")].find(node => node.href === selected.href)
             ?.focus({ preventScroll: true });
+          else restoreFocus(pending);
         } catch (error) {
           if (!signal.aborted && observed === null) pending.textContent = error.login
             ? "sign in to check pending uploads." : "couldn’t check pending uploads.";
@@ -311,16 +327,16 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
           if (snapshot.rows.has(item.id)) continue;
           const row = el("li");
           const open = link(item.name, drivePath({ kind: "drive_file", subject: result.subject, id: item.id }));
-          open.dataset.driveId = item.id;
           const details = el("small");
           const place = el("span");
           details.append(typeLabel(item.mime), item.modified ? " · " + time(item.modified) : "", place);
           row.append(open, details);
           list.append(row);
-          snapshot.rows.set(item.id, { file: item, open, place });
+          snapshot.rows.set(item.id, { file: item, place });
         }
         showLocations(result.subject);
         snapshot.depth++;
+        restoreFocus(list);
         snapshot.next = result.next || null;
         snapshot.partial ||= result.coverage === "partial";
         more.hidden = !snapshot.next;
@@ -347,12 +363,8 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     if (await load(null)) {
       for (let index = 1; !signal.aborted && snapshot.next && index < (previous?.depth || 1); index++)
         if (!await load(snapshot.next)) break;
-      if (!signal.aborted && previous) {
-        canvas.scrollTop = previous.scroll;
-        const row = snapshot.rows.get(previous.row)?.open || [...pending.querySelectorAll("[data-drive-id]")]
-          .find(node => node.dataset.driveId === previous.row);
-        row?.focus({ preventScroll: true });
-      }
+      if (!signal.aborted && previous && (document.activeElement === initialFocus ||
+          document.activeElement.getAttribute("href") === previous.href)) canvas.scrollTop = previous.scroll;
     }
   }
 

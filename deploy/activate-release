@@ -154,7 +154,6 @@ release="/opt/jarvis/releases/$commit"
 source "$release/deploy/release-functions"
 custody="$release/deploy/cutover-hold"
 rehearsal=none
-incoming_drive_cut=none
 incoming_reader=none
 incoming_mapping=none
 incoming_agent_client=none
@@ -162,7 +161,6 @@ if [[ "$incoming" != none ]]; then
   [[ "$incoming" =~ ^/var/lib/jarvis-cutover/\.qualification-[0-9a-f-]+\.[a-zA-Z0-9]+$ ]]
   trap 'rm -rf -- "$incoming"' EXIT
   if [[ -f "$incoming/rehearsal.json" ]]; then rehearsal="$incoming/rehearsal.json"; fi
-  if [[ -f "$incoming/drive-cut.json" ]]; then incoming_drive_cut="$incoming/drive-cut.json"; fi
   if [[ -f "$incoming/reader.json" ]]; then incoming_reader="$incoming/reader.json"; fi
   if [[ -f "$incoming/codex-host.json" ]]; then incoming_mapping="$incoming/codex-host.json"; fi
   if [[ -f "$incoming/agent-client.json" ]]; then incoming_agent_client="$incoming/agent-client.json"; fi
@@ -269,10 +267,6 @@ if [[ "$phase" == committed || "$phase" == not-applied ]]; then
   if [[ "$incoming_mapping" != none ]]; then retry+=(--mapping "$incoming_mapping"); fi
   if [[ "$incoming_agent_client" != none ]]; then retry+=(--agent-client "$incoming_agent_client"); fi
   "$custody" verify-release-retry "$change" "$commit" "$repair_of" "${retry[@]}"
-  if [[ "$incoming_drive_cut" != none ]]; then
-    cmp -s "$incoming_drive_cut" "/var/lib/jarvis-cutover/$phase-$change/drive-cut.json" ||
-      refuse "change ID already binds another drive-cut.json"
-  fi
   "$custody" start "$change"
   if [[ "$phase" == committed ]]; then prune_releases; else exit 1; fi
   exit
@@ -468,32 +462,15 @@ if ! cmp -s "$mapping" "$mapping_source"; then
 fi
 if [[ "$source_schema" != "$target_schema" ]]; then
   qualification="$held/qualification-$change.json"
-  drive_cut="$held/drive-cut.json"
-  if [[ "$incoming_drive_cut" != none && -f "$drive_cut" ]]; then
-    cmp -s "$incoming_drive_cut" "$drive_cut" ||
-      refuse "held $change already binds another drive-cut.json"
-  fi
   if [[ "$phase" == held ]]; then
-    migration snapshot --codex-host-config-sha256 "$mapping_digest"
+    receipt_args=()
+    if [[ "$rehearsal" != none ]]; then receipt_args+=("$rehearsal"); fi
+    migration prepare "${receipt_args[@]}" --codex-host-config-sha256 "$mapping_digest"
+  else
+    [[ -f "$qualification" ]] || refuse "held $change. bound qualification receipt missing"
     if [[ "$rehearsal" != none ]]; then
-      if [[ -f "$qualification" ]]; then
-        cmp -s "$rehearsal" "$qualification" ||
-          refuse "held $change already binds another qualification receipt"
-      else
-        migration verify-rehearsal "$rehearsal"
-        # The receipt publishes the pair. A retry reuses any map already written.
-        if [[ "$incoming_drive_cut" != none && ! -f "$drive_cut" ]]; then
-          persist "$incoming_drive_cut" "$drive_cut"
-        fi
-        persist "$rehearsal" "$qualification"
-      fi
+      cmp -s "$rehearsal" "$qualification" || refuse "held $change already binds another qualification receipt"
     fi
-    [[ -f "$qualification" ]] || refuse "held $change. rehearse the bound stopped copy before continuing"
-    migration verify-rehearsal "$qualification"
-  fi
-  [[ -f "$qualification" ]] || refuse "held $change. bound qualification receipt missing"
-  if [[ "$rehearsal" != none ]]; then
-    cmp -s "$rehearsal" "$qualification" || refuse "held $change already binds another qualification receipt"
   fi
 elif [[ "$phase" == held && "$repair_of" == none ]]; then
   if ! check_maintenance "$preflight_release" "$scratch/authority.json" "$scratch/source-check.json"; then

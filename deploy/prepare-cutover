@@ -26,7 +26,7 @@ from memory_snapshot import (
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
-from jarvis._atomic_json import replace_private_json
+from jarvis._atomic_json import replace_bytes, replace_private_json
 from jarvis.db import (
     APPLICATION_SCHEMA_REVISION,
     create_engine,
@@ -221,18 +221,17 @@ def write_snapshot(destination, evidence, system_stop, args, sql_snapshot):
                 copies[name] == copy_digest(path, excluded=excluded),
                 "private copy mismatch",
             )
-        replace_private_json(
-            stage / "SNAPSHOT.json",
-            {
-                **evidence,
-                "copies": copies,
-                "dump_sha256": file_digest(dump),
-                "system_stop": system_stop,
-            },
-        )
+        manifest = {
+            **evidence,
+            "copies": copies,
+            "dump_sha256": file_digest(dump),
+            "system_stop": system_stop,
+        }
+        replace_private_json(stage / "SNAPSHOT.json", manifest)
         os.sync()
         stage.rename(destination)
         os.sync()
+        return manifest
     finally:
         if stage.exists():
             shutil.rmtree(stage)
@@ -259,6 +258,28 @@ def check_qualification(document, manifest):
         and len(document["target_facts_sha256"]) == 64,
         "candidate rehearsal lacks target inventory",
     )
+
+
+def bind_qualification(destination, manifest, incoming):
+    change = manifest["change"]
+    stored = destination.parent / f"qualification-{change}.json"
+    previous = stored.read_bytes() if stored.exists() else None
+    payload = incoming.read_bytes() if incoming is not None else previous
+    require(
+        payload is not None,
+        f"held {change}. rehearse the bound stopped copy at {destination}",
+    )
+    require(
+        previous is None or payload == previous,
+        f"held {change} already binds another qualification receipt",
+    )
+    document = json.loads(payload)
+    require(
+        "drive_map_sha256" not in document, "drive maps require their historical target"
+    )
+    check_qualification(document, manifest)
+    if previous is None:
+        replace_bytes(stored, payload, 0o600)
 
 
 def rehearsal_binding(manifest):
@@ -506,19 +527,18 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                 "owner_scope": scope,
                 "database": endpoint,
             }
-            if (
-                operation == "snapshot"
-                and mapping_sha256 is not None
-                and mapping_sha256 != file_digest(DECLARATIONS / "codex-host.json")
-            ):
-                evidence["target_codex_host_sha256"] = mapping_sha256
-            if operation == "snapshot" and not destination.exists():
+            if operation == "prepare":
                 require(
                     not (destination.parent / "applying").exists(),
-                    "mutation may have begun before snapshot",
+                    "schema qualification requires a held source",
                 )
+                if mapping_sha256 is not None and mapping_sha256 != file_digest(
+                    DECLARATIONS / "codex-host.json"
+                ):
+                    evidence["target_codex_host_sha256"] = mapping_sha256
+            if operation == "prepare" and not destination.exists():
                 snapshot_id = await conn.scalar(text("SELECT pg_export_snapshot()"))
-                write_snapshot(
+                manifest = write_snapshot(
                     destination,
                     {**evidence, "original_facts": facts},
                     stop,
@@ -529,13 +549,14 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                     },
                     snapshot_id,
                 )
+                bind_qualification(destination, manifest, qualification)
                 return
             manifest = json.loads((destination / "SNAPSHOT.json").read_bytes())
             require(
                 all(manifest.get(k) == v for k, v in evidence.items()),
                 "snapshot belongs to a different change",
             )
-            if operation == "snapshot":
+            if operation == "prepare":
                 require(
                     manifest.get("target_codex_host_sha256")
                     == evidence.get("target_codex_host_sha256"),
@@ -571,12 +592,13 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                 require(
                     facts == manifest["original_facts"], "stopped source facts changed"
                 )
-            if operation in {"snapshot", "verify"}:
+            if operation == "prepare":
+                bind_qualification(destination, manifest, qualification)
+                return
+            if operation == "verify":
                 return
             document = json.loads(qualification.read_bytes())
             check_qualification(document, manifest)
-            if operation == "verify-rehearsal":
-                return
             require(
                 (destination.parent / "applying").exists(),
                 "mutation requires an applying hold",
@@ -631,7 +653,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "operation",
-        choices=["snapshot", "verify", "verify-rehearsal", "migrate", "verify-target"],
+        choices=["prepare", "verify", "migrate", "verify-target"],
     )
     parser.add_argument("change")
     parser.add_argument("source")
@@ -644,10 +666,10 @@ def main():
     require(
         args.codex_host_config_sha256 is None
         or (
-            args.operation in {"snapshot", "verify-target"}
+            args.operation in {"prepare", "verify-target"}
             and re.fullmatch("[0-9a-f]{64}", args.codex_host_config_sha256)
         ),
-        "a target Codex host mapping digest applies only to snapshot or verify-target",
+        "a target Codex host mapping digest applies only to prepare or verify-target",
     )
     subprocess.run(
         [Path(__file__).with_name("cutover-hold"), "check", args.change], check=True
@@ -670,8 +692,8 @@ def main():
         "schema transition differs from the active release hold",
     )
     require(
-        (args.operation not in {"snapshot", "verify"})
-        == (args.qualification is not None),
+        args.operation == "prepare"
+        or (args.operation == "verify") == (args.qualification is None),
         "qualified migration input is required",
     )
     asyncio.run(

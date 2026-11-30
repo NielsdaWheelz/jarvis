@@ -1018,6 +1018,7 @@ class ActionPositionRecorder:
         implementation_revision: str,
         max_external_attempts: int,
         source_conversation_id: str,
+        on_entry: Callable[[StoredAction, str, str], None],
         workspace_entry: WorkspaceWriteEntry | None = None,
     ) -> None:
         self.workspace_entry = workspace_entry
@@ -1030,6 +1031,7 @@ class ActionPositionRecorder:
         self._implementation_revision = implementation_revision
         self._max_external_attempts = max_external_attempts
         self._source_conversation_id = source_conversation_id
+        self._on_entry = on_entry
         self._reservation: Reservation | None = None
         self._reservation_accepted: bool | None = None
         self._settlement: Settlement | None = None
@@ -1183,11 +1185,8 @@ class ActionPositionRecorder:
                 status="executing",
                 attempts=stored.attempts + 1,
             )
-            return PositionState(
-                None,
-                False,
-                _recovery_external_attempts(stored),
-            )
+        self._on_entry(stored, origin["role"], origin["source"])
+        return PositionState(None, False, _recovery_external_attempts(stored))
 
     async def dispatch_abandoned(
         self,

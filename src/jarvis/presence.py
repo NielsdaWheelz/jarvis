@@ -50,7 +50,8 @@ class Presence:
     def __init__(self, database: Database, scope: str) -> None:
         self._database, self._scope = database, scope
         self._attempt: UUID | None = None
-        self._effects: dict[UUID, tuple[datetime, str]] = {}
+        # The service's dispatch lane admits one recorded write at a time.
+        self._effect: tuple[UUID, datetime, str, str | None] | None = None
         self._stock: dict[str, str] = {}
         self.deferral: DeferredRoute | None = None
 
@@ -104,17 +105,22 @@ class Presence:
                 case _:
                     self._stock[key] = "other"
 
-    def enter_effect(self, stored: StoredAction) -> None:
-        self._effects[stored.id] = (datetime.now(UTC), _activity(stored.tool_name))
+    def enter_effect(self, stored: StoredAction, role: str, source: str) -> None:
+        self._effect = (
+            stored.origin_message_id,
+            datetime.now(UTC),
+            _activity(stored.tool_name),
+            _TRIGGERS.get((role, source)),
+        )
 
-    def leave_effect(self, identifier: UUID) -> None:
-        self._effects.pop(identifier)
+    def leave_effect(self) -> None:
+        self._effect = None
 
     async def read(self) -> tuple[str, dict[str, object]]:
         # The owned connection serializes every writer of these facts.
         async with self._database.connect() as connection:
             attempt = self._attempt
-            effect = next(iter(self._effects.values()), None)
+            effect = self._effect
             stock = self._stock[next(reversed(self._stock))] if self._stock else None
             deferral = self.deferral
             as_of = datetime.now(UTC)
@@ -177,10 +183,12 @@ class Presence:
                 elif stock is not None:
                     activity, mode = stock, "read"
             if effect is not None:
-                triggers.add("you")
+                origin, since, family, trigger = effect
+                delivered.add(origin)
                 if armed_at is None:
-                    armed_at = effect[0]
-                    activity, mode = effect[1], "write"
+                    armed_at, activity, mode = since, family, "write"
+                    if trigger is not None:
+                        triggers.add(trigger)
 
             pending = (
                 await connection.execute(
@@ -200,21 +208,19 @@ class Presence:
                     .order_by(message.c.created_at, message.c.id)
                 )
             ).all()
-            owner = (
-                await connection.execute(
-                    select(message.c.id, message.c.request_state)
-                    .where(
-                        message.c.source_conversation_id == self._scope,
-                        message.c.role == "owner",
-                        message.c.source == "web",
-                        message.c.control_kind.is_(None),
-                        message.c.processing_parked_at.is_(None),
-                        message.c.request_state == "pending",
-                    )
-                    .order_by(message.c.created_at.desc(), message.c.id.desc())
-                    .limit(1)
+            owner_id = await connection.scalar(
+                select(message.c.id)
+                .where(
+                    message.c.source_conversation_id == self._scope,
+                    message.c.role == "owner",
+                    message.c.source == "web",
+                    message.c.control_kind.is_(None),
+                    message.c.processing_parked_at.is_(None),
+                    message.c.request_state == "pending",
                 )
-            ).one_or_none()
+                .order_by(message.c.created_at.desc(), message.c.id.desc())
+                .limit(1)
+            )
             workers = await connection.scalar(
                 select(func.count())
                 .select_from(action)
@@ -249,13 +255,13 @@ class Presence:
                 state = "queued"
 
         you = None
-        if owner is not None:
+        if owner_id is not None:
             ahead = next(
-                (index for index, item in enumerate(pending) if item.id == owner.id), 0
+                (index for index, item in enumerate(pending) if item.id == owner_id), 0
             )
             you_state = state
             if not paused:
-                if owner.id in delivered or owner.request_state == "waiting":
+                if owner_id in delivered:
                     you_state = "working"
                 elif state == "working":
                     you_state = "queued"

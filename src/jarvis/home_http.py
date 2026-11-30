@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
 
+from jarvis._stream import read_body
 from jarvis.antigravity_personal import PermissionChoiceConflict, Permissions
 from jarvis.attachments import AttachmentStore, SpoolFull, WebUpload
 from jarvis.citation_sources import MAX_SOURCES, read_source, source_is_available
@@ -454,11 +455,9 @@ def create_home_app(
         except ValueError:
             raise HTTPException(422, "invalid phone generation") from None
 
-        body = bytearray()
-        async for chunk in request.stream():
-            if len(body) + len(chunk) > 25 * 1024:
-                raise HTTPException(422, "invalid enrollment body")
-            body.extend(chunk)
+        body = await read_body(
+            request.stream(), 25 * 1024, HTTPException(422, "invalid enrollment body")
+        )
         try:
             enrollment = Enrollment.model_validate_json(body)
         except ValidationError:

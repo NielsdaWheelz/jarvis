@@ -14,6 +14,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException
 from starlette.responses import JSONResponse, Response
 
+from jarvis._stream import read_body
 from jarvis.home_file_content import download_headers, media_type
 from jarvis.home_reads import eligible_draft
 from jarvis.home_uploads import CompleteMultipartParser
@@ -184,11 +185,7 @@ def build_mail_editor_router(
         message_id: UUID, create_action_id: UUID, request: Request
     ) -> Response:
         owned = await target(message_id, create_action_id)
-        body = bytearray()
-        async for piece in request.stream():
-            if len(body) + len(piece) > 2048:
-                raise EditorFailure(413, "too_large")
-            body.extend(piece)
+        body = await read_body(request.stream(), 2048, EditorFailure(413, "too_large"))
         try:
             decision = ResolveSave.model_validate_json(body)
         except ValidationError:

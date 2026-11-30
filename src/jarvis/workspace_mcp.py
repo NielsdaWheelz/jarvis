@@ -993,12 +993,6 @@ class WorkspaceMcpClient:
             raise WorkspaceError("drive_scratch_unavailable")
         return self._transfer_scratch(reserved)
 
-    @asynccontextmanager
-    async def drive_temporary(self, maximum: int) -> AsyncIterator[BinaryIO]:
-        async with self.drive_scratch(maximum) as directory:
-            with tempfile.TemporaryFile(dir=directory) as output:
-                yield output
-
     async def _rpc(
         self,
         product: Product,

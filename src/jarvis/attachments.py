@@ -9,8 +9,8 @@ import logging
 import os
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Callable
-from contextlib import ExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -311,27 +311,37 @@ class AttachmentStore:
             # Same event loop as allocation, with no cancellable release step.
             self._scratch_reserved -= reserved
 
+    @contextmanager
+    def _scratch_output(self) -> Iterator[tuple[BinaryIO, Path]]:
+        # A private directory keeps the unfinished file outside the named quota
+        # and unreadable to the cognition group until publication.
+        with ExitStack() as incomplete:
+            with tempfile.TemporaryDirectory(dir=self._scratch) as private:
+                staged = Path(private) / "content"
+                path = Path(private).with_suffix(".file")
+                with staged.open("x+b") as output:
+                    yield output, path
+                    output.flush()
+                    os.fchown(output.fileno(), -1, self._scratch.stat().st_gid)
+                    os.fchmod(output.fileno(), 0o640)
+                os.link(staged, path)
+                incomplete.callback(path.unlink)
+            incomplete.pop_all()
+
+    @asynccontextmanager
+    async def download(self, maximum: int) -> AsyncIterator[tuple[BinaryIO, Path]]:
+        async with self.transfer_scratch(maximum):
+            with self._scratch_output() as result:
+                yield result
+
     async def materialize(self, source: BinaryIO, size: int, digest: str) -> Path:
         """Publish one verified read-only file in the native attempt scratch."""
         async with self._scratch_lock:
             if not self._scratch_available(size):
                 raise CustodyConflict("ScratchFull")
-            with ExitStack() as incomplete:
-
-                def copy() -> Path:
-                    with tempfile.NamedTemporaryFile(
-                        dir=self._scratch, delete=False
-                    ) as output:
-                        path = Path(output.name)
-                        incomplete.callback(path.unlink)
-                        copy_verified(source, output.write, size, digest)
-                        os.fchown(output.fileno(), -1, self._scratch.stat().st_gid)
-                        os.fchmod(output.fileno(), 0o640)
-                    return path
-
-                path = await joined_thread(copy)
-                incomplete.pop_all()
-                return path
+            with self._scratch_output() as (output, path):
+                await joined_thread(copy_verified, source, output.write, size, digest)
+            return path
 
     async def open(self, identifier: UUID) -> ReadResponse[ToolResult]:
         try:

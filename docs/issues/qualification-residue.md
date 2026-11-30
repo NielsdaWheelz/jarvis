@@ -40,3 +40,11 @@ resolved when a read-only inventory establishes each named resource's current
 status, any remaining disposable resources are removed through scoped operational
 cleanup, and disposition is recorded. preserve canonical application state and
 native histories.
+
+the drive download custody check at `0c87679` passed on the macbook. its
+container and synthetic files were removed. docker desktop still held read
+handles in `~/.local/state/dev-server/rehearsals/rehearsal-r_u10wtt/checkout`.
+the original receipt and the clean rerun are under
+`~/Documents/code/.rehearsal-evidence/jarvis-drive-download-custody/{linux-custody,linux-custody-streamed}/`.
+remove this checkout once the rehearsal wrapper finds no open users or container
+mounts, then record its disposition.

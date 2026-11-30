@@ -139,9 +139,8 @@ def build_tool_composition(
         grant_id=None if enrollment is None else enrollment.grant_id,
         access=workspace_access,
         subject=None if enrollment is None else enrollment.subject,
-        drive_materialize=attachments.materialize,
+        attachments=attachments,
         has_attachment_scope=has_attachment_scope,
-        saved_gmail_files=attachments.saved_gmail_files,
     )
     mail_files = MailFiles(
         google_read,

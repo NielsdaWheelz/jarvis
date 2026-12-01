@@ -103,6 +103,14 @@ def upgrade() -> None:
     """,
         execution_options={"no_parameters": True},
     )
+    op.execute("""
+        DO $$ BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'jarvis_backup') THEN
+                GRANT SELECT ON public.work_reminder, public.work_command,
+                    public.work_action_plan, public.work_occurrence TO jarvis_backup;
+            END IF;
+        END $$
+    """)
     if zone is not None:
         connection.execute(
             text("""

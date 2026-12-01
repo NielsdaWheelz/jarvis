@@ -24,7 +24,10 @@ TABLE_KEYS = {
     "native_attempt": 'conversation_id COLLATE "C", attempt_seq',
     "native_invocation": "id",
     "native_input_delivery": "attempt_id, message_id",
-    "work": "id",
+    "work_reminder": "item_id",
+    "work_command": "id",
+    "work_action_plan": "id",
+    "work_occurrence": "id",
     "attachment": "id",
     "event_cursor": 'account_id COLLATE "C"',
     "gmail_usage": 'project_id COLLATE "C"',
@@ -51,7 +54,7 @@ SEQUENCES = (
     "message_control_sequence",
 )
 # A new app schema can ship before its restore boundary is qualified.
-SCHEMA_REVISION = "0039"
+SCHEMA_REVISION = "0040"
 VECTOR_VERSION = "0.8.6"
 WRITER_ROLES = ("jarvis_migrator", "jarvis_runtime", "jarvis_memory")
 RESTORE_ROLES = (*WRITER_ROLES, "jarvis_backup")

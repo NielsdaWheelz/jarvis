@@ -40,6 +40,9 @@ from jarvis._stream import read_body
 from jarvis.nexus_work import nexus_origin
 from jarvis.ownership import Database
 
+REQUEST_TIMEOUT_SECONDS = 15.0
+SEARCH_READ_TIMEOUT_SECONDS = 125.0
+
 # The backend owns each reader's exact locator/arrival codec.
 _READER_ROOTS = {
     "media",
@@ -129,7 +132,11 @@ class LibraryStore:
                 json=body,
                 params=query,
                 follow_redirects=False,
-                timeout=15,
+                timeout=httpx.Timeout(
+                    REQUEST_TIMEOUT_SECONDS, read=SEARCH_READ_TIMEOUT_SECONDS
+                )
+                if path == "/search"
+                else REQUEST_TIMEOUT_SECONDS,
             ) as reply:
                 raw = await read_body(
                     reply.aiter_bytes(),

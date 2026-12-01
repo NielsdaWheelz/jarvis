@@ -41,6 +41,8 @@ from jarvis.library_contract import (
     UndoneReceipt,
 )
 from jarvis.nexus_library import (
+    REQUEST_TIMEOUT_SECONDS,
+    SEARCH_READ_TIMEOUT_SECONDS,
     LibraryError,
     LibraryStore,
     library_attempts,
@@ -233,6 +235,8 @@ def library_family(store: LibraryStore) -> ToolFamily:
             return HandlerSuccess(result, actual_attempts=count[0])
 
     bindings: list[ToolBinding[Any, Any, Any]] = []
+    # A cold corpus search verifies the grant first. Leave time to decode the page.
+    search_deadline = REQUEST_TIMEOUT_SECONDS + SEARCH_READ_TIMEOUT_SECONDS + 5
     for name, (input_type, summary) in _READ_INPUTS.items():
         spec = ToolSpec(
             id=ToolId(name),
@@ -246,7 +250,9 @@ def library_family(store: LibraryStore) -> ToolFamily:
             success_type=Observations,
             error_type=LibraryFailure,
             effect=ToolEffect.Read,
-            limits=ToolLimits(32768, 65536, 2, 30.0),
+            limits=ToolLimits(
+                32768, 65536, 2, search_deadline if name == "nexus.search" else 30.0
+            ),
         )
         bindings.append(
             ToolBinding(

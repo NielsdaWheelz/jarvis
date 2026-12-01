@@ -71,8 +71,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * everything pressed that is not content, bottom up: the index, the composer, slips and the reference, the docket,
- * and status words. the rows above the field and the index take what they need; the field takes
+ * the composer sits below slips, the reference, the docket and status words.
+ * the rows above the field take what they need. the field takes
  * what is left of [LocalFootBudget], between one line and six, then scrolls. only one line of field and rows that
  * already pass the budget (large type) pass it.
  */
@@ -80,7 +80,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun Foot(
     drafts: Drafts, history: ChatHistory, presence: Presence, api: HomeApi, reload: Pair<Int, Int>, page: Page,
-    onPage: (Page) -> Unit, talk: Talk, pendingRef: DiscussionRef?, closeRef: () -> Unit, problem: String?,
+    talk: Talk, pendingRef: DiscussionRef?, closeRef: () -> Unit, problem: String?,
     focus: Boolean, focused: () -> Unit, keyboardUp: Boolean, plateOpen: Boolean,
 ) {
     val context = LocalContext.current
@@ -366,19 +366,6 @@ internal fun Foot(
                     }
                 }
             },
-            {
-                if (!updateRequired && !keyboardUp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    val new = history.newTotal
-                    val onConversation = page == Page.Conversation
-                    LeafSort(Sort.Hours, "hours", page == Page.Hours, { if (page != Page.Hours) onPage(Page.Hours) })
-                    LeafSort(
-                        Sort.Conversation, if (new > 0) "conversation, $new new" else "conversation", onConversation,
-                        { if (onConversation) talk.nextNew++ else onPage(Page.Conversation) }, new = new,
-                        action = if (!onConversation) null else if (new > 0) "next new reply" else "latest",
-                    )
-                    LeafSort(Sort.Shelf, "shelf", page == Page.Shelf, { if (page != Page.Shelf) onPage(Page.Shelf) })
-                }
-            },
         ),
         modifier = Modifier.fillMaxWidth().then(if (updateRequired) Modifier else Modifier.onPreviewKeyEvent {
             if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -394,20 +381,18 @@ internal fun Foot(
                 else -> false
             }
         }),
-    ) { (rows, composer, index), constraints ->
+    ) { (rows, composer), constraints ->
         val loose = constraints.copy(minHeight = 0)
-        val placedIndex = index.map { it.measure(loose) }
-        val indexHeight = placedIndex.sumOf { it.height }
         // one line of the field, or the sorts beside it, whichever is taller, plus its rule.
         val oneLine = maxOf(48.dp.roundToPx(), (handStyle.lineHeight.value * handStyle.fontSize.toPx() + 24.dp.toPx()).toInt()) + 2.dp.roundToPx()
-        val placedRows = rows.map { it.measure(loose.copy(maxHeight = (loose.maxHeight - indexHeight - oneLine).coerceAtLeast(0))) }
+        val placedRows = rows.map { it.measure(loose.copy(maxHeight = (loose.maxHeight - oneLine).coerceAtLeast(0))) }
         val rowsHeight = placedRows.sumOf { it.height }
-        val left = (budget.roundToPx() - rowsHeight - indexHeight).coerceAtLeast(oneLine)
+        val left = (budget.roundToPx() - rowsHeight).coerceAtLeast(oneLine)
         val placedComposer = composer.map { it.measure(loose.copy(maxHeight = minOf(left, loose.maxHeight).coerceAtLeast(0))) }
-        val height = (rowsHeight + placedComposer.sumOf { it.height } + indexHeight).coerceIn(constraints.minHeight, constraints.maxHeight)
+        val height = (rowsHeight + placedComposer.sumOf { it.height }).coerceIn(constraints.minHeight, constraints.maxHeight)
         layout(constraints.maxWidth, height) {
             var y = 0
-            for (placeable in placedRows + placedComposer + placedIndex) {
+            for (placeable in placedRows + placedComposer) {
                 placeable.place(0, y)
                 y += placeable.height
             }

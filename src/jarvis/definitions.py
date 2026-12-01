@@ -73,6 +73,7 @@ from jarvis.agent_tools import AGENT_READ_IDS, AGENT_WRITE_IDS
 from jarvis.attachment_tools import SUBMISSION_READ_IDS, SUBMISSION_WRITE_IDS
 from jarvis.config import decode_config_json
 from jarvis.event_tools import EVENT_MUTATION_IDS, EVENT_READ_IDS
+from jarvis.library_curation import LIBRARY_CONTEXT_IDS, LIBRARY_MUTATION_IDS
 from jarvis.library_tools import LIBRARY_READ_IDS
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
@@ -121,6 +122,7 @@ MAIN_READ_IDS = (
     ToolId("gmail.get_draft"),
     *SUBMISSION_READ_IDS,
     *LIBRARY_READ_IDS,
+    *LIBRARY_CONTEXT_IDS,
     ToolId("drive.search"),
     ToolId("drive.recent"),
     ToolId("drive.get"),
@@ -171,6 +173,7 @@ MAIN_WRITE_IDS = (
     ToolId("gmail.create_draft"),
     *AGENT_WRITE_IDS,
     *WORK_MUTATION_IDS,
+    *LIBRARY_MUTATION_IDS,
     *EVENT_MUTATION_IDS,
     *SUBMISSION_WRITE_IDS,
 )
@@ -467,9 +470,10 @@ def build_definitions(
     """Build one full main plan and the isolated memory roles."""
 
     revision = _role_revision("main", main_provider)
-    expected_ids = tuple(
-        sorted((*MAIN_READ_IDS, MEMORY_SAVE_NOTE_SPEC.id, *MAIN_WRITE_IDS))
-    )
+    required = set((*MAIN_READ_IDS, MEMORY_SAVE_NOTE_SPEC.id, *MAIN_WRITE_IDS))
+    if not LIBRARY_MUTATION_IDS.intersection(catalog.tool_ids):
+        required -= LIBRARY_MUTATION_IDS
+    expected_ids = tuple(sorted(required))
     if tuple(catalog.tool_ids) != expected_ids:
         raise ValueError(
             "main catalog must contain exactly the admitted read, write and local tools"

@@ -91,6 +91,7 @@ class WebUpload:
 @dataclass(frozen=True, slots=True)
 class AttachmentRecord:
     id: UUID
+    source_kind: str
     filename: str | None
     media_type: str | None
     size_bytes: int | None
@@ -106,6 +107,7 @@ class AttachmentRecord:
 def _record(row: RowMapping) -> AttachmentRecord:
     return AttachmentRecord(
         id=row["id"],
+        source_kind=row["source"]["kind"],
         filename=row["filename"],
         media_type=row["media_type"],
         size_bytes=row["size_bytes"],

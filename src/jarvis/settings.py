@@ -159,6 +159,8 @@ class Settings(MemoryJobSettings):
     nexus_work_token: SecretStr = Field(repr=False)
     nexus_library_token: SecretStr = Field(repr=False)
     nexus_library_account_id: UUID
+    nexus_library_tier: Literal["read", "curate"]
+    nexus_storage_origin: str | None = None
     maps_api_key: SecretStr = Field(repr=False)
     brave_api_key: SecretStr = Field(repr=False)
     delivery_batch_size: int = Field(default=20, ge=1, le=100)

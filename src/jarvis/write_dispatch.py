@@ -64,7 +64,9 @@ from jarvis.agent_tools import (
     AgentTargetInput,
 )
 from jarvis.attachments import AttachmentStore
+from jarvis.library_curation import LIBRARY_MUTATION_IDS
 from jarvis.mail_files import MailFileFailure, MailFiles
+from jarvis.nexus_library import LibraryPending, LibraryStore
 from jarvis.presence import Presence
 from jarvis.read_dispatch import ReadToolDispatcher
 from jarvis.read_positions import ReadPositionClosed
@@ -569,7 +571,7 @@ async def execute_recorded_action(
 
 # These are the durable actions with an original settlement path below.
 RECOVERABLE_ACTION_IDS = WRITE_TOOL_IDS.union(
-    AGENT_WRITE_IDS, LOCAL_RETRY_ACTION_IDS, WORK_MUTATION_IDS
+    AGENT_WRITE_IDS, LOCAL_RETRY_ACTION_IDS, WORK_MUTATION_IDS, LIBRARY_MUTATION_IDS
 )
 
 
@@ -581,6 +583,7 @@ class ActionRecovery:
         *,
         actions: ActionStore,
         work: WorkStore,
+        library: LibraryStore,
         attachments: AttachmentStore,
         mail_files: MailFiles,
         plan: FrozenToolPlan,
@@ -590,7 +593,8 @@ class ActionRecovery:
     ) -> None:
         self._actions = actions
         self._work = work
-        self._work_retries: dict[UUID, datetime] = {}
+        self._library = library
+        self._nexus_retries: dict[UUID, datetime] = {}
         self._attachments = attachments
         self._mail_files = mail_files
         self._plan = plan
@@ -600,7 +604,7 @@ class ActionRecovery:
 
     @property
     def retry_at(self) -> datetime | None:
-        return min(self._work_retries.values(), default=None)
+        return min(self._nexus_retries.values(), default=None)
 
     async def recover(self, *, allow_queued_execution: bool = True) -> int:
         if type(allow_queued_execution) is not bool:
@@ -690,27 +694,33 @@ class ActionRecovery:
             await self._actions.reconcile_agent_receipt(stored.id)
             return
         binding = self._binding(stored)
-        if stored.tool_name in WORK_MUTATION_IDS:
+        if (
+            stored.tool_name in WORK_MUTATION_IDS
+            or stored.tool_name in LIBRARY_MUTATION_IDS
+        ):
             if not allow_queued_execution:
                 return
             now = datetime.now(UTC)
-            retry = self._work_retries.get(stored.id)
+            retry = self._nexus_retries.get(stored.id)
             if retry is not None and retry > now:
                 return
-            self._work_retries.pop(stored.id, None)
+            self._nexus_retries.pop(stored.id, None)
             if stored.status == "queued":
                 await self._execute(stored.id, binding)
                 stored = await self._require(stored.id)
                 if stored.status == "executing":
-                    self._work_retries[stored.id] = now + timedelta(seconds=60)
+                    self._nexus_retries[stored.id] = now + timedelta(seconds=60)
             elif stored.status == "executing":
                 request = binding.spec.input_type.model_validate(stored.arguments)
                 try:
-                    await self._work.mutate(
-                        stored.id, stored.tool_name, request.arguments
+                    store = (
+                        self._library
+                        if stored.tool_name in LIBRARY_MUTATION_IDS
+                        else self._work
                     )
-                except WorkRecoveryRequired:
-                    self._work_retries[stored.id] = now + timedelta(seconds=60)
+                    await store.mutate(stored.id, stored.tool_name, request.arguments)
+                except (WorkRecoveryRequired, LibraryPending):
+                    self._nexus_retries[stored.id] = now + timedelta(seconds=60)
             return
         maximum_transitions = stored.execution_contract.max_attempts * 2 + 1
         for _ in range(maximum_transitions):

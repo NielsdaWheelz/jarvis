@@ -25,8 +25,27 @@ from llm_tools import (
 from pydantic import Field, ValidationError, model_validator
 
 from jarvis._model import ClosedModel
-from jarvis.action_requests import CanonicalUuid
-from jarvis.nexus_library import READ_ROUTES, LibraryError, LibraryStore
+from jarvis.action_requests import CanonicalUuid, request_binding, request_spec
+from jarvis.library_curation import (
+    FiledReceipt,
+    FilingContext,
+    FilingInput,
+    ImportedReceipt,
+    ImportInput,
+    ImportStatus,
+    LibraryFailure,
+    LibraryReceipt,
+    PlaceInput,
+    StatusInput,
+    UndoInput,
+    UndoneReceipt,
+)
+from jarvis.nexus_library import (
+    READ_ROUTES,
+    LibraryError,
+    LibraryStore,
+    library_attempts,
+)
 
 
 class Search(ClosedModel):
@@ -99,12 +118,7 @@ class Observations(ClosedModel):
     next_cursor: str | None = None
     observed_state: str | None = None
     semantic_status: str | None = None
-
-
-class LibraryFailure(ClosedModel):
-    type: Literal["NexusLibraryFailure"] = "NexusLibraryFailure"
-    status: int
-    code: str
+    phase: str | None = None
 
 
 _READ_INPUTS = {
@@ -147,42 +161,44 @@ def library_family(store: LibraryStore) -> ToolFamily:
             raise DeclaredToolFailure(
                 LibraryFailure(status=422, code="invalid_target"), actual_attempts=0
             ) from None
-        try:
-            page = await store.read(str(ctx.grant.id), arguments)
-            for row in page["observations"]:
-                if row.get("target") is not None:
-                    if not isinstance(row["target"], dict):
-                        raise ValueError("invalid target")
-                    row["target"] = canonical_json_bytes(row["target"]).decode()
-            result = Observations.model_validate(
-                {
-                    **page,
-                    "account_id": store.account_id,
-                    "grant_id": store.grant_id,
-                    "read_invocation_id": str(
-                        UUID(str(ctx.position).removeprefix("native-invocation:"))
-                    ),
-                }
-            )
-            if (
-                len(
-                    canonical_json_bytes(
-                        {"type": "Success", "value": result.model_dump(mode="json")}
-                    )
+        with library_attempts() as count:
+            try:
+                page = await store.read(str(ctx.grant.id), arguments)
+                for row in page["observations"]:
+                    if row.get("target") is not None:
+                        if not isinstance(row["target"], dict):
+                            raise ValueError("invalid target")
+                        row["target"] = canonical_json_bytes(row["target"]).decode()
+                result = Observations.model_validate(
+                    {
+                        **page,
+                        "account_id": store.account_id,
+                        "grant_id": store.grant_id,
+                        "read_invocation_id": str(
+                            UUID(str(ctx.position).removeprefix("native-invocation:"))
+                        ),
+                    }
                 )
-                > ctx.grant.limits.max_output_bytes
-            ):
-                raise LibraryError(503, "nexus_response_too_large")
-        except LibraryError as exc:
-            raise DeclaredToolFailure(
-                LibraryFailure(status=exc.status, code=exc.code), actual_attempts=1
-            ) from None
-        except (ValueError, TypeError, KeyError, AttributeError, ValidationError):
-            raise DeclaredToolFailure(
-                LibraryFailure(status=503, code="invalid_nexus_response"),
-                actual_attempts=1,
-            ) from None
-        return HandlerSuccess(result, actual_attempts=1)
+                if (
+                    len(
+                        canonical_json_bytes(
+                            {"type": "Success", "value": result.model_dump(mode="json")}
+                        )
+                    )
+                    > ctx.grant.limits.max_output_bytes
+                ):
+                    raise LibraryError(503, "nexus_response_too_large")
+            except LibraryError as exc:
+                raise DeclaredToolFailure(
+                    LibraryFailure(status=exc.status, code=exc.code),
+                    actual_attempts=count[0],
+                ) from None
+            except (ValueError, TypeError, KeyError, AttributeError, ValidationError):
+                raise DeclaredToolFailure(
+                    LibraryFailure(status=503, code="invalid_nexus_response"),
+                    actual_attempts=count[0],
+                ) from None
+            return HandlerSuccess(result, actual_attempts=count[0])
 
     bindings: list[ToolBinding[Any, Any, Any]] = []
     for name, (input_type, summary) in _READ_INPUTS.items():
@@ -210,4 +226,136 @@ def library_family(store: LibraryStore) -> ToolFamily:
                 {"account_id": store.account_id},
             )
         )
+
+    async def context(value: ClosedModel, ctx: ExecutionContext) -> HandlerSuccess[Any]:
+        with library_attempts() as count:
+            try:
+                if isinstance(value, FilingInput):
+                    media = (
+                        value.source.model_dump(mode="json")
+                        if value.source is not None
+                        else value.media_ref
+                    )
+                    result = FilingContext.model_validate(
+                        await store.context(media, value.original_command_id)
+                    )
+                elif isinstance(value, StatusInput):
+                    result = await store.import_status(
+                        value.import_ref, value.source_attempt_id
+                    )
+                else:
+                    raise TypeError("invalid library read binding")
+                if (
+                    len(
+                        canonical_json_bytes(
+                            {"type": "Success", "value": result.model_dump(mode="json")}
+                        )
+                    )
+                    > ctx.grant.limits.max_output_bytes
+                ):
+                    raise LibraryError(503, "nexus_response_too_large")
+                return HandlerSuccess(result, actual_attempts=count[0])
+            except LibraryError as exc:
+                raise DeclaredToolFailure(
+                    LibraryFailure(status=exc.status, code=exc.code),
+                    actual_attempts=count[0],
+                ) from None
+
+    async def mutate(
+        value: ClosedModel, ctx: ExecutionContext
+    ) -> HandlerSuccess[LibraryReceipt]:
+        if not ctx.effect_id or str(ctx.effect_id) != str(ctx.position):
+            raise RuntimeError("library write position must equal its action id")
+        result, attempts = await store.mutate(
+            UUID(str(ctx.effect_id)), ctx.grant.id, value
+        )
+        if result["type"] == "Failure":
+            raise DeclaredToolFailure(
+                LibraryFailure.model_validate(result["error"]), actual_attempts=attempts
+            )
+        return HandlerSuccess(
+            LibraryReceipt.model_validate(result["value"]), actual_attempts=attempts
+        )
+
+    for name, summary, model, output in (
+        (
+            "nexus.filing.context",
+            "Read named destinations, audiences and current guards for filing.",
+            FilingInput,
+            FilingContext,
+        ),
+        (
+            "nexus.import.status",
+            "Check current import placement, source and search readiness.",
+            StatusInput,
+            ImportStatus,
+        ),
+    ):
+        read_spec = ToolSpec(
+            id=ToolId(name),
+            summary=summary,
+            documentation=PromptDocument(summary),
+            input_type=model,
+            success_type=output,
+            error_type=LibraryFailure,
+            effect=ToolEffect.Read,
+            limits=ToolLimits(8192, 65536, 3, 60),
+        )
+        bindings.append(
+            ToolBinding(
+                read_spec,
+                Available(context),
+                ReplayPolicy.ReDispatchable,
+                "jarvis-" + name + "-v1",
+                PolicyEpoch("jarvis-nexus-library-v1"),
+                {"account_id": store.account_id},
+            )
+        )
+
+    if store.tier == "curate":
+        for name, summary, model, receipt_type in (
+            (
+                "nexus.import",
+                "Import a submitted PDF/EPUB or a supported URL. Read the removal "
+                "revision from filing context. A null library retains it personally.",
+                ImportInput,
+                ImportedReceipt,
+            ),
+            (
+                "nexus.library.place",
+                "File or unfile one media item in a named library. Use a reply and "
+                "slot for a cited work. Take guards from filing context. Shared filing "
+                "can disclose the work and eligible highlights.",
+                PlaceInput,
+                FiledReceipt,
+            ),
+            (
+                "nexus.library.undo",
+                "Undo an eligible inserted placement using its original command id.",
+                UndoInput,
+                UndoneReceipt,
+            ),
+        ):
+            write_spec = request_spec(
+                id=ToolId(name),
+                summary=summary,
+                documentation=PromptDocument(summary),
+                input_type=model,
+                success_type=receipt_type,
+                error_type=LibraryFailure,
+                limits=ToolLimits(8192, 16384, 24, 180),
+            )
+            bindings.append(
+                request_binding(
+                    handler=mutate,
+                    spec=write_spec,
+                    replay_policy=ReplayPolicy.ReDispatchable,
+                    implementation_revision="jarvis-" + name + "-v1",
+                    policy_epoch=PolicyEpoch("jarvis-nexus-library-v1"),
+                    policy_inputs={
+                        "account_id": store.account_id,
+                        "integration": "jarvis-library-curate",
+                    },
+                )
+            )
     return ToolFamily("nexus", tuple(b.spec for b in bindings), tuple(bindings))

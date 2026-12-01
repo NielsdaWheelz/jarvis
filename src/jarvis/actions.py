@@ -85,6 +85,7 @@ from jarvis.db import (
 )
 from jarvis.delegation import delegation_evidence
 from jarvis.event_tools import EVENT_MUTATION_IDS
+from jarvis.library_curation import LIBRARY_MUTATION_IDS, LibraryFailure, LibraryReceipt
 from jarvis.messages import (
     append_waking_input,
     causal_component_ids,
@@ -2542,6 +2543,17 @@ def public_resolution_result(stored: StoredAction) -> dict[str, object]:
             for key, value in stored.result.items()
             if key != "reconciliation_basis"
         }
+    if stored.tool_name in LIBRARY_MUTATION_IDS and stored.status in {
+        "succeeded",
+        "failed",
+    }:
+        result = _stored_tool_result(stored)
+        if result["type"] == "Success":
+            LibraryReceipt.model_validate(result["value"])
+            return cast(dict[str, object], result)
+        if result["error"].get("type") == "NexusLibraryFailure":
+            LibraryFailure.model_validate(result["error"])
+            return cast(dict[str, object], result)
     if (
         stored.tool_name in WORK_MUTATION_IDS
         and stored.status in {"succeeded", "failed"}

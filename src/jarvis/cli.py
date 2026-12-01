@@ -105,6 +105,7 @@ from jarvis.native_runtime import (
     neon_paid_ready,
     recover_native_products,
 )
+from jarvis.nexus_library import LibraryError
 from jarvis.nexus_work import NexusWork
 from jarvis.owner_gmail import OwnerGmail
 from jarvis.owner_gmail_state import (
@@ -684,6 +685,7 @@ async def _serve(
                     action_recovery = ActionRecovery(
                         actions=actions,
                         work=work,
+                        library=composition.library,
                         attachments=composition.attachments,
                         mail_files=composition.mail_files,
                         plan=definitions.plans["main"],
@@ -1059,7 +1061,7 @@ async def check_activation(
                         _memory_service(settings, config, database)
                     )
 
-                    _, definitions, _ = await _compose_main(
+                    composition, definitions, _ = await _compose_main(
                         owner=JarvisOwner(
                             database,
                             scope,
@@ -1087,7 +1089,9 @@ async def check_activation(
                         brave_http=http,
                         qualify_neon=True,
                     )
+                    await composition.library.verify()
                 except (
+                    LibraryError,
                     AgentRuntimeError,
                     AgentRuntimeDefect,
                     ConfigurationError,

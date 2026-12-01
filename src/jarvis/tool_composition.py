@@ -232,6 +232,11 @@ def build_tool_composition(
         settings.nexus_origin,
         settings.nexus_library_token.get_secret_value(),
         str(settings.nexus_library_account_id),
+        tier=settings.nexus_library_tier,
+        storage=settings.nexus_storage_origin,
+        attachments=attachments,
+        google_read=google_read,
+        current_google_grant=current_grant,
     )
     catalog = ToolCatalog.compose(
         (

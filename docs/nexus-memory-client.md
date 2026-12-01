@@ -2,10 +2,11 @@
 
 ## installed nexus
 
-the nexus relay is disabled pending confirmation of the intended signed-in
-account. the authenticated follow-up ran on a different account from the
-one provisioned and had neither memory tools nor capture. the infrastructure
-checks below used the provisioned identity in operator probes.
+jarvis revoked both nexus credentials and disabled the relay pending
+confirmation of the intended signed-in account. the authenticated follow-up
+ran on a different account from the one provisioned and had neither memory
+tools nor capture. the infrastructure checks below used the provisioned
+identity in operator probes.
 [owner binding incident](issues/nexus-owner-capture-verification.md)
 
 the december 1, 2026 utc rollout installed nexus `d726e0c5` at schema

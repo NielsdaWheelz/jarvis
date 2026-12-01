@@ -1,6 +1,6 @@
 """Fixed library routes, registered identities and typed curation contracts."""
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from llm_tools import ToolId
 from pydantic import Field, model_validator
@@ -27,6 +27,14 @@ LIBRARY_MUTATION_IDS = frozenset(
 LIBRARY_CONTEXT_IDS = frozenset(
     map(ToolId, ("nexus.filing.context", "nexus.import.status"))
 )
+
+
+class LibraryError(Exception):
+    def __init__(
+        self, status: int, code: str, *, receipt: dict[str, Any] | None = None
+    ) -> None:
+        super().__init__(code)
+        self.status, self.code, self.receipt = status, code, receipt
 
 
 class ReplySlot(ClosedModel):

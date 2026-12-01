@@ -882,6 +882,8 @@ a {
 #inspection h1 { font-size: 1.5rem; }
 #inspection dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: .3rem 1rem; }
 #inspection dd { margin: 0; white-space: pre-wrap; }
+#inspection .nexus-filing { margin-block-start: 1.5rem; }
+#inspection .nexus-filing button { display: block; min-height: 2.75rem; text-align: start; }
 .literal { white-space: pre-wrap; }
 
 #canvas:has(#artifacts:not([hidden])) {

@@ -126,4 +126,3 @@ internal class WorkCommand(val itemId: String, val body: String) {
     }
 }
 
-internal class WorkCommandRefused(val status: Int, val detail: String?) : IOException(detail ?: "http $status")

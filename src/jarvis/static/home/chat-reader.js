@@ -130,12 +130,18 @@ function inline(parent, tokens, m, prefix) {
 export function updateCitations(root, m) {
   for (const anchor of root.querySelectorAll("[data-source-slot]")) {
     const slot = Number(anchor.dataset.sourceSlot);
-    const available = m.sources?.some(source => source.slot === slot && source.state === "available");
+    const source = m.sources?.find(source => source.slot === slot);
+    const available = source?.state === "available";
     if (available) {
       anchor.href = "/m/" + m.id + "/source/" + slot;
       anchor.removeAttribute("tabindex");
+      if (source.kind === "nexus") {
+        anchor.setAttribute("aria-label", [anchor.textContent, "source " + slot, source.title,
+          source.location_label, "open cited source"].filter(Boolean).join(" · "));
+      }
     } else {
       anchor.removeAttribute("href");
+      anchor.removeAttribute("aria-label");
       anchor.tabIndex = -1;
     }
     anchor.nextElementSibling.hidden = Boolean(available);

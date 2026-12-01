@@ -280,9 +280,17 @@ private fun Inline(node: Node, reader: Reader, modifier: Modifier = Modifier, st
                     val msg = reader.message
                     if (marker != null && msg?.string("role") == "assistant" && msg.optJSONArray("sources") != null) {
                         val slot = marker.groupValues[1].toIntOrNull()
-                        val bound = msg.objects("sources").any { it.optInt("slot") == slot && it.string("state") == "available" }
-                        if (slot != null && bound) link(n.destination, { reader.navigate(Route.Source(msg.getString("id"), slot)) }) { contents(false) }
-                        else {
+                        val bound = msg.objects("sources").firstOrNull {
+                            it.optInt("slot") == slot && it.string("state") == "available"
+                        }
+                        if (slot != null && bound != null) {
+                            link(n.destination, { reader.navigate(Route.Source(msg.getString("id"), slot)) }) {
+                                if (bound.string("kind") == "nexus") {
+                                    val spoken = listOfNotNull("open source $slot", bound.string("title"), bound.string("location_label"))
+                                    withAnnotation(VerbatimTtsAnnotation(spoken.joinToString(", "))) { contents(false) }
+                                } else contents(false)
+                            }
+                        } else {
                             contents(false)
                             append(" (source unavailable)")
                         }

@@ -836,6 +836,12 @@ function renderMessage(m, existing) {
     ...rows.map(([, , path]) => path),
     ...[node.reader, ...proposals].flatMap(group => [...group.querySelectorAll("a[href]")].map(a => a.getAttribute("href"))),
   ]);
+  for (const source of m.sources || []) {
+    if (source.kind !== "nexus" || source.state !== "available") continue;
+    const path = "/m/" + m.id + "/source/" + source.slot;
+    if (seen.has(path)) continue;
+    rows.push(["source " + source.slot, [source.title, source.location_label].filter(Boolean).join(" · "), path]);
+  }
   const refs = m.artifact_links.slice();
   if (m.present && !["draft", "source"].includes(m.present.ref.kind)) refs.push(m.present.ref);
   for (const ref of refs) {

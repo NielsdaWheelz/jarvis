@@ -9,7 +9,7 @@ from datetime import date as CivilDate
 from hashlib import sha256
 from json import JSONDecodeError
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, cast
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -74,6 +74,9 @@ from jarvis.workspace_consent import WorkspaceApprovals
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_reads import WorkspaceReads
 
+if TYPE_CHECKING:
+    from jarvis.nexus_library import LibraryStore
+
 _STATIC = Path(__file__).parent / "static" / "home"
 _PHONE_ROUTE = "/api/push/phone"
 _SHELL_CSP = (
@@ -116,6 +119,26 @@ class _WorkGesture(BaseModel):
     original_command_id: CanonicalUUID | None = None
 
 
+class _FilingGuards(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    included: bool
+    expected_order_revision: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
+    expected_removal_revision: (
+        Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")] | None
+    ) = None
+
+
+class _FilingGesture(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    command_id: CanonicalUUID
+    operation: Literal["place", "undo_filing"]
+    library_id: CanonicalUUID | None = None
+    guards: _FilingGuards | None = None
+    original_command_id: CanonicalUUID | None = None
+
+
 class _NativePermissionChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -146,12 +169,14 @@ def create_home_app(
     observe_chat: Callable[[], Awaitable[None]] | None = None,
     permissions: Permissions | None = None,
     workspace_approvals: WorkspaceApprovals | None = None,
+    library: LibraryStore | None = None,
 ) -> FastAPI:
     app = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
     )
     catalog = HomePages(pages)
     editor_epoch = mail_editor.epoch if mail_editor is not None else None
+    library_account = library.account_id if library is not None else None
 
     async def private(request: Request, call_next: RequestResponseEndpoint) -> Response:
         if request.url.path.startswith("/api/mail/") and (
@@ -333,7 +358,12 @@ def create_home_app(
                     text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 )
                 items, next_before = await conversation_page(
-                    conn, scope, before, editor_epoch=editor_epoch, source_grant=grant
+                    conn,
+                    scope,
+                    before,
+                    editor_epoch=editor_epoch,
+                    source_grant=grant,
+                    library_account=library_account,
                 )
                 attention = await conversation_attention(
                     conn, scope, [item["id"] for item in items]
@@ -362,7 +392,11 @@ def create_home_app(
 
     async def receipt(conn: AsyncConnection, identifier: UUID) -> dict[str, Any]:
         (row,) = await visible_messages(
-            conn, scope, [identifier], editor_epoch=editor_epoch
+            conn,
+            scope,
+            [identifier],
+            editor_epoch=editor_epoch,
+            library_account=library_account,
         )
         if row is None:
             raise HTTPException(503, "message unavailable")
@@ -390,35 +424,56 @@ def create_home_app(
                 text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             )
             return await visible_messages(
-                conn, scope, body.ids, editor_epoch=editor_epoch, source_grant=grant
+                conn,
+                scope,
+                body.ids,
+                editor_epoch=editor_epoch,
+                source_grant=grant,
+                library_account=library_account,
             )
 
     async def one_message(identifier: UUID) -> dict[str, Any]:
         grant = await source_grant()
         async with database.connect() as conn:
             (row,) = await visible_messages(
-                conn, scope, [identifier], editor_epoch=editor_epoch, source_grant=grant
+                conn,
+                scope,
+                [identifier],
+                editor_epoch=editor_epoch,
+                source_grant=grant,
+                library_account=library_account,
             )
         if row is None:
             raise HTTPException(404)
         return row
 
-    async def evidence(identifier: str, slot: str) -> dict[str, Any]:
+    async def cited_source(
+        identifier: str, slot: str
+    ) -> tuple[UUID, int, dict[str, Any]]:
         try:
             reply = canonical_uuid(identifier)
         except ValueError as exc:
             raise HTTPException(404) from exc
         if not re.fullmatch(r"[1-9][0-9]?", slot) or int(slot) > MAX_SOURCES:
             raise HTTPException(404)
-        grant = await source_grant()
         async with database.connect() as conn:
             locator = await source_slot(conn, scope, reply, int(slot))
-            if locator is None:
-                raise HTTPException(404)
-            if not isinstance(locator, dict):
-                logging.getLogger(__name__).debug("source unavailable: invalid_locator")
-                return {"state": "unavailable"}
-            indexed = cast(dict[str, Any], locator)
+        if locator is None:
+            raise HTTPException(404)
+        return (
+            reply,
+            int(slot),
+            cast(dict[str, Any], locator) if isinstance(locator, dict) else {},
+        )
+
+    async def evidence(identifier: str, slot: str) -> dict[str, Any]:
+        _, _, indexed = await cited_source(identifier, slot)
+        if indexed.get("kind") == "nexus":
+            if library is None:
+                return {"kind": "nexus", "state": "unavailable"}
+            return await library.resolve(indexed)
+        grant = await source_grant()
+        async with database.connect() as conn:
             if not source_is_available(indexed, grant):
                 reason = (
                     "grant_fenced" if indexed.get("state") == "available" else "unbound"
@@ -432,6 +487,50 @@ def create_home_app(
             logging.getLogger(__name__).debug("source unavailable: grant_changed")
             return {"state": "unavailable"}
         return detail
+
+    async def filing(identifier: str, slot: str, request: Request) -> dict[str, Any]:
+        from jarvis.nexus_library import LibraryError
+
+        reply, number, indexed = await cited_source(identifier, slot)
+        if indexed.get("kind") != "nexus":
+            raise HTTPException(404)
+        if library is None:
+            raise HTTPException(503, "nexus_library_unavailable")
+        try:
+            if request.method == "GET":
+                return await library.filing_context(indexed)
+            invalid = HTTPException(422, "invalid_filing_gesture")
+            body = await read_body(request.stream(), 2048, invalid)
+            try:
+                gesture = _FilingGesture.model_validate_json(body)
+            except ValidationError:
+                raise invalid from None
+            supplied = gesture.model_fields_set - {"command_id", "operation"}
+            arguments = gesture.model_dump(mode="json", exclude_unset=True)
+            if gesture.operation == "place":
+                guards = gesture.guards
+                if (
+                    supplied != {"library_id", "guards"}
+                    or gesture.library_id is None
+                    or guards is None
+                    or (guards.expected_removal_revision is not None) != guards.included
+                    or ("expected_removal_revision" in guards.model_fields_set)
+                    != guards.included
+                ):
+                    raise invalid
+                del arguments["guards"]
+                arguments.update(guards.model_dump(exclude_unset=True))
+            elif (
+                supplied != {"original_command_id"}
+                or gesture.original_command_id is None
+            ):
+                raise invalid
+            return await library.quick_filing(reply, number, indexed, arguments)
+        except LibraryError as exc:
+            status = exc.status
+            if status in (401, 403):
+                status = 404 if request.method == "GET" else 503
+            raise HTTPException(status, exc.code) from None
 
     async def revision(message_id: UUID, action_id: UUID) -> dict[str, Any]:
         async with database.connect() as conn:
@@ -618,6 +717,11 @@ def create_home_app(
     app.add_api_route("/api/presence", read_presence, methods=["GET"])
     app.add_api_route(
         "/api/messages/{identifier}/sources/{slot}", evidence, methods=["GET"]
+    )
+    app.add_api_route(
+        "/api/messages/{identifier}/sources/{slot}/filing",
+        filing,
+        methods=["GET", "POST"],
     )
     app.add_api_route(
         "/api/mail/{message_id}/revision/{action_id}", revision, methods=["GET"]

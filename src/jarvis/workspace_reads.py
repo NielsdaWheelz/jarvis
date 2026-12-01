@@ -7,7 +7,7 @@ import base64
 import hashlib
 import io
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from itertools import chain, groupby
@@ -731,11 +731,23 @@ class Failure(Closed):
 
 
 @dataclass(frozen=True, slots=True)
+class RetainedWorkspaceRead:
+    response: dict[str, object]
+    binary: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
 class WorkspaceReadAccess:
     invocation_id: str
     before_send: Callable[
         [str, dict[str, object], str, str, dict[str, object]], Awaitable[None]
     ]
+    reopen: (
+        Callable[
+            [Product, str, dict[str, object]], Awaitable[RetainedWorkspaceRead | None]
+        ]
+        | None
+    ) = field(default=None, kw_only=True)
 
 
 def _digest(value: object) -> str:
@@ -1002,6 +1014,16 @@ class WorkspaceReads:
         async def check() -> None:
             await access.before_send(public, selectors, product, tool, args)
 
+        if access.reopen is not None:
+            await check()
+            retained = await access.reopen(product, tool, args)
+            if retained is not None:
+                if download is not None:
+                    binary = retained.binary
+                    if binary is None or len(binary) > download[1]:
+                        raise WorkspaceError("source_changed")
+                    await joined_thread(download[0].write, binary)
+                return retained.response
         return await self.client.call(
             product,
             tool,

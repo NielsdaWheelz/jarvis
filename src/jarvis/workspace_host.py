@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -23,18 +24,22 @@ from jarvis.db import (
     native_invocation,
     native_tool_admission_open,
     proven_native_delivery,
+    workspace_approval,
 )
-from jarvis.messages import latest_control
+from jarvis.messages import causal_component_ids, latest_control
 from jarvis.ownership import lock_conversation
 from jarvis.workspace_catalog import CATALOG_READ_IDS, CatalogRead
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_mcp import (
     DRIVE_SCOPE,
     GMAIL_ATTACHMENT_READ_SCOPE,
+    Product,
     WorkspaceError,
+    workspace_target_key,
 )
 from jarvis.workspace_reads import (
     DriveCursor,
+    RetainedWorkspaceRead,
     Token,
     WorkspaceReadAccess,
     gmail_attachment_part_id,
@@ -77,6 +82,7 @@ class NativeWorkspaceRead(WorkspaceReadAccess):
     grant_id: UUID
     source_digest: str
     require_current: Callable[[AsyncConnection | None], Awaitable[None]]
+    approval_ids: tuple[UUID, ...] = ()
 
 
 def current_workspace_read() -> WorkspaceReadAccess:
@@ -136,7 +142,7 @@ class WorkspaceHost:
         attempt_id = UUID(lineage.attempt_id)
         input_ids = tuple(map(UUID, lineage.input_ids))
 
-        async def authorize(connection: AsyncConnection) -> None:
+        async def authorize(connection: AsyncConnection) -> tuple[UUID, ...]:
             await lock_conversation(connection, self.owner.scope_id)
             latest = self.enrollment()
             if latest is None or latest != grant:
@@ -175,6 +181,7 @@ class WorkspaceHost:
                 await connection.execute(
                     select(
                         message.c.id,
+                        message.c.source,
                         (
                             message.c.request_state.in_(("pending", "waiting"))
                             & message.c.processing_parked_at.is_(None)
@@ -198,6 +205,11 @@ class WorkspaceHost:
                 raise WorkspaceError("workspace_input_changed")
             if not any(row.live for row in delivered):
                 raise WorkspaceError("workspace_read_not_authorized")
+            return tuple(
+                row.id
+                for row in delivered
+                if row.live and row.source == "workspace_approval"
+            )
 
         async def require_current(connection: AsyncConnection | None) -> None:
             if connection is None:
@@ -206,7 +218,64 @@ class WorkspaceHost:
             else:
                 await authorize(connection)
 
-        await require_current(None)
+        async with self.owner.database.begin() as connection:
+            approval_events = await authorize(connection)
+            approval_ids = ()
+            if approval_events and tool not in CATALOG_READ_IDS:
+                component = await causal_component_ids(connection, approval_events)
+                approval_ids = tuple(
+                    UUID(identifier)
+                    for identifier in (
+                        await connection.scalars(
+                            select(message.c.source_message_id).where(
+                                message.c.id.in_(component),
+                                message.c.source_conversation_id == self.owner.scope_id,
+                                message.c.source == "workspace_approval",
+                            )
+                        )
+                    )
+                )
+
+        async def reopen(
+            product: Product, operation: str, wire: dict[str, object]
+        ) -> RetainedWorkspaceRead | None:
+            approved = workspace_approval.c
+            original = native_invocation.alias("original_read")
+            async with self.owner.database.connect() as connection:
+                retained = (
+                    await connection.execute(
+                        select(approved.result, approved.binary)
+                        .select_from(workspace_approval)
+                        .join(original, original.c.id == approved.invocation_id)
+                        .join(
+                            native_invocation,
+                            native_invocation.c.id == UUID(lineage.invocation_id),
+                        )
+                        .where(
+                            approved.id.in_(approval_ids),
+                            approved.scope == self.owner.scope_id,
+                            approved.state == "finished",
+                            approved.result["status"].as_string() == "complete",
+                            approved.grant_id == grant.grant_id,
+                            approved.product == product,
+                            approved.operation == operation,
+                            approved.target_key
+                            == workspace_target_key(grant.grant_id, wire),
+                            original.c.tool_id == tool,
+                            original.c.validation == "accepted",
+                            original.c.frozen_contract["effect"].as_string() == "Read",
+                            original.c.proposal["arguments"]
+                            == native_invocation.c.proposal["arguments"],
+                        )
+                        .order_by(approved.finished_at.desc(), approved.id)
+                        .limit(1)
+                    )
+                ).one_or_none()
+            if retained is None:
+                return None
+            return RetainedWorkspaceRead(
+                json.loads(retained.result["response_json"]), retained.binary
+            )
 
         if tool in CATALOG_READ_IDS:
             product = arguments["product"]
@@ -332,4 +401,6 @@ class WorkspaceHost:
             grant_id=grant.grant_id,
             source_digest=source_digest,
             require_current=require_current,
+            reopen=reopen if approval_ids else None,
+            approval_ids=approval_ids,
         )

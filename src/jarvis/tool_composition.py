@@ -172,18 +172,18 @@ def build_tool_composition(
         editor_stamp=draft_stamp,
     )
 
+    async def require_approval_grant(call: WorkspaceApprovalCall) -> None:
+        current = tokens.enrollment()
+        if current is None or (current.grant_id, current.account) != (
+            call.request.grant_id,
+            call.account,
+        ):
+            raise WorkspaceError("grant_unavailable", known_no_effect=True)
+
     async def recheck_approval(
         call: WorkspaceApprovalCall, origin: UUID | None
     ) -> None:
-        async def require_grant() -> None:
-            current = tokens.enrollment()
-            if current is None or (current.grant_id, current.account) != (
-                call.request.grant_id,
-                call.account,
-            ):
-                raise WorkspaceError("grant_unavailable", known_no_effect=True)
-
-        await require_grant()
+        await require_approval_grant(call)
         if agent_read_only(call.request.product, call.request.operation) is False:
             action = await actions.action_for_invocation(call.invocation)
             if (
@@ -193,8 +193,21 @@ def build_tool_composition(
             ):
                 raise WorkspaceError("invocation_unavailable", known_no_effect=True)
             await workspace_writes.recheck_approval(
-                action.workspace_effect, call, require_grant
+                action.workspace_effect, call, partial(require_approval_grant, call)
             )
+
+    async def observe_draft(
+        call: WorkspaceApprovalCall, response: dict[str, object]
+    ) -> dict[str, object]:
+        action = await actions.action_for_invocation(call.invocation)
+        if action is None or action.workspace_effect is None:
+            return {}
+        return await workspace_writes.approval_draft_receipt(
+            action.workspace_effect,
+            call,
+            response,
+            partial(require_approval_grant, call),
+        )
 
     gmail_reads, calendar_reads, drive_reads = workspace_read_families(google_read)
     native_reads = catalog_reads(workspace, google_read.grant_id, workspace_access)
@@ -255,7 +268,9 @@ def build_tool_composition(
     return ToolComposition(
         catalog,
         workspace_approvals,
-        partial(workspace_approvals.run_one, workspace, recheck_approval),
+        partial(
+            workspace_approvals.run_one, workspace, recheck_approval, observe_draft
+        ),
         workspace_writes,
         event_poller,
         attachments,

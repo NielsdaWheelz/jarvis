@@ -66,7 +66,7 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
         self.enrollment = self.grant
         self.raw_message = raw(CONTENT)
         self.error = None
-        self.provider = MagicMock(foreground_endpoint="v1")
+        self.provider = MagicMock(foreground_endpoint="v1", approvals=None)
 
         async def provider(product, tool, args, *, before_send, **kwargs):
             await before_send()

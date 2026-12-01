@@ -7,8 +7,10 @@ amended november 29. the owner chose google's approval-capable endpoint for fore
 amended november 30. google approval cards have no jarvis deadline. the host
 records the exact deferred call, releases the turn, and submits the google
 continuation only after an authenticated owner choice and a current grant and
-target check. a delayed result enters main as a new event, with the original
-provider response available through its invocation receipt. a replacement
+target check. a delayed result enters main as a new event. catalog results
+reopen through the invocation receipt. typed reads recover the exact wire
+result inside their existing projection when the same read is called again
+in that event's request lineage. a replacement
 google form requires a fresh choice. an interrupted transmission with an unknown
 outcome is recorded for reconciliation. owner mail send review remains manual
 and reopens until the owner answers or the draft or grant changes. google

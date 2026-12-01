@@ -303,6 +303,7 @@ class WorkspaceApprovals:
         self,
         client: WorkspaceMcpClient,
         recheck: Callable[[WorkspaceApprovalCall, UUID | None], Awaitable[None]],
+        observe_draft: Callable[[WorkspaceApprovalCall, Obj], Awaitable[Obj]],
     ) -> bool:
         async with self._database.connect() as conn:
             row = (
@@ -361,9 +362,10 @@ class WorkspaceApprovals:
 
         replacement = None
         binary = None
+        response = None
         try:
             with io.BytesIO() as file:
-                result = await client.continue_approval(
+                response = await client.continue_approval(
                     call,
                     row["choice"],
                     enter,
@@ -373,7 +375,7 @@ class WorkspaceApprovals:
                     binary = file.getvalue()
             outcome: Obj = {
                 "status": "complete",
-                "response_json": json.dumps(result, allow_nan=False),
+                "response_json": json.dumps(response, allow_nan=False),
             }
         except WorkspaceApprovalRequired as exc:
             replacement = exc.call
@@ -417,6 +419,21 @@ class WorkspaceApprovals:
             await self._finish(conn, row, outcome, binary=binary)
             if replacement is not None:
                 await self._offer(conn, replacement, row["origin_id"])
+        if response is not None and (call.request.product, call.request.operation) == (
+            "gmail",
+            "create_draft",
+        ):
+            try:
+                observed = await observe_draft(call, response)
+            except WorkspaceError as exc:
+                observed = {"draft_readback_error": exc.kind}
+            if observed:
+                async with self._database.begin() as conn:
+                    await conn.execute(
+                        update(workspace_approval)
+                        .where(_A.id == row["id"])
+                        .values(result=outcome | observed)
+                    )
         self.notify_delivery()
         return True
 
@@ -466,6 +483,18 @@ class WorkspaceApprovals:
             )
         if status == "complete":
             fact["result_part"] = "workspace_approval_result"
+            invocation = (
+                await conn.execute(
+                    select(
+                        native_invocation.c.action_id, native_invocation.c.tool_id
+                    ).where(native_invocation.c.id == row["invocation_id"])
+                )
+            ).one_or_none()
+            if invocation is not None:
+                if invocation.action_id is not None:
+                    fact["action_id"] = str(invocation.action_id)
+                elif invocation.tool_id != "workspace.read":
+                    fact["reopen_original_tool"] = invocation.tool_id
             if binary is not None:
                 fact["file_path"] = f"/api/workspace/approvals/{row['id']}/file"
         await append_waking_input(

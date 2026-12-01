@@ -1208,7 +1208,10 @@ async def native_receipt_context(
             inputs = message.alias("selected_inputs")
             earliest = (
                 select(func.min(inputs.c.created_at))
-                .where(inputs.c.id == _uuid_array(selected_ids).any_())
+                .where(
+                    inputs.c.id == _uuid_array(selected_ids).any_(),
+                    inputs.c.role == "owner",
+                )
                 .scalar_subquery()
             )
             previous = (

@@ -21,6 +21,11 @@ def upgrade() -> None:
             receipt jsonb
         );
         GRANT SELECT, INSERT, UPDATE ON nexus_library_command TO jarvis_runtime;
+        DO $$ BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'jarvis_backup') THEN
+                GRANT SELECT ON public.nexus_library_command TO jarvis_backup;
+            END IF;
+        END $$;
     """)
 
 

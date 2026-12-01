@@ -16,18 +16,28 @@ the source and archive agreed on 34 messages, 12 attachment snapshots, and
 registration starts at message sequence 5, and export 17 is its backfill
 checkpoint. the former registration remained empty.
 
+the first verified signed-in librarian turn
+`4ee0dc4f-4211-4326-a0bc-4a0f0bfe1d86` completed one `memory.open` call and
+answered `nexus memory read ok`. nexus retains the read verb and success.
+the selector and result body remain transient. jarvis admitted the question
+and answer exactly once as export 18. both originals reopened by their
+native event ids, matched the source message hashes, and the acknowledged
+entry cleared from the nexus outbox.
+
 one full-import diagnostic in the live api container exhausted its memory
 cap and restarted the api. a lightweight protocol check passed after the
 restart and the public endpoint served the deployed release.
-[signed-in verification](issues/nexus-owner-capture-verification.md)
 
-## installed nexus
+## initial rollout and account mismatch
 
-jarvis revoked both initial credentials and disabled the relay after the
-first authenticated follow-up. that turn ran under a different account from
-the one provisioned and had neither memory tools nor capture. the earlier
-infrastructure checks used the provisioned identity in operator probes.
-[owner binding incident](issues/nexus-owner-capture-verification.md)
+the initial rollout selected an account from historical media ownership.
+the first authenticated follow-up `9371b9bf-86c3-446b-9551-931aadafab2d`
+ran under a distinct account with no memory tools or capture. jarvis revoked
+both initial credentials and disabled the relay. the provisioned account had
+zero persisted end-user tool calls and no captured turns. the archive retains
+its empty registration and one operator-written handoff note. the request
+logs record method, status, and request id. other reads using the credentials
+remain unverified.
 
 the december 1, 2026 utc rollout installed nexus `d726e0c5` at schema
 `0349`. the paired web release and backend passed local and public health

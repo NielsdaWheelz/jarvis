@@ -11,7 +11,7 @@ let active = null;
 
 function request(path, options = {}) {
   return fetch(path, { ...options, credentials: "same-origin", referrerPolicy: "same-origin", cache: "no-store",
-    headers: { "X-Jarvis-Viewer-Contract": "one-main-v2", ...options.headers } });
+    headers: { "X-Jarvis-Viewer-Contract": "one-main-v3", ...options.headers } });
 }
 
 function finish(run, message) {

@@ -320,6 +320,7 @@ private fun NexusFiling(path: String, api: HomeApi) {
     var destinations by remember(path) { mutableStateOf<JSONObject?>(null) }
     var undo by remember(path) { mutableStateOf<String?>(null) }
     var busy by remember(path) { mutableStateOf(false) }
+    var accessChanged by remember(path) { mutableStateOf(false) }
 
     fun submit(command: JSONObject, shelf: String) {
         if (busy) return
@@ -358,7 +359,11 @@ private fun NexusFiling(path: String, api: HomeApi) {
                         else -> " · current placement unchecked"
                     }
                 } catch (error: OwnerCommandRefused) {
-                    if (error.status == 409) "the shelf changed. check current destinations" else "nexus refused this filing"
+                    when {
+                        error.detail == "invalid_filing_gesture" -> "jarvis rejected this filing request. reload to try again"
+                        error.status == 409 -> "the shelf changed. check current destinations"
+                        else -> "nexus refused this filing"
+                    }
                 }
                 withContext(NonCancellable) {
                     if (!withContext(Dispatchers.IO) { preferences.edit().remove(path).commit() }) {
@@ -369,7 +374,9 @@ private fun NexusFiling(path: String, api: HomeApi) {
                     copy = words
                 }
             } catch (error: IOException) {
-                copy = "filing unconfirmed"
+                accessChanged = error is FilingAccessChanged
+                copy = if (accessChanged) "nexus access changed. the filing is saved for retry if access returns"
+                    else "filing unconfirmed"
                 if (error is SignInRequired || error is ViewerUpdateRequired) history.rejectAccess(error)
             } catch (_: JSONException) {
                 copy = "filing unconfirmed"
@@ -403,7 +410,7 @@ private fun NexusFiling(path: String, api: HomeApi) {
                 }
             }
         }
-    }, enabled = !busy)
+    }, enabled = !busy && !accessChanged)
     copy?.let { Note(it) }
     destinations?.let { result ->
         for (shelf in result.objects("destinations").filter { it.optBoolean("can_manage") }) {

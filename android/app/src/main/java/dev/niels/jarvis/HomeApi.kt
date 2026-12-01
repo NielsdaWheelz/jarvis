@@ -60,7 +60,7 @@ internal class HomeApi(context: Context) {
         val request = Request.Builder().url(url).method(method, payload)
         for ((name, value) in headers) request.header(name, value)
         request.header("Cache-Control", "no-store")
-        request.header("X-Jarvis-Viewer-Contract", "one-main-v2")
+        request.header("X-Jarvis-Viewer-Contract", "one-main-v3")
         if (method != "GET" && method != "HEAD") request.header("Origin", Routes.origin)
         var bearer = access.currentBearer() ?: throw SignInRequired()
         var response = execute(transport, request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
@@ -127,6 +127,11 @@ internal class HomeApi(context: Context) {
                     404, 409, 422 -> {
                         val detail = try { response.json().string("detail") } catch (_: IOException) { null }
                         throw OwnerCommandRefused(response.code, detail)
+                    }
+                    503 -> {
+                        val detail = try { response.json().string("detail") } catch (_: IOException) { null }
+                        if (detail == "nexus_library_access_changed") throw FilingAccessChanged()
+                        throw HttpFailure(response.code)
                     }
                     426 -> throw ViewerUpdateRequired()
                     else -> throw HttpFailure(response.code)
@@ -281,6 +286,7 @@ internal fun Response.json(): JSONObject = try {
 internal fun JSONObject.string(key: String): String? = opt(key) as? String
 
 internal class OwnerCommandRefused(val status: Int, val detail: String?) : IOException(detail ?: "http $status")
+internal class FilingAccessChanged : IOException("nexus library access changed")
 
 internal fun JSONObject.objects(key: String): List<JSONObject> = optJSONArray(key).objects()
 

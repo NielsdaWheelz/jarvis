@@ -72,7 +72,9 @@ function nexusSource(view, source, api, request, refresh) {
   if (source.href && ["exact", "changed_location"].includes(source.state)) {
     const url = URL.parse(source.href);
     if (url?.protocol === "https:" && !url.username && !url.password) {
-      body.append(link(source.state === "exact" ? "open " + (source.location_label || "source") : "open work", url.href));
+      const original = link(source.state === "exact" ? "open " + (source.location_label || "source") : "open work", url.href);
+      original.referrerPolicy = "no-referrer";
+      body.append(original);
     }
   }
   if (!source.can_file) return body;
@@ -119,8 +121,16 @@ function nexusSource(view, source, api, request, refresh) {
           command_id: crypto.randomUUID(), operation: "undo_filing", original_command_id: command.command_id,
         }, name));
       } else {
+        const detail = (await response.json()).detail;
+        if (response.status === 503 && detail === "nexus_library_access_changed") {
+          status.textContent = "nexus access changed. the filing is saved for retry if access returns.";
+          trigger.disabled = true;
+          refresh();
+          return;
+        }
         if (![404, 409, 422].includes(response.status)) throw new Error("filing unavailable");
-        copy = response.status === 409 ? "the shelf changed. check current destinations." : "nexus refused this filing.";
+        copy = detail === "invalid_filing_gesture" ? "jarvis rejected this filing request. reload to try again." :
+          response.status === 409 ? "the shelf changed. check current destinations." : "nexus refused this filing.";
       }
       pending = null;
       sessionStorage.removeItem(journal);
@@ -166,7 +176,8 @@ function nexusSource(view, source, api, request, refresh) {
       if (!signal.aborted && !error.login && !error.upgrade) status.textContent = "couldn’t check destinations. try again.";
     } finally { checking = false; }
   }
-  filing.append(button(pending ? "retry filing" : "file a source", choose), status, destinations);
+  const trigger = button(pending ? "retry filing" : "file a source", choose);
+  filing.append(trigger, status, destinations);
   body.append(filing);
   return body;
 }

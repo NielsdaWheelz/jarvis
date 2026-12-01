@@ -9,7 +9,7 @@ from datetime import date as CivilDate
 from hashlib import sha256
 from json import JSONDecodeError
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, cast
+from typing import Annotated, Any, Literal, Protocol, cast
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -59,6 +59,7 @@ from jarvis.messages import (
     OwnerControl,
     SubmissionConflict,
 )
+from jarvis.nexus_library import LibraryError, LibraryStore
 from jarvis.ownership import Database, DeploymentOwnershipDefect
 from jarvis.phone import (
     CanonicalUUID,
@@ -73,9 +74,6 @@ from jarvis.work import WorkRequestError, WorkStore
 from jarvis.workspace_consent import WorkspaceApprovals
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_reads import WorkspaceReads
-
-if TYPE_CHECKING:
-    from jarvis.nexus_library import LibraryStore
 
 _STATIC = Path(__file__).parent / "static" / "home"
 _PHONE_ROUTE = "/api/push/phone"
@@ -206,7 +204,7 @@ def create_home_app(
             or request.url.path.startswith(
                 ("/api/messages/", "/api/submissions/", "/api/artifacts/")
             )
-        ) and request.headers.getlist("x-jarvis-viewer-contract") != ["one-main-v2"]:
+        ) and request.headers.getlist("x-jarvis-viewer-contract") != ["one-main-v3"]:
             response = JSONResponse(
                 {"detail": "reload the jarvis viewer or update the android app"},
                 status_code=426,
@@ -489,8 +487,6 @@ def create_home_app(
         return detail
 
     async def filing(identifier: str, slot: str, request: Request) -> dict[str, Any]:
-        from jarvis.nexus_library import LibraryError
-
         reply, number, indexed = await cited_source(identifier, slot)
         if indexed.get("kind") != "nexus":
             raise HTTPException(404)
@@ -527,10 +523,11 @@ def create_home_app(
                 raise invalid
             return await library.quick_filing(reply, number, indexed, arguments)
         except LibraryError as exc:
-            status = exc.status
-            if status in (401, 403):
-                status = 404 if request.method == "GET" else 503
-            raise HTTPException(status, exc.code) from None
+            if exc.status in (401, 403):
+                if request.method == "GET":
+                    raise HTTPException(404, exc.code) from None
+                raise HTTPException(503, "nexus_library_access_changed") from None
+            raise HTTPException(exc.status, exc.code) from None
 
     async def revision(message_id: UUID, action_id: UUID) -> dict[str, Any]:
         async with database.connect() as conn:

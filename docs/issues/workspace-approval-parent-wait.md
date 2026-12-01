@@ -1,6 +1,6 @@
 # resolved google approvals can leave the original request waiting
 
-[proposed fix and rollout plan](../workspace-approval-waits.md)
+[contract and rollout record](../workspace-approval-waits.md)
 
 observed on jarvis `8a5f9db3` on december 1, 2026 utc. the ten-row sheets
 approval `85456fa2-5fff-4967-96f4-c628a280bc9a` completed. its result event
@@ -20,3 +20,10 @@ resolve when a live test proves that an exact approval result clears the wait
 it satisfied, including after restart, and preserves an unrelated owner
 question or another pending approval. the original operation and result
 receipts must remain available.
+
+on december 1 the fix shipped in `834c6f69`. the macbook rehearsal verified
+the handoff across restart and with another outstanding wait. production
+still has the original quote receipt. google ran the private test append
+and clear without an approval. to reproduce the remaining live check,
+submit one edit on an editable shared test sheet that triggers a fresh
+google approval. [google's approval policy](https://developers.google.com/workspace/guides/mcp-elicitation#when_approvals_are_requested)

@@ -57,7 +57,7 @@ contracts are settled here. nexus access is limited to the owner's chats;
 account attribution and processor grants; adr 0070 adds capture without adding
 a native lane. the current native rollout includes eighteen native lanes plus
 jarvis, including each host's separate `claude-work2` account. the bounded nexus
-[consumer handoff](issues/nexus-memory-client.md) separates source integration from
+[consumer handoff](nexus-memory-client.md) separates source integration from
 private provisioning. earlier adrs retain the rationale. section 12 records
 current evidence and remaining work; delivery order lives in the
 [single roadmap and plan](implementation-plan.md).
@@ -1480,7 +1480,7 @@ retrieval mode.
   functions and native callbacks. [adr 0067](decisions/0067-nexus-owner-chat-memory.md)
   binds one configured viewer, a distinct backend client and fully declared
   processor chains; handlers recheck principal authority. october qualification
-  does not qualify current librarian routes; [consumer handoff](issues/nexus-memory-client.md)
+  does not qualify current librarian routes; [consumer handoff](nexus-memory-client.md)
   owns the remaining checks/provisioning. other accounts receive no access.
   adr 0070 separately admits host-owned future-only capture; this grants no
   background model tools and changes no native-client context management.
@@ -2128,7 +2128,7 @@ product documents are preserved byte for byte in local commits.
 
 the then-open live inference/native persistence and canonical nexus route checks
 are resolved by the [current evidence](#memory-completion-source-qualification).
-[target-host image qualification](issues/nexus-memory-image-qualification.md)
+[target-host image qualification](nexus-memory-image-qualification.md)
 remains separate.
 the memory library is now public; jarvis's hosted verification fetches its exact
 git pin without a private-dependency credential.
@@ -2251,7 +2251,7 @@ and upload only to background; helpers/native hosts receive neither.
 
 the local amd64 attempt failed with `exec format error`; no emulation was
 installed and no remote docker service started. target-platform build/runtime
-proof remains in the [image handoff](issues/nexus-memory-image-qualification.md).
+proof remains in the [image handoff](nexus-memory-image-qualification.md).
 an earlier disposable nexus fixture had an incorrect processor label and helper
 cwd; its native closure stayed honestly uncertain. fresh correctly composed
 current-image runs supplied the successful receipts; no failed turn was replayed
@@ -2275,8 +2275,9 @@ and any explicitly handed-off live host remain with their owners. no private
 fleet configuration, production activation, personal-history admission, discord
 delivery or connector effect ran in that source qualification. subsequent
 [installed capture](#native-memory-installed-qualification) is recorded below;
-[nexus private access](issues/nexus-memory-client.md) remains deferred. load/usefulness,
-historical import and backup/restore remain deferred as agreed.
+[nexus private access](nexus-memory-client.md) records the installed owner
+grants and capture registration. load/usefulness, historical import and
+backup/restore remain deferred as agreed.
 
 ### native memory rollout source qualification
 

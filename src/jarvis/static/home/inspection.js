@@ -63,7 +63,6 @@ function evidence(value, time) {
 
 function nexusSource(view, source, api, request, refresh) {
   const body = document.createDocumentFragment();
-  if (source.title) body.append(el("p", source.title));
   if (source.state === "changed_location") body.append(el("p", "the cited location has changed."));
   if (source.state === "unavailable") body.append(el("p", "source unavailable under current access."));
   if (source.state === "temporary_failure") {
@@ -134,6 +133,7 @@ function nexusSource(view, source, api, request, refresh) {
       }
       pending = null;
       sessionStorage.removeItem(journal);
+      trigger.textContent = "file a source";
       status.textContent = copy;
       if (undo) destinations.append(undo);
     } catch (error) {
@@ -209,7 +209,7 @@ export function bindInspection({ object, request, time, restore, restoring, refr
       sheet.id = "inspection";
       sheet.append(back, title, content);
       object.replaceChildren(sheet);
-      active = { path, route, sheet, content, controller: new AbortController(), rendered: null };
+      active = { path, route, sheet, title, content, controller: new AbortController(), rendered: null };
       content.append(el("p", route.kind === "source" ? "checking source…" : "opening table…"));
       if (!restoring() && (document.activeElement === document.body || document.activeElement?.dataset.readerAnchor))
         title.focus({ preventScroll: true });
@@ -254,12 +254,14 @@ export function bindInspection({ object, request, time, restore, restoring, refr
         const signature = JSON.stringify(data);
         if (view.rendered !== signature) {
           const first = !view.rendered;
+          view.title.textContent = data.kind === "nexus" && data.title ? data.title : "cited source";
           view.content.replaceChildren(data.kind === "nexus" ? nexusSource(view, data, api, request, refresh) : evidence(data, time));
           view.rendered = signature;
           if (first) view.content.querySelector("mark")?.scrollIntoView({ block: "nearest" });
         }
       } else {
         if (view.rendered !== "unavailable") {
+          if (route.kind === "source") view.title.textContent = "cited source";
           view.content.replaceChildren(el("p", route.kind + " unavailable"));
           if (route.kind === "source" && response.ok) view.content.append(button("retry", refresh));
         }

@@ -43,8 +43,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
@@ -411,7 +413,7 @@ private fun NexusFiling(path: String, api: HomeApi) {
             }
         }
     }, enabled = !busy && !accessChanged)
-    copy?.let { Note(it) }
+    copy?.let { Note(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     destinations?.let { result ->
         for (shelf in result.objects("destinations").filter { it.optBoolean("can_manage") }) {
             val name = shelf.getString("name")

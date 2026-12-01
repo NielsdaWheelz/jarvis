@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.db import native_attempt, native_invocation, read_position
 from jarvis.messages import causal_component_ids
+from jarvis.nexus_library import READ_ROUTES
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_links import workspace_link
 from jarvis.workspace_reads import (
@@ -31,7 +32,7 @@ from jarvis.workspace_reads import (
 )
 
 if TYPE_CHECKING:
-    from jarvis.native_protocol import Source
+    from jarvis.native_protocol import NexusSource, Source
     from jarvis.workspace_write_models import FrozenWorkspaceWrite
 
 type Data = dict[str, Any]
@@ -650,7 +651,7 @@ def _fingerprint(rows: Sequence[Record]) -> str:
     ).hexdigest()
 
 
-async def bind_sources(
+async def _workspace_sources(
     db: AsyncConnection,
     scope: str,
     attempt: UUID,
@@ -807,3 +808,123 @@ async def read_original_source(
         return detail
     except (KeyError, IndexError, TypeError, ValueError):
         return unavailable
+
+
+async def bind_sources(
+    db: AsyncConnection,
+    scope: str,
+    attempt: UUID,
+    named: set[UUID],
+    stopped: set[UUID],
+    sources: Sequence[Source | NexusSource],
+    grant: WorkspaceEnrollment | None,
+    *,
+    nexus_account: str | None = None,
+) -> list[Data]:
+    """Indexes belong to the published collection. A failed bind keeps its slot."""
+    from jarvis.native_protocol import NexusSource, Source
+
+    sources = sources[:MAX_SOURCES]
+    workspace = await _workspace_sources(
+        db,
+        scope,
+        attempt,
+        named,
+        stopped,
+        [s for s in sources if isinstance(s, Source)],
+        grant,
+    )
+    prior = iter(workspace)
+    slots = [
+        next(prior)
+        if isinstance(s, Source)
+        else {"kind": "nexus", "state": "unavailable"}
+        for s in sources
+    ]
+    requested = [
+        (i, s)
+        for i, s in enumerate(sources)
+        if isinstance(s, NexusSource) and UUID(s.request_id) in named - stopped
+    ]
+    if not requested or nexus_account is None:
+        return slots
+    ids = {UUID(s.read_invocation_id) for _, s in requested}
+    n, p = native_invocation.c, read_position.c
+    records = (
+        await db.execute(
+            select(
+                n.id,
+                n.tool_id,
+                n.proposal["arguments"].label("arguments"),
+                p.result["value"].label("value"),
+            )
+            .select_from(native_invocation)
+            .join(native_attempt, native_attempt.c.id == n.attempt_id)
+            .join(read_position, n.read_position == p.position)
+            .where(
+                native_attempt.c.conversation_id == scope,
+                n.attempt_id == attempt,
+                n.id.in_(ids),
+                n.tool_id.in_(tuple(READ_ROUTES)),
+                n.validation == "accepted",
+                n.frozen_contract["implementation_revision"].as_string()
+                == "jarvis-" + n.tool_id + "-v1",
+                p.contract["tool_id"].as_string() == n.tool_id,
+                p.state == "completed",
+                p.result["type"].as_string() == "Success",
+            )
+        )
+    ).mappings()
+    observed = {str(r["id"]): dict(r) for r in records}
+    deliveries = await _deliveries(db, attempt, ids)
+    permitted = set(map(str, named - stopped))
+    ended = set(map(str, stopped))
+    components: dict[str, set[str]] = {}
+    for i, s in requested:
+        if s.request_id not in components:
+            components[s.request_id] = set(
+                map(str, await causal_component_ids(db, (UUID(s.request_id),)))
+            )
+        if not _observed(
+            [s.read_invocation_id],
+            s.request_id,
+            components[s.request_id],
+            permitted,
+            ended,
+            deliveries,
+            observed,
+        ):
+            continue
+        result = observed[s.read_invocation_id]["value"]
+        try:
+            if (
+                result["account_id"] != nexus_account
+                or result["read_invocation_id"] != s.read_invocation_id
+            ):
+                continue
+            observation = result["observations"][s.result_index]
+            target = json.loads(observation["target"])
+            if (
+                not isinstance(target, dict)
+                or str(UUID(result["grant_id"])) != result["grant_id"]
+            ):
+                continue
+            slots[i] = {
+                "kind": "nexus",
+                "state": "available",
+                "account_id": nexus_account,
+                "grant_id_at_observation": result["grant_id"],
+                "read_invocation_id": s.read_invocation_id,
+                "result_index": s.result_index,
+                "ref": observation["ref"],
+                "target": target,
+                "title": observation["title"],
+                "location_label": observation.get("location_label"),
+                "filing_media_ref": observation.get("filing_media_ref"),
+                "observation_digest": hashlib.sha256(
+                    canonical_json_bytes(observation)
+                ).hexdigest(),
+            }
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+    return slots

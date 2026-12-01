@@ -73,6 +73,7 @@ from jarvis.agent_tools import AGENT_READ_IDS, AGENT_WRITE_IDS
 from jarvis.attachment_tools import SUBMISSION_READ_IDS, SUBMISSION_WRITE_IDS
 from jarvis.config import decode_config_json
 from jarvis.event_tools import EVENT_MUTATION_IDS, EVENT_READ_IDS
+from jarvis.library_tools import LIBRARY_READ_IDS
 from jarvis.native_protocol import (
     NATIVE_OUTPUT_NAME,
     NATIVE_REQUEST_SCHEMA,
@@ -119,6 +120,7 @@ MAIN_READ_IDS = (
     ToolId("gmail.list_drafts"),
     ToolId("gmail.get_draft"),
     *SUBMISSION_READ_IDS,
+    *LIBRARY_READ_IDS,
     ToolId("drive.search"),
     ToolId("drive.recent"),
     ToolId("drive.get"),

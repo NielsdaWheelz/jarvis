@@ -60,6 +60,7 @@ from jarvis.db import (
 )
 from jarvis.delegation import delegation_evidence
 from jarvis.messages import causal_component_ids
+from jarvis.nexus_library import REFERENCE_ONLY
 from jarvis.ownership import lock_conversation
 from jarvis.read_tools import (
     GOOGLE_MESSAGE_PROJECTION,
@@ -248,6 +249,20 @@ def _result(row: RowMapping, stored: StoredAction | None) -> dict[str, Any] | No
 
 
 def _entry(row: RowMapping, result: dict[str, Any] | None) -> Entry:
+    if row["tool_id"] in REFERENCE_ONLY:
+        return Entry(
+            invocation_id=str(row["id"]),
+            tool_id=row["tool_id"],
+            attempt_seq=row["attempt_seq"],
+            ordinal=row["ordinal"],
+            validation=row["validation"],
+            read_state=row["state"],
+            action_id=None,
+            has_result=False,
+            has_reply=False,
+            arguments_preview=text_preview("reference only", 160),
+            result_preview=None,
+        )
     arguments = row["arguments"]
     summary: str | None = None
     value: Any = None if result is None else result.get("value", result.get("error"))
@@ -680,6 +695,8 @@ async def _read(
         )
         if row is None:
             raise DeclaredToolFailure(NotFound(), actual_attempts=0)
+        if row["tool_id"] in REFERENCE_ONLY:
+            raise DeclaredToolFailure(PartUnavailable(), actual_attempts=0)
         if target.part == "workspace_approval_result":
             content = await _approval_result(connection, owner.scope_id, component, row)
         elif target.part == "google_response":

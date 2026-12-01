@@ -70,6 +70,7 @@ from jarvis.memory_rpc import (
     MemoryRPC,
     MemoryServiceError,
 )
+from jarvis.nexus_library import REFERENCE_ONLY
 from jarvis.ownership import Database, DeploymentOwnershipDefect, memory_is_admitted
 
 LOGGER = logging.getLogger(__name__)
@@ -681,11 +682,14 @@ class MemoryService:
                             if call
                             else cast(str, payload)
                         )
-                        if row["tool_id"] == "receipt.read":
+                        if (
+                            row["tool_id"] == "receipt.read"
+                            or row["tool_id"] in REFERENCE_ONLY
+                        ):
                             kind, text = "memory_reference", ""
                             attributes = cast(
                                 dict[str, object],
-                                memory_reference_attributes("receipt.read", None),
+                                memory_reference_attributes(row["tool_id"], None),
                             )
                         elif str(row["tool_id"]).startswith("memory."):
                             kind = "memory_reference"

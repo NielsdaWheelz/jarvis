@@ -441,6 +441,7 @@ async def _compose_main(
     memory: MemoryService,
     tokens: GoogleTokenManager,
     google_api_http: httpx.AsyncClient,
+    nexus_http: httpx.AsyncClient,
     maps_http: httpx.AsyncClient,
     brave_http: httpx.AsyncClient,
     qualify_neon: bool = False,
@@ -465,6 +466,7 @@ async def _compose_main(
         tokens=tokens,
         workspace_access=current_workspace_read,
         google_api_http=google_api_http,
+        nexus_http=nexus_http,
         maps_http=maps_http,
         brave_http=brave_http,
         memory=memory,
@@ -517,7 +519,11 @@ async def _serve(
         ) as database:
             try:
                 store = MessageStore(database)
-                owner = JarvisOwner(database, settings.owner_scope)
+                owner = JarvisOwner(
+                    database,
+                    settings.owner_scope,
+                    nexus_account_id=str(settings.nexus_library_account_id),
+                )
                 await require_native_data(database, conversation_id=owner.scope_id)
                 # A scope without canonical control would read as unpaused.
                 if await store.current_control(owner.scope_id) is None:
@@ -612,6 +618,7 @@ async def _serve(
                         memory=memory,
                         tokens=tokens,
                         google_api_http=google_api_http,
+                        nexus_http=nexus_http,
                         maps_http=maps_http,
                         brave_http=brave_http,
                         editor_stamp=editor_stamp,
@@ -796,6 +803,7 @@ async def _serve(
                         gmail_reads=composition.google_read,
                         mail_editor=editor,
                         drive_reader=drive_reader,
+                        library=composition.library,
                         observe_chat=runner.observe_owner,
                         permissions=runner.permissions,
                         workspace_approvals=composition.workspace_approvals,
@@ -999,7 +1007,9 @@ async def check_activation(
     async with settings.open_engine() as engine:
         async with (
             deployment_ownership(engine) as database,
-            httpx.AsyncClient(trust_env=False, follow_redirects=False) as http,
+            httpx.AsyncClient(
+                trust_env=False, follow_redirects=False, http2=True
+            ) as http,
         ):
             scope = settings.owner_scope
             source_scope = (
@@ -1050,7 +1060,11 @@ async def check_activation(
                     )
 
                     _, definitions, _ = await _compose_main(
-                        owner=JarvisOwner(database, scope),
+                        owner=JarvisOwner(
+                            database,
+                            scope,
+                            nexus_account_id=str(settings.nexus_library_account_id),
+                        ),
                         settings=settings,
                         host=selected_host,
                         agent_runtime=agent_runtime,
@@ -1068,6 +1082,7 @@ async def check_activation(
                         memory=memory,
                         tokens=google_tokens(settings, http),
                         google_api_http=http,
+                        nexus_http=http,
                         maps_http=http,
                         brave_http=http,
                         qualify_neon=True,

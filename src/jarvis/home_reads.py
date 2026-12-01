@@ -11,13 +11,13 @@ from typing import Any, cast
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import RowMapping, select, text
+from sqlalchemy import RowMapping, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 
 from jarvis.actions import ActionPersistenceDefect, StoredAction, recorded_action
 from jarvis.citation_sources import source_is_available
-from jarvis.db import action, attachment, message, work
+from jarvis.db import action, attachment, message
 from jarvis.home_pages import HomePages
 from jarvis.mail_revisions import (
     EditableDraft,
@@ -106,8 +106,10 @@ SELECT m.id,
          'remedy', 'none', 'retry_at', b.retry_at
        ) END AS workspace_block,
        COALESCE(NULLIF(m.home->'ref','null'::jsonb),
-         (SELECT jsonb_build_object('kind','todo','id',w.id)
-          FROM work w WHERE w.id::text=m.home #>> '{{todo_result,todo_id}}')) AS ref,
+         CASE WHEN m.home #>> '{{todo_result,todo_id}}' IS NOT NULL
+              THEN jsonb_build_object(
+                  'kind','todo','id',m.home #>> '{{todo_result,todo_id}}')
+         END) AS ref,
        m.home->'present' AS present,
        CASE WHEN m.role = 'assistant' AND m.source = 'native_final'
             THEN m.home->'sources_v1' END AS sources,
@@ -405,32 +407,41 @@ async def conversation_page(
 async def todo_results(
     connection: AsyncConnection, scope: str, identifier: UUID, before: str | None
 ) -> Record | None:
-    at, previous = _cursor(before) if before is not None else (None, None)
-    result = await connection.execute(
-        text("""
-            SELECT r.message_id, r.at, r.label, r.file_ref FROM work w
-            LEFT JOIN LATERAL (
-                SELECT m.id AS message_id, m.created_at AS at,
-                       m.home #>> '{todo_result,label}' AS label,
-                       m.home #> '{todo_result,file_ref}' AS file_ref
-                FROM message m
-                WHERE m.source_conversation_id = :scope
-                  AND m.role = 'assistant'
-                  AND m.source IN ('native_final','native_failure')
-                  AND m.home #>> '{todo_result,todo_id}' = w.id::text
-                  AND (CAST(:at AS timestamptz) IS NULL
-                       OR (m.created_at,m.id) < (:at,:previous))
-                ORDER BY m.created_at DESC, m.id DESC LIMIT 51
-            ) r ON TRUE
-            WHERE w.id = :identifier
-            ORDER BY r.at DESC, r.message_id DESC
-        """),
-        {"identifier": identifier, "scope": scope, "at": at, "previous": previous},
+    home = message.c.home["todo_result"]
+    addressed = (
+        message.c.source_conversation_id == scope,
+        message.c.role == "assistant",
+        message.c.source.in_(("native_final", "native_failure")),
+        home["todo_id"].as_string() == str(identifier),
     )
-    rows = result.mappings().all()
-    if not rows:
+    query = select(
+        message.c.id.label("message_id"),
+        message.c.created_at.label("at"),
+        home["label"].as_string().label("label"),
+        home["file_ref"].label("file_ref"),
+    ).where(*addressed)
+    if before is not None:
+        query = query.where(
+            tuple_(message.c.created_at, message.c.id) < _cursor(before)
+        )
+    rows = (
+        (
+            await connection.execute(
+                query.order_by(message.c.created_at.desc(), message.c.id.desc()).limit(
+                    51
+                )
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if not rows and (
+        before is None
+        or await connection.scalar(select(message.c.id).where(*addressed).limit(1))
+        is None
+    ):
         return None
-    items = [dict(row) for row in rows[:50] if row["message_id"] is not None]
+    items = [dict(row) for row in rows[:50]]
     next_before = None
     if len(rows) > 50:
         last = items[-1]
@@ -1020,8 +1031,6 @@ async def reference_context(
                 message.c.source_conversation_id == scope,
             )
         )
-    elif kind == "todo":
-        query = select(work.c.id).where(work.c.id == identifier)
     else:
         return None
     return {"ref": ref} if await connection.scalar(query) is not None else None

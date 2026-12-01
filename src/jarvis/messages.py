@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,7 +42,7 @@ from jarvis.db import (
 )
 from jarvis.home_notices import enqueue_notice
 from jarvis.home_pages import DEFAULT_EXPORT
-from jarvis.home_refs import HOME_REF_ADAPTER, DriveFileRef
+from jarvis.home_refs import HOME_REF_ADAPTER, DriveFileRef, TodoRef
 from jarvis.ownership import Database, lock_conversation, memory_is_admitted
 from jarvis.parked import releasable
 
@@ -442,10 +443,15 @@ def _whole_drive_file(ref: object) -> DriveFileRef | None:
 
 class MessageStore:
     def __init__(
-        self, engine: Database, *, workspace: WorkspaceHost | None = None
+        self,
+        engine: Database,
+        *,
+        workspace: WorkspaceHost | None = None,
+        work_available: Callable[[UUID], Awaitable[bool]] | None = None,
     ) -> None:
         self._engine = engine
         self._workspace = workspace
+        self._work_available = work_available
 
     async def initialize_paused(self, source_conversation_id: str) -> None:
         """Prepare one empty conversation's canonical pause without delivery."""
@@ -516,6 +522,22 @@ class MessageStore:
 
         whole_file = _whole_drive_file(ref)
         digest = fingerprint(whole_file.model_dump() if whole_file is not None else ref)
+        live_work = False
+        if isinstance(ref, dict) and cast(dict[str, object], ref).get("kind") == "todo":
+            try:
+                target = TodoRef.model_validate(ref)
+            except ValueError as exc:
+                raise InvalidReference("invalid work reference") from exc
+            # A committed submission may replay even when the work item vanished.
+            async with self._engine.connect() as connection:
+                already_submitted = await connection.scalar(
+                    select(message.c.id).where(
+                        message.c.source == "web",
+                        message.c.source_message_id == str(submission_id),
+                    )
+                )
+            if already_submitted is None and self._work_available is not None:
+                live_work = await self._work_available(UUID(target.id))
         async with self._engine.begin() as connection:
             await lock_conversation(connection, scope)
             existing = (
@@ -561,13 +583,22 @@ class MessageStore:
                 enrollment = None
                 if isinstance(validated, DriveFileRef) and self._workspace is not None:
                     enrollment = await asyncio.to_thread(self._workspace.enrollment)
-                context = await reference_context(
-                    connection,
-                    scope,
-                    validated.model_dump(mode="json"),
-                    pages,
-                    drive_subject=None if enrollment is None else enrollment.subject,
-                )
+                if isinstance(validated, TodoRef):
+                    context = (
+                        {"ref": validated.model_dump(mode="json")}
+                        if live_work
+                        else None
+                    )
+                else:
+                    context = await reference_context(
+                        connection,
+                        scope,
+                        validated.model_dump(mode="json"),
+                        pages,
+                        drive_subject=None
+                        if enrollment is None
+                        else enrollment.subject,
+                    )
                 if context is None:
                     raise InvalidReference("that reference is no longer available")
                 home.update(context)

@@ -373,7 +373,7 @@ internal fun Shell(
                                     pages.SaveableStateProvider(visible.name) {
                                         when (visible) {
                                             Page.Hours -> Hours(nav, api, reload, settled && page == visible,
-                                                trail.hoursVisit, todos, presence, history, alerts, move)
+                                                trail.hoursVisit, todos, history, alerts, move)
                                             Page.Conversation -> Conversation(nav, history, presence, readPage, talk, showingConversation,
                                                 history.attending && settled && page == visible)
                                             Page.Shelf -> Shelf(nav, api, reload, settled && page == visible, trail.leafRoute)

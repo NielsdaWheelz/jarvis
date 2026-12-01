@@ -1,4 +1,4 @@
-"""Publish due todos independently of foreground cognition."""
+"""Publish due work independently of foreground cognition."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from jarvis.work import WorkStore
+from jarvis.work_delivery import WorkDelivery
 
 WORK_RESCAN_SECONDS = 60.0
 
@@ -15,7 +15,7 @@ class WorkWakeTimer:
     def __init__(
         self,
         *,
-        work: WorkStore,
+        work: WorkDelivery,
         on_event: Callable[[], None],
     ) -> None:
         self._work = work

@@ -40,7 +40,7 @@ from jarvis.database_config import (
 ASSISTANT_MEMORY_READS = 1
 SERVICE_MEMORY_READS = READ_POOL_SIZE - ASSISTANT_MEMORY_READS
 
-APPLICATION_SCHEMA_REVISION = "0039"
+APPLICATION_SCHEMA_REVISION = "0040"
 
 metadata = MetaData()
 
@@ -302,21 +302,56 @@ class _WorkInstant(TypeDecorator[datetime]):
         return value.replace(tzinfo=UTC) if value is not None else None
 
 
-work = Table(
-    "work",
+work_reminder = Table(
+    "work_reminder",
     metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column("title", Text),
-    Column("state", Text),
-    Column("content", Text, server_default=FetchedValue()),
-    Column("due_date", Date),
-    Column("wake_id", UUID(as_uuid=True)),
+    Column("item_id", UUID(as_uuid=True), primary_key=True),
+    Column("schedule_id", UUID(as_uuid=True)),
     Column("wake_at", _WorkInstant()),
     Column("repeat", JSONB(none_as_null=True)),
     Column("wake_until", Date),
     Column("wake_local_date", Date),
-    Column("created_at", _WorkInstant()),
-    Column("updated_at", _WorkInstant()),
+    Column("zone", Text),
+    Column("invalidation", JSONB),
+    Column("wording", Text),
+)
+
+
+work_command = Table(
+    "work_command",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("envelope", JSONB),
+    Column("status", Integer),
+    Column("result", JSONB(none_as_null=True)),
+)
+
+
+work_action_plan = Table(
+    "work_action_plan",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("plan", JSONB),
+)
+
+
+work_occurrence = Table(
+    "work_occurrence",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("schedule_id", UUID(as_uuid=True)),
+    Column("item_id", UUID(as_uuid=True)),
+    Column("expected_vector", JSONB),
+    Column("cursor_at", _WorkInstant()),
+    Column("scheduled_for", _WorkInstant()),
+    Column("scheduled_local_date", Date),
+    Column("identity", Text),
+    Column("retry_at", _WorkInstant()),
+    Column("retries", Integer, server_default=FetchedValue()),
+    Column("disposition", Text),
+    Column("request_id", UUID(as_uuid=True)),
+    Column("claim", JSONB(none_as_null=True)),
+    Column("brief", Text),
 )
 
 

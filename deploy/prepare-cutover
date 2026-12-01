@@ -8,12 +8,14 @@ import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+import httpx
 from alembic import command
 from alembic.config import Config
 from memory_snapshot import (
@@ -33,12 +35,17 @@ from jarvis.db import (
     create_engine,
     normalize_database_url,
 )
+from jarvis.nexus_work import NexusWork
 from jarvis.owner_gmail_state import (
     owner_gmail_directory,
     read_editor_stamp,
 )
 from jarvis.ownership import maintenance_ownership
 from jarvis.settings import OWNER_GMAIL_DIRECTORY
+from jarvis.work_cutover import Manifest as WorkManifest
+from jarvis.work_cutover import bind_migration as bind_work_migration
+from jarvis.work_cutover import verify_cutover as verify_work_cutover
+from jarvis.work_cutover import verify_nexus_import
 
 ROOT = Path("/opt/jarvis")
 STATE = Path("/var/lib/jarvis")
@@ -234,6 +241,28 @@ def write_snapshot(destination, evidence, system_stop, args, sql_snapshot):
             shutil.rmtree(stage)
 
 
+def qualified_work(document, snapshot):
+    if snapshot["target"]["schema"] != "0040":
+        require("unified_work" not in document, "work import applies to 0040 only")
+        return None
+    require(
+        snapshot["source"]["schema"] == "0039" and "unified_work" in document,
+        "0039 to 0040 requires the verified Nexus work import",
+    )
+    work = WorkManifest.model_validate_json(json.dumps(document["unified_work"]))
+    require(
+        work.jarvis_scope == snapshot["owner_scope"],
+        "Nexus work import addresses a different Jarvis owner",
+    )
+    zones = [
+        line.removeprefix("JARVIS_OWNER_TIMEZONE=")
+        for line in (DECLARATIONS / "jarvis.env").read_text().splitlines()
+        if line.startswith("JARVIS_OWNER_TIMEZONE=")
+    ]
+    require(zones == [work.jarvis_zone], "work import changes the Jarvis owner zone")
+    return work
+
+
 def check_qualification(document, manifest):
     expected = rehearsal_binding(manifest)
     require(
@@ -255,6 +284,7 @@ def check_qualification(document, manifest):
         and len(document["target_facts_sha256"]) == 64,
         "candidate rehearsal lacks target inventory",
     )
+    return qualified_work(document, manifest)
 
 
 def bind_qualification(destination, manifest, incoming):
@@ -386,7 +416,7 @@ def restored_compatibility(proof, target_mapping):
         return json.loads((root / "result.json").read_bytes())
 
 
-async def inspect_restored(operation, snapshot, proof, codex_host_config):
+async def inspect_restored(operation, snapshot, proof, codex_host_config, work_import):
     editor = owner_gmail_directory(OWNER_GMAIL_DIRECTORY)
     require(
         read_editor_stamp(editor) is None,
@@ -428,6 +458,16 @@ async def inspect_restored(operation, snapshot, proof, codex_host_config):
     )
     migration_url = normalize_database_url(os.environ["JARVIS_MIGRATION_DATABASE_URL"])
     original = rehearsal_binding(manifest)
+    work_evidence = {}
+    if work_import is not None:
+        work_evidence["unified_work"] = WorkManifest.model_validate_json(
+            work_import.read_bytes()
+        ).model_dump(mode="json")
+    work = (
+        qualified_work(work_evidence, manifest)
+        if operation == "record-rehearsal"
+        else None
+    )
     source_proof = proof / "restored-source.json"
     engine = create_engine(migration_url)
     try:
@@ -437,6 +477,11 @@ async def inspect_restored(operation, snapshot, proof, codex_host_config):
             )
             version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
             facts = await inventory(conn, manifest["owner_scope"])
+            if work is not None:
+                require(
+                    version == target["schema"], "wrong unified-work rehearsal schema"
+                )
+                await conn.run_sync(verify_work_cutover, work)
         proof.mkdir(mode=0o700, exist_ok=True)
         if operation == "verify-restored-source":
             require(
@@ -454,6 +499,7 @@ async def inspect_restored(operation, snapshot, proof, codex_host_config):
         )
         document = {
             **original,
+            **work_evidence,
             "target_facts_sha256": json_digest(facts),
             "compatibility": restored_compatibility(proof, target_mapping),
         }
@@ -595,7 +641,7 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
             if operation == "verify":
                 return
             document = json.loads(qualification.read_bytes())
-            check_qualification(document, manifest)
+            work = check_qualification(document, manifest)
             require(
                 (destination.parent / "applying").exists(),
                 "mutation requires an applying hold",
@@ -604,11 +650,16 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
 
                 def upgrade(connection):
                     cfg = Config(str(target_dir / "alembic.ini"))
-                    cfg.attributes["connection"] = connection
+                    if work is not None:
+                        bind_work_migration(cfg, connection, work)
+                    else:
+                        cfg.attributes["connection"] = connection
                     command.upgrade(cfg, target["schema"])
 
                 await conn.run_sync(upgrade)
                 facts = await inventory(conn, scope)
+            if work is not None:
+                await conn.run_sync(verify_work_cutover, work)
             require(
                 await conn.scalar(text("SELECT version_num FROM alembic_version"))
                 == target["schema"]
@@ -633,10 +684,15 @@ def main():
         parser.add_argument("snapshot", type=Path)
         parser.add_argument("proof", type=Path)
         parser.add_argument("--codex-host-config", type=Path)
+        parser.add_argument("--unified-work", type=Path)
         args = parser.parse_args()
         require(
             args.codex_host_config is None or args.operation == "record-rehearsal",
             "the target Codex host mapping applies only to recording the rehearsal",
+        )
+        require(
+            args.unified_work is None or args.operation == "record-rehearsal",
+            "the work import applies only to recording the rehearsal",
         )
         asyncio.run(
             inspect_restored(
@@ -644,13 +700,14 @@ def main():
                 args.snapshot.resolve(),
                 args.proof.resolve(),
                 args.codex_host_config,
+                args.unified_work,
             )
         )
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "operation",
-        choices=["prepare", "verify", "migrate", "verify-target"],
+        choices=["prepare", "verify", "migrate", "verify-target", "verify-nexus"],
     )
     parser.add_argument("change")
     parser.add_argument("source")
@@ -693,6 +750,33 @@ def main():
         or (args.operation == "verify") == (args.qualification is None),
         "qualified migration input is required",
     )
+    if args.operation == "verify-nexus":
+        snapshot = json.loads((held / "snapshot" / "SNAPSHOT.json").read_bytes())
+        qualification = json.loads(args.qualification.read_bytes())
+        work = check_qualification(qualification, snapshot)
+        require(work is not None, "Nexus readback requires a unified work cut")
+
+        async def verify_configured_work():
+            async with httpx.AsyncClient(
+                http2=True,
+                trust_env=False,
+                verify=ssl.create_default_context(
+                    cafile=os.environ.get("SSL_CERT_FILE")
+                ),
+                timeout=8,
+            ) as client:
+                await verify_nexus_import(
+                    NexusWork(
+                        client,
+                        os.environ["JARVIS_NEXUS_ORIGIN"],
+                        os.environ["JARVIS_NEXUS_WORK_TOKEN"],
+                    ),
+                    work,
+                )
+
+        asyncio.run(verify_configured_work())
+        print("live Nexus account and imported work verified; Jarvis is still held")
+        return
     asyncio.run(
         cut(
             args.operation,

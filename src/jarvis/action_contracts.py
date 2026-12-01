@@ -22,7 +22,6 @@ from jarvis.agent_tools import (
     AgentPlacement,
     AgentWriteTarget,
 )
-from jarvis.work_tools import WORK_MUTATION_IDS
 from jarvis.workspace_write_models import FrozenWorkspaceWrite
 from jarvis.write_tools import (
     GMAIL_CREATE_DRAFT_SPEC,
@@ -85,8 +84,8 @@ for _tool in WRITE_TOOL_IDS:
         )
 
 _RETIRED_WORK_REVISIONS = {
-    str(tool): f"jarvis-work-{tool.removeprefix('work.')}-v2"
-    for tool in WORK_MUTATION_IDS
+    "work." + operation: {f"jarvis-work-{operation}-v2", f"jarvis-work-{operation}-v3"}
+    for operation in ("create", "update", "delete")
 }
 
 ARCHIVED_RESULT_TOOLS = (
@@ -258,7 +257,7 @@ def read_contract(value: object, tool: str) -> ActionContract:
         or tool in _RETIRED_ATTACHMENT_WRITES
         or retired_worker_revision(tool, revision)
         or revision in _RETIRED_WORKSPACE_REVISIONS.get(tool, ())
-        or revision == _RETIRED_WORK_REVISIONS.get(tool)
+        or revision in _RETIRED_WORK_REVISIONS.get(tool, ())
     ):
         return _ArchivedExecutionContract.model_validate(fields)
     return ExecutionContract.model_validate(fields)

@@ -1398,7 +1398,7 @@ function navigate(path, { origin, canvasSelection = path, filesSelector, replace
 const inspection = bindInspection({ object: $("object"), request, time, restore: restoreChatReturn, restoring: () => Boolean(chatReturn), refresh, changeState });
 const files = bindFiles({ $, navigate, changeState, request, time, attach: discuss });
 const todos = bindTodos({
-  $, read, changeState, discuss, objectPath, time, refresh,
+  $, read, request, changeState, discuss, objectPath, time, refresh,
   generation: () => routeVersion,
   reading: () => history.state?.canvasSelection === "/todos" && !isDetail(location.pathname) &&
     !(mobile.matches && history.state.panel) && displayed === "/todos",

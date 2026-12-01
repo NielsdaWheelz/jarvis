@@ -1,4 +1,4 @@
-"""Closed todo contracts and bindings; WorkStore owns durable local mutations."""
+"""Closed conversation contracts for shared work and Jarvis delivery."""
 
 from __future__ import annotations
 
@@ -28,28 +28,31 @@ from pydantic import (
     BaseModel,
     Field,
     field_validator,
+    model_validator,
 )
 
 from jarvis._model import ClosedModel
 from jarvis.action_requests import CanonicalUuid, request_binding, request_spec
+from jarvis.nexus_work import WorkKind, WorkRequestError
 from jarvis.work_schedule import CalendarDate, RepeatRule, Wake
 
 WORK_STATES = ("doing_now", "blocked", "next_up", "backlog", "done", "cancelled")
 ACTIVE_WORK_STATES = WORK_STATES[:4]
-MAX_WORK_OFFSET = 2**53 - 1
-type WorkState = Literal[
-    "doing_now", "blocked", "next_up", "backlog", "done", "cancelled"
-]
+WorkState = Literal["doing_now", "blocked", "next_up", "backlog", "done", "cancelled"]
 
 
 def _title(value: str) -> str:
-    if not value.strip() or "\0" in value or len(value.encode("utf-8")) > 240:
-        raise ValueError("title must be nonblank UTF-8 text within 240 bytes")
+    if (
+        not value.strip()
+        or any(character in value for character in "\0\r\n")
+        or len(value.encode("utf-8")) > 240
+    ):
+        raise ValueError("title must be one nonblank line within 240 UTF-8 bytes")
     return value
 
 
 def _content(value: str) -> str:
-    if "\0" in value or len(value.encode("utf-8")) > 8_192:
+    if "\0" in value or len(value.encode("utf-8")) > 8192:
         raise ValueError("content must be UTF-8 text within 8192 bytes")
     return value
 
@@ -65,12 +68,40 @@ Content = Annotated[str, AfterValidator(_content)]
 HostUtc = Annotated[AwareDatetime, AfterValidator(_host_utc)]
 
 
+class WorkWake(Wake):
+    wording: Content | None = None
+
+
+class Placement(ClosedModel):
+    page_href: str | None = None
+    daily: CalendarDate | None = None
+
+    @model_validator(mode="after")
+    def one_destination(self) -> Placement:
+        if (self.page_href is None) == (self.daily is None):
+            raise ValueError("supply one Nexus page link or daily date")
+        return self
+
+
 class WorkCreateInput(ClosedModel):
     title: Title
-    state: WorkState
     content: Content
-    due_date: CalendarDate | None
-    wake: Wake | None
+    kind: WorkKind = "todo"
+    state: WorkState = "backlog"
+    completed_on: CalendarDate | None = None
+    due_date: CalendarDate | None = None
+    wake: WorkWake | None = None
+    placement: Placement | None = None
+
+    @model_validator(mode="after")
+    def validate_lifecycle(self) -> WorkCreateInput:
+        if self.kind == "habit" and (
+            self.state != "backlog" or self.due_date is not None
+        ):
+            raise ValueError("habits have no todo state or deadline")
+        if (self.state == "done") != (self.completed_on is not None):
+            raise ValueError("state done needs the intended account date")
+        return self
 
 
 class TitleChange(ClosedModel):
@@ -78,14 +109,24 @@ class TitleChange(ClosedModel):
     value: Title
 
 
+class TextChange(ClosedModel):
+    field: Literal["text"]
+    text_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    start: Annotated[int, Field(ge=0, strict=True)]
+    end: Annotated[int, Field(ge=0, strict=True)]
+    replacement: Content
+
+
 class StateChange(ClosedModel):
     field: Literal["state"]
     value: WorkState
+    completed_on: CalendarDate | None
 
-
-class ContentChange(ClosedModel):
-    field: Literal["content"]
-    value: Content
+    @model_validator(mode="after")
+    def completion_day(self) -> StateChange:
+        if (self.value == "done") != (self.completed_on is not None):
+            raise ValueError("state done needs the intended account date")
+        return self
 
 
 class DueDateChange(ClosedModel):
@@ -95,11 +136,11 @@ class DueDateChange(ClosedModel):
 
 class WakeChange(ClosedModel):
     field: Literal["wake"]
-    value: Wake | None
+    value: WorkWake | None
 
 
 type WorkChange = Annotated[
-    TitleChange | StateChange | ContentChange | DueDateChange | WakeChange,
+    TitleChange | TextChange | StateChange | DueDateChange | WakeChange,
     Field(discriminator="field"),
 ]
 
@@ -111,76 +152,149 @@ class WorkUpdateInput(ClosedModel):
     @field_validator("changes")
     @classmethod
     def unique_changes(cls, value: list[WorkChange]) -> list[WorkChange]:
-        if len({item.field for item in value}) != len(value):
+        names = {change.field for change in value}
+        if len(names) != len(value):
             raise ValueError("change fields must be unique")
+        if {"title", "text"} <= names:
+            raise ValueError(
+                "edit a title and a separate passage in distinct operations"
+            )
         return value
+
+
+class WorkGetInput(ClosedModel):
+    id: CanonicalUuid
+    date: CalendarDate | None = None
 
 
 class WorkDeleteInput(ClosedModel):
     id: CanonicalUuid
 
 
-class WorkGetInput(ClosedModel):
+class WorkCheckInput(ClosedModel):
+    id: CanonicalUuid
+    date: CalendarDate
+    checked: bool
+
+
+class WorkStopInput(ClosedModel):
     id: CanonicalUuid
 
 
 class WorkListInput(ClosedModel):
-    states: Annotated[list[WorkState], Field(min_length=1, max_length=6)]
-    limit: Annotated[int, Field(strict=True, ge=1, le=100)]
-    offset: Annotated[int, Field(strict=True, ge=0, le=MAX_WORK_OFFSET)]
+    kind: WorkKind | None = None
+    state: Literal[
+        "open", "all", "doing_now", "blocked", "next_up", "backlog", "done", "cancelled"
+    ] = "open"
+    limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 25
+    cursor: str | None = None
 
-    @field_validator("states")
-    @classmethod
-    def unique_states(cls, value: list[WorkState]) -> list[WorkState]:
-        if len(set(value)) != len(value):
-            raise ValueError("states must be unique")
-        return value
+
+class WorkTextInput(ClosedModel):
+    id: CanonicalUuid
+    cursor: str
+    date: CalendarDate | None
+
+
+class WorkWakeTextInput(ClosedModel):
+    request_id: CanonicalUuid
+    offset: Annotated[int, Field(strict=True, ge=0)]
 
 
 class WorkSummary(ClosedModel):
     id: CanonicalUuid
-    title: Title
-    state: WorkState
+    title: str
+    kind: WorkKind
+    nexus_href: str
+    source_href: str | None
+    state: WorkState | None
     due_date: CalendarDate | None
-    wake_id: CanonicalUuid | None
-    wake_at: HostUtc | None
-    repeat: RepeatRule | None
-    wake_until: CalendarDate | None
-    updated_at: HostUtc
+    completed_on: CalendarDate | None
+    date: CalendarDate | None
+    checked: bool | None
+
+
+class WorkAtom(ClosedModel):
+    offset: int
+    type: str
+    label: str | None
+
+
+class WorkLink(ClosedModel):
+    kind: Literal["source", "link"]
+    label: str
+    href: str
 
 
 class WorkRecord(WorkSummary):
-    content: Content
-    created_at: HostUtc
+    content: str
+    text_revision: str
+    next_text_cursor: str | None
+    atoms: list[WorkAtom]
+    links: list[WorkLink]
+    wake_id: CanonicalUuid | None = None
+    wake_at: HostUtc | None = None
+    repeat: RepeatRule | None = None
+    wake_until: CalendarDate | None = None
+    wake_zone: str | None = None
+    wake_wording: str | None = None
+
+
+class AppliedChange(ClosedModel):
+    operation: str
+    fields: list[str]
+    state: WorkState | None = None
+    completed_on: CalendarDate | None = None
+    due_date: CalendarDate | None = None
+    date: CalendarDate | None = None
+    checked: bool | None = None
 
 
 class WorkMutationSuccess(ClosedModel):
     id: CanonicalUuid
     operation: Literal["created", "updated", "deleted"]
-    wake_id: CanonicalUuid | None
-    wake_at: HostUtc | None
-    repeat: RepeatRule | None
-    wake_until: CalendarDate | None
     recorded_at: HostUtc
+    changes: list[AppliedChange]
+    refusal: str | None = None
+    refusal_message: str | None = None
+    reminder: Literal["armed", "cancelled", "unchanged", "unconfirmed", "failed"]
+    reminder_failure: str | None = None
+    wake_id: CanonicalUuid | None = None
+    wake_at: HostUtc | None = None
+    repeat: RepeatRule | None = None
+    wake_until: CalendarDate | None = None
+    wake_zone: str | None = None
 
 
 class WorkGetSuccess(ClosedModel):
+    stale: Literal[False] = False
     record: WorkRecord
     as_of: HostUtc
+    today: CalendarDate
+    timezone: str
 
 
 class WorkListSuccess(ClosedModel):
-    items: Annotated[list[WorkSummary], Field(max_length=100)]
-    total: Annotated[int, Field(strict=True, ge=0)]
+    items: list[WorkSummary]
+    next_cursor: str | None
     as_of: HostUtc
+    today: CalendarDate
+    timezone: str
+
+
+class WorkTextSuccess(ClosedModel):
+    text: str
+    atoms: list[WorkAtom]
+    next_cursor: str | None
+
+
+class WorkWakeTextSuccess(ClosedModel):
+    text: str
+    next_offset: int | None
 
 
 class NotFound(ClosedModel):
     type: Literal["NotFound"] = "NotFound"
-
-
-class NextUpFull(ClosedModel):
-    type: Literal["NextUpFull"] = "NextUpFull"
 
 
 class InvalidSchedule(ClosedModel):
@@ -194,120 +308,166 @@ class InvalidSchedule(ClosedModel):
     ]
 
 
-type WorkError = NotFound | NextUpFull | InvalidSchedule
+class WorkFailure(ClosedModel):
+    type: Literal["WorkFailure"] = "WorkFailure"
+    code: str
+    message: str | None = None
 
 
-_WAKE_CONTENT_GUIDANCE = (
-    "for a future wake, preserve the intended outcome, needed sources/locations "
-    "and material owner constraints in content; the current row supplies that "
-    "turn's brief, and the original conversation may be absent. "
-    "record gmail queries, calendar ids, dates and any condition for speaking in "
-    "the ordinary todo content when they matter. wake.until is the optional "
-    "inclusive final day in the owner's timezone and requires a repeat rule."
+type WorkError = NotFound | InvalidSchedule | WorkFailure
+
+_WORK_ERROR = cast(type[WorkError], WorkError)
+_CREATE_HELP = (
+    "title is one line. content contains the remaining item text. if placement "
+    "is requested, ask for the exact Nexus page link or use the requested daily "
+    "date. a deadline never schedules a wake. a habit has dated checks and may "
+    "have a reminder with a separate recurrence and literal delivery wording. "
+    "confirm each item and reminder effect only from its committed receipt."
 )
-
 WORK_CREATE_SPEC = request_spec(
     id=ToolId("work.create"),
-    summary="record one outcome, optionally with a separate deadline and wake.",
-    documentation=PromptDocument(
-        "all fields are explicit: normally backlog, null due_date and null wake. "
-        "empty content suits a bare-title backlog item. "
-        + _WAKE_CONTENT_GUIDANCE
-        + " due_date is a deadline, not a wake. reuse existing work "
-        "for the same outcome. non-null wake.at must follow admission time; admitted "
-        "queued schedules can fire late. confirm scheduling only from its committed "
-        "receipt, with next local time/zone and material lateness. calendar rules "
-        "freeze the named zone; intervals retain elapsed UTC phase."
-    ),
+    summary="create a todo or habit in Nexus, optionally schedule a separate wake.",
+    documentation=PromptDocument(_CREATE_HELP),
     input_type=WorkCreateInput,
     success_type=WorkMutationSuccess,
-    error_type=cast(type[WorkError], WorkError),
-    limits=ToolLimits(65_536, 4_096, 0, 5.0),
+    error_type=_WORK_ERROR,
+    limits=ToolLimits(32_768, 12_288, 4, 22.0),
 )
 WORK_UPDATE_SPEC = request_spec(
     id=ToolId("work.update"),
-    summary="change named todo fields; omitted fields retain their values.",
+    summary="edit a todo or habit, change a todo deadline or state, or set a reminder.",
     documentation=PromptDocument(
-        "supply 1-5 unique field changes. null clears due_date or the whole "
-        "wake. non-null wake replaces the schedule even when equal; ordinary edits "
-        "retain it. validate the final state independently of change order. "
-        "NextUpFull changes nothing; do not silently demote another priority. "
-        "bookkeeping remains possible while an external effect is uncertain; "
-        "record the blocker honestly rather than retrying that effect. "
-        + _WAKE_CONTENT_GUIDANCE
+        "for a title change use the title field. for a body change get the current "
+        "text revision and replace one half-open range measured in Unicode code "
+        "points. read every "
+        "relevant text page and preserve formatting, embeds, and unrequested text. "
+        "done needs the intended account date. reopen sets backlog. omitted fields "
+        "stay unchanged. null clears due_date or the wake. item and scheduling "
+        "receipts can succeed separately. say exactly which effects happened."
     ),
     input_type=WorkUpdateInput,
     success_type=WorkMutationSuccess,
-    error_type=cast(type[WorkError], WorkError),
-    limits=ToolLimits(65_536, 4_096, 0, 5.0),
+    error_type=_WORK_ERROR,
+    limits=ToolLimits(32_768, 12_288, 5, 26.0),
 )
 WORK_DELETE_SPEC = request_spec(
     id=ToolId("work.delete"),
-    summary="physically delete a todo and disable its future wakes.",
+    summary="delete the underlying Nexus todo or habit from every page.",
     documentation=PromptDocument(
-        "deletion has no undo and stops future wakes, not ongoing work. "
-        "already published snapshots and recorded actions survive deletion. "
-        "never recreate a deleted todo from an old wake."
+        "delete everywhere only when requested. the old reminder is cancelled. "
+        "past discussions and results remain. an unseen offline edit can restore "
+        "the note without restoring its old reminder."
     ),
     input_type=WorkDeleteInput,
     success_type=WorkMutationSuccess,
-    error_type=cast(type[WorkError], WorkError),
-    limits=ToolLimits(1_024, 4_096, 0, 5.0),
+    error_type=_WORK_ERROR,
+    limits=ToolLimits(1024, 12_288, 1, 8.0),
+)
+WORK_CHECK_SPEC = request_spec(
+    id=ToolId("work.check"),
+    summary="check or clear a habit for one Nexus account date.",
+    documentation=PromptDocument(
+        "a check leaves any reminder armed. use the Nexus account civil date; "
+        "today is available from work.get and work.list."
+    ),
+    input_type=WorkCheckInput,
+    success_type=WorkMutationSuccess,
+    error_type=_WORK_ERROR,
+    limits=ToolLimits(1024, 12_288, 2, 12.0),
+)
+WORK_STOP_SPEC = request_spec(
+    id=ToolId("work.stop_tracking"),
+    summary="stop tracking a habit, retaining writing and dates in Nexus.",
+    documentation=PromptDocument(
+        "stopping ends live Jarvis access and cancels its reminder. resume in Nexus."
+    ),
+    input_type=WorkStopInput,
+    success_type=WorkMutationSuccess,
+    error_type=_WORK_ERROR,
+    limits=ToolLimits(1024, 12_288, 1, 8.0),
 )
 WORK_GET_SPEC = ToolSpec[WorkGetInput, WorkGetSuccess, WorkError](
     id=ToolId("work.get"),
-    summary="observe one todo's current complete content and schedule.",
+    summary="observe one item's current text, lifecycle or dated check, and reminder.",
     documentation=PromptDocument(
-        "this new invocation reads current state, including after older wake "
-        "snapshots. NotFound is not successful completion."
+        "date defaults to the current Nexus account day. continue long text via "
+        "work.text and next_text_cursor. report a reminder only if present in this "
+        "fresh read. an unavailable item is not evidence that work was completed."
     ),
     input_type=WorkGetInput,
     success_type=WorkGetSuccess,
-    error_type=cast(type[WorkError], WorkError),
+    error_type=_WORK_ERROR,
     effect=ToolEffect.Read,
-    limits=ToolLimits(1_024, 65_536, 0, 5.0),
+    limits=ToolLimits(1024, 65_536, 1, 8.0),
 )
 WORK_LIST_SPEC = ToolSpec[WorkListInput, WorkListSuccess, WorkError](
     id=ToolId("work.list"),
-    summary="observe a fresh ordered page of todo summaries and its total.",
+    summary="observe a page of shared work, including today's habits.",
     documentation=PromptDocument(
-        "normally select doing_now, blocked, next_up, backlog with limit=25 "
-        "and offset=0. order is state, deadline nulls last, latest edit, id. "
-        "summaries omit content/creation time; get retrieves complete content. "
-        "total precedes paging. disclose omitted records and group useful states. "
-        "later pages are fresh observations, not a frozen export."
+        "state=open lists open todos and enabled habits. state=all includes "
+        "completed and cancelled todos. continue with next_cursor using the "
+        "same filters. restart on a revision conflict."
     ),
     input_type=WorkListInput,
     success_type=WorkListSuccess,
-    error_type=cast(type[WorkError], WorkError),
+    error_type=_WORK_ERROR,
     effect=ToolEffect.Read,
-    limits=ToolLimits(1_024, 262_144, 0, 5.0),
+    limits=ToolLimits(4096, 262_144, 1, 8.0),
 )
-WORK_SPECS = (
+WORK_TEXT_SPEC = ToolSpec[WorkTextInput, WorkTextSuccess, WorkError](
+    id=ToolId("work.text"),
+    summary="read a continuation of the current Nexus item's own text.",
+    documentation=PromptDocument(
+        "pass the text cursor, same item id, and the date used in work.get."
+    ),
+    input_type=WorkTextInput,
+    success_type=WorkTextSuccess,
+    error_type=_WORK_ERROR,
+    effect=ToolEffect.Read,
+    limits=ToolLimits(4096, 65_536, 1, 8.0),
+)
+WORK_WAKE_TEXT_SPEC = ToolSpec[WorkWakeTextInput, WorkWakeTextSuccess, WorkError](
+    id=ToolId("work.wake_text"),
+    summary="read a long reminder's immutable instructions.",
+    documentation=PromptDocument(
+        "pass its host input id as request_id. start at offset 0 and follow "
+        "next_offset to the end before any dependent external action. for "
+        "conditional habit delivery use work.get for the date given by the "
+        "wake and wording, then decide whether to speak. if instructions cannot "
+        "be read, report the limitation."
+    ),
+    input_type=WorkWakeTextInput,
+    success_type=WorkWakeTextSuccess,
+    error_type=_WORK_ERROR,
+    effect=ToolEffect.Read,
+    limits=ToolLimits(1024, 65_536, 0, 5.0),
+)
+WORK_WRITES = (
     WORK_CREATE_SPEC,
     WORK_UPDATE_SPEC,
     WORK_DELETE_SPEC,
-    WORK_GET_SPEC,
-    WORK_LIST_SPEC,
+    WORK_CHECK_SPEC,
+    WORK_STOP_SPEC,
 )
-WORK_MUTATION_IDS = frozenset(spec.id for spec in WORK_SPECS[:3])
-WORK_READ_IDS = frozenset(spec.id for spec in WORK_SPECS[3:])
+WORK_READS = (WORK_GET_SPEC, WORK_LIST_SPEC, WORK_TEXT_SPEC, WORK_WAKE_TEXT_SPEC)
+WORK_SPECS = WORK_WRITES + WORK_READS
+WORK_MUTATION_IDS = frozenset(spec.id for spec in WORK_WRITES)
+WORK_READ_IDS = frozenset(spec.id for spec in WORK_READS)
 
 
 class WorkToolStore(Protocol):
-    async def get(self, work_id: UUID) -> WorkGetSuccess: ...
-
-    async def list(
-        self, states: list[WorkState], limit: int, offset: int
-    ) -> WorkListSuccess: ...
-
+    async def get(
+        self, work_id: UUID, day: CalendarDate | None = None
+    ) -> WorkGetSuccess: ...
+    async def list(self, value: WorkListInput) -> WorkListSuccess: ...
+    async def text(self, value: WorkTextInput) -> WorkTextSuccess: ...
+    async def wake_text(self, value: WorkWakeTextInput) -> WorkWakeTextSuccess: ...
     async def mutate(
         self, action_id: UUID, tool_id: ToolId, arguments: BaseModel
-    ) -> ToolResult: ...
+    ) -> tuple[ToolResult, int]: ...
 
 
 def validate_work_result(tool_id: ToolId, result: ToolResult) -> BaseModel:
-    """Validate the exact result before its atomic work/action commit."""
     spec = next(spec for spec in WORK_SPECS if spec.id == tool_id)
     if result["type"] == "Success" and set(result) == {"type", "value"}:
         decoded = strict_decode(spec.success_type, spec.success_schema, result["value"])
@@ -326,46 +486,55 @@ def validate_work_result(tool_id: ToolId, result: ToolResult) -> BaseModel:
 
 def work_family(store: WorkToolStore) -> ToolFamily:
     async def execute(
-        value: WorkCreateInput
-        | WorkUpdateInput
-        | WorkDeleteInput
-        | WorkGetInput
-        | WorkListInput,
-        context: ExecutionContext,
+        value: BaseModel, context: ExecutionContext
     ) -> HandlerSuccess[Any]:
-        if isinstance(value, WorkGetInput):
-            return HandlerSuccess(await store.get(UUID(value.id)), actual_attempts=0)
-        if isinstance(value, WorkListInput):
-            return HandlerSuccess(
-                await store.list(value.states, value.limit, value.offset),
-                actual_attempts=0,
+        try:
+            if isinstance(value, WorkGetInput):
+                return HandlerSuccess(await store.get(UUID(value.id), value.date), 1)
+            if isinstance(value, WorkListInput):
+                return HandlerSuccess(await store.list(value), 1)
+            if isinstance(value, WorkTextInput):
+                return HandlerSuccess(await store.text(value), 1)
+            if isinstance(value, WorkWakeTextInput):
+                return HandlerSuccess(await store.wake_text(value), 0)
+        except WorkRequestError as exc:
+            error = (
+                NotFound()
+                if exc.status == 404
+                else WorkFailure(code=exc.code, message=exc.message)
             )
+            raise DeclaredToolFailure(
+                error, actual_attempts=0 if isinstance(value, WorkWakeTextInput) else 1
+            ) from exc
         if context.effect_id is None or context.position != context.effect_id:
             raise RuntimeError("work position and effect must equal the action id")
         tool_id = context.grant.id
-        result = await store.mutate(UUID(str(context.effect_id)), tool_id, value)
+        result, attempts = await store.mutate(
+            UUID(str(context.effect_id)), tool_id, value
+        )
         decoded = validate_work_result(tool_id, result)
         if result["type"] == "Failure":
-            raise DeclaredToolFailure(decoded, actual_attempts=0)
-        return HandlerSuccess(decoded, actual_attempts=0)
+            raise DeclaredToolFailure(decoded, actual_attempts=attempts)
+        return HandlerSuccess(decoded, actual_attempts=attempts)
 
-    bindings = tuple(
-        request_binding(
-            handler=execute,
-            spec=spec,
-            replay_policy=ReplayPolicy.ReDispatchable,
-            implementation_revision="jarvis-"
-            + str(spec.id).replace(".", "-")
-            + ("-v3" if spec != WORK_LIST_SPEC else "-v2"),
-            policy_epoch=PolicyEpoch("jarvis-work-v2"),
-            policy_inputs={
-                "authority": "delivered-live-request",
-                "external_attempts": 0,
-                "durability": "atomic-work-and-action-receipt",
-                "clock": "host-utc-admission-time-schedule-validation",
-                "fresh_reads": "new-invocation-current-work",
-            },
-        )
-        for spec in WORK_SPECS
+    return ToolFamily(
+        "work",
+        WORK_SPECS,
+        tuple(
+            request_binding(
+                handler=execute,
+                spec=spec,
+                replay_policy=ReplayPolicy.ReDispatchable,
+                implementation_revision="jarvis-"
+                + str(spec.id).replace(".", "-")
+                + "-v4",
+                policy_epoch=PolicyEpoch("jarvis-work-v3"),
+                policy_inputs={
+                    "authority": "delivered-live-request",
+                    "durability": "exact-nexus-command-then-local-receipt",
+                    "clock": "host-utc-admission-time-schedule-validation",
+                },
+            )
+            for spec in WORK_SPECS
+        ),
     )
-    return ToolFamily("work", WORK_SPECS, bindings)

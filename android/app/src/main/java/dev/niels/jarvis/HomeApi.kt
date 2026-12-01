@@ -112,6 +112,33 @@ internal class HomeApi(context: Context) {
         }
     }
 
+    suspend fun workIndex(): HomeWorkIndex =
+        HomeWorkIndex.decode(read("/api/todos?all=true") ?: throw IOException("missing todo list"))
+
+    suspend fun workDetail(id: String): HomeWorkDetail? =
+        read("/api/todos/$id")?.let { HomeWorkDetail.decode(id, it) }
+
+    suspend fun workCommand(command: WorkCommand) = withContext(Dispatchers.IO) {
+        val body = command.body.toRequestBody("application/json".toMediaType())
+        request("/api/todos/${command.itemId}/commands", "POST", body, timeoutMillis = 10_000, bufferReceipt = true)
+            .use { response ->
+                when (response.code) {
+                    200 -> {
+                        val receipt = response.json()
+                        if (receipt.string("command_id") != command.id || receipt.string("id") != command.itemId) {
+                            throw IOException("invalid work receipt")
+                        }
+                    }
+                    404, 409, 422 -> {
+                        val detail = try { response.json().string("detail") } catch (_: IOException) { null }
+                        throw WorkCommandRefused(response.code, detail)
+                    }
+                    426 -> throw ViewerUpdateRequired()
+                    else -> throw HttpFailure(response.code)
+                }
+            }
+    }
+
     suspend fun visibleMessages(ids: List<String>): List<ChatMessage?> = withContext(Dispatchers.IO) {
         val body = JSONObject().put("ids", JSONArray(ids)).toString().toRequestBody("application/json".toMediaType())
         request("/api/messages/visible", "POST", body, timeoutMillis = 2_500).use { response ->

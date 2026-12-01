@@ -124,3 +124,9 @@ google executed both without a prompt. the historical quote approval still
 has its original id and provider receipt. the remaining check needs an
 editable shared test sheet for which google requests fresh approval.
 [incident](issues/workspace-approval-parent-wait.md) · [google's approval policy](https://developers.google.com/workspace/guides/mcp-elicitation#when_approvals_are_requested)
+
+the first attempt to clean up the fixture exposed a failure in the new
+google error responses. all three responses must emit `approval_ref` as
+`null` for an ordinary error and as the exact uuid for a pending approval.
+omitting the field made jarvis reject its own response and restart. the
+correction keeps the declared tool schemas and historical receipts intact.

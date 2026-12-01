@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from datetime import time
 from pathlib import Path
 from typing import Annotated, Final, Literal, Self
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -156,6 +157,10 @@ class Settings(MemoryJobSettings):
     connector_encryption_secret: SecretStr = Field(default=SecretStr(""), repr=False)
     nexus_origin: Annotated[str, AfterValidator(nexus_origin)]
     nexus_work_token: SecretStr = Field(repr=False)
+    nexus_library_token: SecretStr = Field(repr=False)
+    nexus_library_account_id: UUID
+    nexus_library_tier: Literal["read", "curate"]
+    nexus_storage_origin: str | None = None
     maps_api_key: SecretStr = Field(repr=False)
     brave_api_key: SecretStr = Field(repr=False)
     delivery_batch_size: int = Field(default=20, ge=1, le=100)
@@ -164,6 +169,7 @@ class Settings(MemoryJobSettings):
         "maps_api_key",
         "brave_api_key",
         "nexus_work_token",
+        "nexus_library_token",
     )
     @classmethod
     def _nonempty_secret(cls, value: SecretStr) -> SecretStr:
@@ -200,6 +206,7 @@ class Settings(MemoryJobSettings):
             self.maps_api_key.get_secret_value(),
             self.brave_api_key.get_secret_value(),
             self.nexus_work_token.get_secret_value(),
+            self.nexus_library_token.get_secret_value(),
         )
         return tuple(dict.fromkeys(value for value in values if value))
 

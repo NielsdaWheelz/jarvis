@@ -40,7 +40,7 @@ from jarvis.database_config import (
 ASSISTANT_MEMORY_READS = 1
 SERVICE_MEMORY_READS = READ_POOL_SIZE - ASSISTANT_MEMORY_READS
 
-APPLICATION_SCHEMA_REVISION = "0040"
+APPLICATION_SCHEMA_REVISION = "0041"
 
 metadata = MetaData()
 
@@ -162,6 +162,19 @@ home_notice = Table(
     Column("provider", Text),
 )
 
+
+nexus_library_command = Table(
+    "nexus_library_command",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("created_at", DateTime(timezone=True), server_default=FetchedValue()),
+    Column("scope", Text),
+    Column("account_id", UUID(as_uuid=True)),
+    Column("origin", JSONB),
+    Column("request", JSONB),
+    Column("envelope", JSONB),
+    Column("receipt", JSONB(none_as_null=True)),
+)
 
 read_position = Table(
     "read_position",

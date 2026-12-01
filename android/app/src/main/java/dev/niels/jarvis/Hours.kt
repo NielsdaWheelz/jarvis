@@ -127,7 +127,7 @@ internal class TodoReads(context: Context) {
             val refused = try {
                 api.workCommand(command)
                 null
-            } catch (error: WorkCommandRefused) {
+            } catch (error: OwnerCommandRefused) {
                 error
             }
             withContext(NonCancellable) {

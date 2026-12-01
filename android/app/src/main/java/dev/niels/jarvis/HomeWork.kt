@@ -46,7 +46,6 @@ internal data class HomeWorkItem(
         }
     }
 }
-
 private fun webUri(address: String): Uri {
     val uri = Uri.parse(address)
     if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrEmpty() || uri.userInfo != null) {
@@ -125,5 +124,3 @@ internal class WorkCommand(val itemId: String, val body: String) {
         }
     }
 }
-
-internal class WorkCommandRefused(val status: Int, val detail: String?) : IOException(detail ?: "http $status")

@@ -242,6 +242,11 @@ def write_snapshot(destination, evidence, system_stop, args, sql_snapshot):
 
 
 def qualified_work(document, snapshot):
+    if snapshot["target"]["schema"] == "0041":
+        require(
+            snapshot["source"]["schema"] == "0040",
+            "install the verified unified-work cut before the library release",
+        )
     if snapshot["target"]["schema"] != "0040":
         require("unified_work" not in document, "work import applies to 0040 only")
         return None

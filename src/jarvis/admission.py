@@ -30,7 +30,10 @@ async def lock_tool_attempt(
 
 
 class JarvisOwner:
-    def __init__(self, database: Database, scope_id: str) -> None:
+    def __init__(
+        self, database: Database, scope_id: str, *, nexus_account_id: str | None = None
+    ) -> None:
+        self.nexus_account_id = nexus_account_id
         self.database = database
         self.scope_id = scope_id
         self.token = OwnerToken(str(uuid4()))

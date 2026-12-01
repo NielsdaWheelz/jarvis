@@ -66,7 +66,7 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
         return AsyncClient(
             transport=ASGITransport(app=app),
             base_url=HOME_ORIGIN,
-            headers={"origin": HOME_ORIGIN, "X-Jarvis-Viewer-Contract": "one-main-v2"},
+            headers={"origin": HOME_ORIGIN, "X-Jarvis-Viewer-Contract": "one-main-v3"},
         )
 
     async def test_owner_replay_and_host_event_keep_their_original_routes(self):

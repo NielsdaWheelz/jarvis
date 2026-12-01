@@ -537,7 +537,7 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
                 f"/api/messages/{submission}",
                 headers={
                     "origin": HOME_ORIGIN,
-                    "x-jarvis-viewer-contract": "one-main-v2",
+                    "x-jarvis-viewer-contract": "one-main-v3",
                 },
                 data={"message": json.dumps({"text": "read my copy"})},
                 files={"file": (NAME, CONTENT, "application/octet-stream")},

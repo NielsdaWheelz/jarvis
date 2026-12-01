@@ -499,6 +499,7 @@ async def publish_product(
             set(stopping),
             final.sources,
             enrollment,
+            nexus_account=owner.nexus_account_id,
         )
         present = final.response.present
         source_bound = False

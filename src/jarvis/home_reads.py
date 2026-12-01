@@ -321,7 +321,7 @@ def _dated_workspace_block(block: Record | None) -> Record | None:
 
 
 def _source_metadata(
-    slots: object, grant: WorkspaceEnrollment | None
+    slots: object, grant: WorkspaceEnrollment | None, library_account: str | None = None
 ) -> list[Record] | None:
     if slots is None:
         return None
@@ -332,7 +332,23 @@ def _source_metadata(
         if not isinstance(value, dict):
             continue
         slot = cast(Record, value)
-        if slot.get("kind") in {"mail", "event"}:
+        if slot.get("kind") == "nexus":
+            available = (
+                library_account is not None
+                and slot.get("state") == "available"
+                and slot.get("account_id") == library_account
+            )
+            item: Record = {
+                "slot": number,
+                "kind": "nexus",
+                "state": "available" if available else "unavailable",
+            }
+            if available:
+                item.update(
+                    title=slot.get("title"), location_label=slot.get("location_label")
+                )
+            metadata.append(item)
+        elif slot.get("kind") in {"mail", "event"}:
             metadata.append(
                 {
                     "slot": number,
@@ -359,12 +375,15 @@ async def source_slot(
 
 
 def _chat_item(
-    row: RowMapping, proposals: list[Record], grant: WorkspaceEnrollment | None
+    row: RowMapping,
+    proposals: list[Record],
+    grant: WorkspaceEnrollment | None,
+    library_account: str | None,
 ) -> Record:
     return {
         **row,
         "workspace_block": _dated_workspace_block(row["workspace_block"]),
-        "sources": _source_metadata(row["sources"], grant),
+        "sources": _source_metadata(row["sources"], grant, library_account),
         "proposals": proposals,
     }
 
@@ -376,6 +395,7 @@ async def conversation_page(
     *,
     editor_epoch: UUID | None = None,
     source_grant: WorkspaceEnrollment | None = None,
+    library_account: str | None = None,
 ) -> tuple[list[Record], str | None]:
     at, identifier = _cursor(before) if before is not None else (None, None)
     result = await connection.execute(
@@ -400,7 +420,10 @@ async def conversation_page(
         last = page[-1]
         before = f"{last['at'].isoformat()}~message~{last['id']}"
     proposals = await _proposals(connection, scope, [row["id"] for row in page])
-    items = [_chat_item(row, proposals[row["id"]], source_grant) for row in page]
+    items = [
+        _chat_item(row, proposals[row["id"]], source_grant, library_account)
+        for row in page
+    ]
     return items[::-1], before
 
 
@@ -483,6 +506,7 @@ async def visible_messages(
     *,
     editor_epoch: UUID | None = None,
     source_grant: WorkspaceEnrollment | None = None,
+    library_account: str | None = None,
 ) -> list[Record | None]:
     result = await connection.execute(
         text(_MESSAGES + " AND m.id = ANY(CAST(:ids AS uuid[]))"),
@@ -497,7 +521,8 @@ async def visible_messages(
     rows = result.mappings().all()
     proposals = await _proposals(connection, scope, [row["id"] for row in rows])
     items = {
-        row["id"]: _chat_item(row, proposals[row["id"]], source_grant) for row in rows
+        row["id"]: _chat_item(row, proposals[row["id"]], source_grant, library_account)
+        for row in rows
     }
     return [items.get(identifier) for identifier in identifiers]
 

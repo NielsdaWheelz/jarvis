@@ -246,11 +246,37 @@ private fun SourcePlate(route: Route.Source, nav: Nav, api: HomeApi, reload: Pai
     val read = remember(path) { ReadState<JSONObject>() }
     read.load(path, reload) {
         api.read(path)?.also { found ->
-            if (found.string("state") == "available") {
+            if (found.string("state") == "available" && found.string("kind") != "nexus") {
                 Instant.parse(found.getString("observed_at"))
                 found.objects("segments").forEach { it.string("observed_at")?.let(Instant::parse) }
             }
         }
+    }
+    val nexus = read.data?.takeIf { it.string("kind") == "nexus" }
+    if (nexus != null) {
+        Sheet("source", nexus.string("title"), keys = {}) {
+            if (read.error != null) read.status("checking this source")
+            else {
+                when (val state = nexus.string("state")) {
+                    "exact", "changed_location" -> {
+                        if (state == "changed_location") Note("the cited location has changed")
+                        val label = if (state == "exact") "open ${nexus.string("location_label") ?: "source"}" else "open work"
+                        val href = nexus.string("href")?.let(Uri::parse)?.takeIf {
+                            it.scheme == "https" && !it.host.isNullOrEmpty() && it.userInfo == null
+                        }
+                        if (href != null) WordButton(label, { openOutside(context, href, "nexus", problem) },
+                            label = listOfNotNull(label, nexus.string("title"), "in nexus").joinToString(", "))
+                        if (nexus.optBoolean("can_file")) NexusFiling(path + "/filing", api)
+                    }
+                    "temporary_failure" -> {
+                        Note("couldn’t check this source")
+                        WordButton("retry", read::retry)
+                    }
+                    else -> Note("source unavailable under current access")
+                }
+            }
+        }
+        return
     }
     val source = read.data?.takeIf { it.string("state") == "available" }
     val mail = source?.string("kind") == "mail"

@@ -60,7 +60,7 @@ internal class HomeApi(context: Context) {
         val request = Request.Builder().url(url).method(method, payload)
         for ((name, value) in headers) request.header(name, value)
         request.header("Cache-Control", "no-store")
-        request.header("X-Jarvis-Viewer-Contract", "one-main-v2")
+        request.header("X-Jarvis-Viewer-Contract", "one-main-v3")
         if (method != "GET" && method != "HEAD") request.header("Origin", Routes.origin)
         var bearer = access.currentBearer() ?: throw SignInRequired()
         var response = execute(transport, request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
@@ -118,25 +118,32 @@ internal class HomeApi(context: Context) {
     suspend fun workDetail(id: String): HomeWorkDetail? =
         read("/api/todos/$id")?.let { HomeWorkDetail.decode(id, it) }
 
-    suspend fun workCommand(command: WorkCommand) = withContext(Dispatchers.IO) {
-        val body = command.body.toRequestBody("application/json".toMediaType())
-        request("/api/todos/${command.itemId}/commands", "POST", body, timeoutMillis = 10_000, bufferReceipt = true)
+    suspend fun ownerCommand(path: String, json: String): JSONObject = withContext(Dispatchers.IO) {
+        val body = json.toRequestBody("application/json".toMediaType())
+        request(path, "POST", body, timeoutMillis = 10_000, bufferReceipt = true)
             .use { response ->
                 when (response.code) {
-                    200 -> {
-                        val receipt = response.json()
-                        if (receipt.string("command_id") != command.id || receipt.string("id") != command.itemId) {
-                            throw IOException("invalid work receipt")
-                        }
-                    }
+                    200 -> response.json()
                     404, 409, 422 -> {
                         val detail = try { response.json().string("detail") } catch (_: IOException) { null }
-                        throw WorkCommandRefused(response.code, detail)
+                        throw OwnerCommandRefused(response.code, detail)
+                    }
+                    503 -> {
+                        val detail = try { response.json().string("detail") } catch (_: IOException) { null }
+                        if (detail == "nexus_library_access_changed") throw FilingAccessChanged()
+                        throw HttpFailure(response.code)
                     }
                     426 -> throw ViewerUpdateRequired()
                     else -> throw HttpFailure(response.code)
                 }
             }
+    }
+
+    suspend fun workCommand(command: WorkCommand) {
+        val receipt = ownerCommand("/api/todos/${command.itemId}/commands", command.body)
+        if (receipt.string("command_id") != command.id || receipt.string("id") != command.itemId) {
+            throw IOException("invalid work receipt")
+        }
     }
 
     suspend fun visibleMessages(ids: List<String>): List<ChatMessage?> = withContext(Dispatchers.IO) {
@@ -277,6 +284,9 @@ internal fun Response.json(): JSONObject = try {
 }
 
 internal fun JSONObject.string(key: String): String? = opt(key) as? String
+
+internal class OwnerCommandRefused(val status: Int, val detail: String?) : IOException(detail ?: "http $status")
+internal class FilingAccessChanged : IOException("nexus library access changed")
 
 internal fun JSONObject.objects(key: String): List<JSONObject> = optJSONArray(key).objects()
 

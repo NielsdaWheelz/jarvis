@@ -33,9 +33,11 @@ from jarvis.event_polling import EventPoller
 from jarvis.event_tools import events_family
 from jarvis.events import EventStore
 from jarvis.gmail_arrivals import GmailArrivalSource
+from jarvis.library_tools import library_family
 from jarvis.mail_files import MailFiles
 from jarvis.memory_service import MemoryService
 from jarvis.memory_tools import memory_family
+from jarvis.nexus_library import LibraryStore
 from jarvis.read_tools import maps_family
 from jarvis.receipt_tools import receipt_family
 from jarvis.settings import Settings
@@ -68,6 +70,7 @@ from jarvis.write_tools import (
 @dataclass(frozen=True, slots=True)
 class ToolComposition:
     catalog: ToolCatalog
+    library: LibraryStore
     workspace_approvals: WorkspaceApprovals
     dispatch_workspace_approval: Callable[[], Awaitable[bool]]
     workspace_writes: WorkspaceWrites
@@ -84,6 +87,7 @@ def build_tool_composition(
     settings: Settings,
     tokens: GoogleTokenManager,
     google_api_http: httpx.AsyncClient,
+    nexus_http: httpx.AsyncClient,
     workspace_access: Callable[[], WorkspaceReadAccess],
     maps_http: httpx.AsyncClient,
     brave_http: httpx.AsyncClient,
@@ -221,6 +225,19 @@ def build_tool_composition(
         api_key=settings.brave_api_key.get_secret_value(),
         policy=search_policy,
     )
+    library = LibraryStore(
+        owner.database,
+        owner.scope_id,
+        nexus_http,
+        settings.nexus_origin,
+        settings.nexus_library_token.get_secret_value(),
+        str(settings.nexus_library_account_id),
+        tier=settings.nexus_library_tier,
+        storage=settings.nexus_storage_origin,
+        attachments=attachments,
+        google_read=google_read,
+        current_google_grant=current_grant,
+    )
     catalog = ToolCatalog.compose(
         (
             agent_family(agents),
@@ -239,6 +256,7 @@ def build_tool_composition(
                 ),
                 read=bind_web_read(SafeWebReader()),
             ),
+            library_family(library),
             memory_family(memory),
             receipt_family(owner),
             work_family(work),
@@ -267,6 +285,7 @@ def build_tool_composition(
     events.notify_changed = event_poller.notify_changed
     return ToolComposition(
         catalog,
+        library,
         workspace_approvals,
         partial(
             workspace_approvals.run_one, workspace, recheck_approval, observe_draft

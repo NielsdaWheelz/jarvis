@@ -673,11 +673,18 @@ private fun JSONObject.apparatus(deliveries: List<DiscussionRef>, editions: List
             is DiscussionRef.Proposal -> continue
         })
     }
+    val sources = objects("sources")
+    for (source in sources) {
+        val slot = source.optInt("slot")
+        if (source.string("kind") != "nexus" || source.string("state") != "available" || slot in markdown.markers) continue
+        val label = listOfNotNull(source.string("title"), source.string("location_label")).joinToString(" · ")
+        add(ApparatusEntry("source $slot", label, Route.Source(id, slot)))
+    }
     val present = optJSONObject("present")?.optJSONObject("ref")
     if (present?.string("kind") == "source") {
         val slot = present.optInt("slot")
-        val meta = objects("sources").find { it.optInt("slot") == slot }
-        if (slot !in markdown.markers && meta != null) {
+        val meta = sources.find { it.optInt("slot") == slot }
+        if (slot !in markdown.markers && meta != null && meta.string("kind") != "nexus") {
             if (meta.string("state") == "available") add(ApparatusEntry("source",
                 if (meta.string("kind") == "event") "cited event" else "cited email", Route.Source(id, slot)))
             else add(ApparatusEntry("source", "unavailable"))

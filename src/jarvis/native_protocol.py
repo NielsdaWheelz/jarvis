@@ -33,7 +33,7 @@ type TerminalOutcome = Literal[
 type ConclusionKind = Literal["conversation", "silent"]
 
 NATIVE_REQUEST_SCHEMA = "jarvis-native-request.v10"
-NATIVE_OUTPUT_NAME = "jarvis_home_message_v9"
+NATIVE_OUTPUT_NAME = "jarvis_home_message_v10"
 FINAL_CONTENT_REJECTED = "the final response did not meet its content contract"
 PROGRESS_MAX_BYTES = 2_000
 
@@ -60,6 +60,13 @@ class Source(_StrictModel):
     item: str
     reads: list[CanonicalUuid]
     passage: str | None
+
+
+class NexusSource(_StrictModel):
+    kind: Literal["nexus"]
+    request_id: CanonicalUuid
+    read_invocation_id: CanonicalUuid
+    result_index: Annotated[int, Field(ge=0, strict=True)]
 
 
 class Presentation(_StrictModel):
@@ -215,7 +222,7 @@ class _Message[ResponseT: _StrictModel](_StrictModel):
         | ExternalReconciliationWait
         | WorkspaceApprovalWait
     ]
-    sources: list[Source]
+    sources: list[Source | NexusSource]
 
     @model_validator(mode="after")
     def valid_outcomes(self) -> Self:

@@ -1204,6 +1204,56 @@ async def native_receipt_context(
             }
             for row in context.mappings()
         ]
+        if owner.nexus_account_id is not None:
+            inputs = message.alias("selected_inputs")
+            earliest = (
+                select(func.min(inputs.c.created_at))
+                .where(
+                    inputs.c.id == _uuid_array(selected_ids).any_(),
+                    inputs.c.role == "owner",
+                )
+                .scalar_subquery()
+            )
+            previous = (
+                await connection.execute(
+                    select(message.c.id, message.c.home["sources_v1"].label("sources"))
+                    .where(
+                        message.c.source_conversation_id == owner.scope_id,
+                        message.c.role == "assistant",
+                        message.c.source == "native_final",
+                        message.c.created_at < earliest,
+                    )
+                    .order_by(message.c.created_at.desc(), message.c.id.desc())
+                    .limit(1)
+                )
+            ).one_or_none()
+            values = cast(object, previous[1]) if previous is not None else None
+            if previous is not None and isinstance(values, list):
+                slots: list[dict[str, object]] = []
+                for number, value in enumerate(cast(list[object], values), 1):
+                    if not isinstance(value, dict):
+                        continue
+                    source = cast(dict[str, object], value)
+                    if (
+                        source.get("kind") == "nexus"
+                        and source.get("state") == "available"
+                        and source.get("account_id") == owner.nexus_account_id
+                    ):
+                        slots.append(
+                            {
+                                "slot": number,
+                                "title": source["title"],
+                                "location_label": source.get("location_label"),
+                            }
+                        )
+                if slots:
+                    records.append(
+                        {
+                            "kind": "previous_nexus_reply",
+                            "reply_id": str(previous.id),
+                            "slots": slots,
+                        }
+                    )
         records.extend(
             {
                 "kind": "stop_settlement",

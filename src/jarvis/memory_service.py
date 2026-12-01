@@ -64,6 +64,7 @@ from jarvis.embeddings import (
     MemoryEmbedder,
 )
 from jarvis.input_framing import archive_message_text
+from jarvis.library_contract import REFERENCE_ONLY
 from jarvis.memory_publication import Publication, pending_publications
 from jarvis.memory_rpc import (
     MemoryRequestStopped,
@@ -681,11 +682,14 @@ class MemoryService:
                             if call
                             else cast(str, payload)
                         )
-                        if row["tool_id"] == "receipt.read":
+                        if (
+                            row["tool_id"] == "receipt.read"
+                            or row["tool_id"] in REFERENCE_ONLY
+                        ):
                             kind, text = "memory_reference", ""
                             attributes = cast(
                                 dict[str, object],
-                                memory_reference_attributes("receipt.read", None),
+                                memory_reference_attributes(row["tool_id"], None),
                             )
                         elif str(row["tool_id"]).startswith("memory."):
                             kind = "memory_reference"

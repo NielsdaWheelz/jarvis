@@ -1,5 +1,6 @@
 import { el, link, button } from "./home-dom.js";
 import { tablePath } from "./home-address.js";
+import { nexusSource } from "./nexus-source.js";
 import { parseMessage, renderMarkdown, resolveTable, updateCitations } from "./chat-reader.js";
 
 function evidence(value, time) {
@@ -88,7 +89,7 @@ export function bindInspection({ object, request, time, restore, restoring, refr
       sheet.id = "inspection";
       sheet.append(back, title, content);
       object.replaceChildren(sheet);
-      active = { path, route, sheet, content, controller: new AbortController(), rendered: null };
+      active = { path, route, sheet, title, content, controller: new AbortController(), rendered: null };
       content.append(el("p", route.kind === "source" ? "checking source…" : "opening table…"));
       if (!restoring() && (document.activeElement === document.body || document.activeElement?.dataset.readerAnchor))
         title.focus({ preventScroll: true });
@@ -129,16 +130,18 @@ export function bindInspection({ object, request, time, restore, restoring, refr
           return;
         }
       }
-      if (route.kind === "source" && data?.state === "available") {
+      if (route.kind === "source" && (data?.kind === "nexus" || data?.state === "available")) {
         const signature = JSON.stringify(data);
         if (view.rendered !== signature) {
           const first = !view.rendered;
-          view.content.replaceChildren(evidence(data, time));
+          view.title.textContent = data.kind === "nexus" && data.title ? data.title : "cited source";
+          view.content.replaceChildren(data.kind === "nexus" ? nexusSource(data, api, request, refresh, view.controller.signal) : evidence(data, time));
           view.rendered = signature;
           if (first) view.content.querySelector("mark")?.scrollIntoView({ block: "nearest" });
         }
       } else {
         if (view.rendered !== "unavailable") {
+          if (route.kind === "source") view.title.textContent = "cited source";
           view.content.replaceChildren(el("p", route.kind + " unavailable"));
           if (route.kind === "source" && response.ok) view.content.append(button("retry", refresh));
         }

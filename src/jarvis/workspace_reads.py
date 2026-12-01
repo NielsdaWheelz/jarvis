@@ -61,12 +61,13 @@ from jarvis.read_tools import (
 )
 from jarvis.workspace_links import workspace_link
 from jarvis.workspace_mcp import (
-    HUMAN_WAIT_SECONDS,
     Fence,
     Product,
     WorkspaceError,
     WorkspaceMcpClient,
+    WorkspaceRequest,
     workspace_attempts,
+    workspace_target_key,
 )
 from jarvis.workspace_mime import (
     MailPart,
@@ -1729,14 +1730,30 @@ class WorkspaceReads:
         direct = file.source == "gmail_attachment_api"
         if not file.part_id.startswith("gmail1." if direct else "mime1.0."):
             raise WorkspaceError("source_changed")
-        get_message = partial(
-            self.client.call,
-            "gmail",
-            "get_message",
-            grant_id=grant,
-            invocation_id=invocation_id,
-            before_send=before_send,
-        )
+
+        async def get_message(
+            args: dict[str, object], *, max_response_bytes: int = 2 * 1024 * 1024
+        ) -> dict[str, object]:
+            if self.client.approvals is not None:
+                retained = await self.client.approvals.reopen_download(
+                    UUID(invocation_id),
+                    WorkspaceRequest(
+                        "gmail", "get_message", grant, workspace_target_key(grant, args)
+                    ),
+                )
+                if retained is not None:
+                    await before_send()
+                    return retained
+            return await self.client.call(
+                "gmail",
+                "get_message",
+                args,
+                grant_id=grant,
+                invocation_id=invocation_id,
+                before_send=before_send,
+                max_response_bytes=max_response_bytes,
+            )
+
         if direct:
             if not self.gmail_attachments:
                 raise WorkspaceError("scope_missing")
@@ -1905,7 +1922,7 @@ def workspace_read_families(
                 GOOGLE_INPUT_BYTES,
                 GOOGLE_OUTPUT_BYTES,
                 WORKSPACE_READ_ATTEMPTS,
-                provider_seconds + HUMAN_WAIT_SECONDS,
+                provider_seconds,
             ),
         )
 

@@ -78,6 +78,7 @@ class JarvisService:
         presence: Presence,
         workspace: WorkspaceHost,
         workspace_approvals: WorkspaceApprovals | None = None,
+        dispatch_workspace_approval: Callable[[], Awaitable[bool]] | None = None,
         dream_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
@@ -90,6 +91,10 @@ class JarvisService:
         self._store = MessageStore(database, workspace=workspace)
         self._workspace_enrollment = workspace.enrollment
         self._workspace_approvals = workspace_approvals
+        self._dispatch_workspace_approval = dispatch_workspace_approval
+        if workspace_approvals is not None:
+            workspace_approvals.notify_work = self.request_work
+            workspace_approvals.notify_delivery = self.request_delivery
         self._paused = paused
         self._delivery = delivery
         self._phone = phone
@@ -120,6 +125,8 @@ class JarvisService:
         await retire_workspace_retries(
             self._database, self._settings.owner_scope, self._workspace_enrollment
         )
+        if self._workspace_approvals is not None:
+            await self._workspace_approvals.recover()
         self._startup_ready = True
         self._event_poller.notify_changed()
         self._work.set()
@@ -149,8 +156,6 @@ class JarvisService:
             if not result.inserted:
                 return result.message.id, False
             if result.message.control_kind == "pause":
-                if self._workspace_approvals is not None:
-                    self._workspace_approvals.interrupt()
                 if self._active_cancellation is not None:
                     self._active_cancellation.cancel()
         self.request_work()
@@ -234,8 +239,6 @@ class JarvisService:
 
     def request_shutdown(self) -> None:
         self._shutdown.set()
-        if self._workspace_approvals is not None:
-            self._workspace_approvals.interrupt()
         self._set_native_wake(None)
         self._event_poller.notify_changed()
         self._work.set()
@@ -351,13 +354,18 @@ class JarvisService:
             recovered_actions = await self._action_recovery.recover(
                 allow_queued_execution=allow_queued_execution
             )
+            approval_ran = (
+                allow_queued_execution
+                and self._dispatch_workspace_approval is not None
+                and await self._dispatch_workspace_approval()
+            )
         if recovered_actions:
             LOGGER.warning(
                 "Recovered interrupted actions: count=%d",
                 recovered_actions,
             )
             self.request_delivery()
-        return recovered_actions
+        return recovered_actions + int(approval_ran)
 
     async def _run_background_once(self, worker: BackgroundWork) -> bool:
         if self._work.is_set() or self._shutdown.is_set():

@@ -37,6 +37,7 @@ from jarvis.db import (
     native_input_delivery,
     native_invocation,
     owner_chat_route,
+    workspace_approval,
 )
 from jarvis.home_notices import enqueue_notice
 from jarvis.home_pages import DEFAULT_EXPORT
@@ -412,6 +413,19 @@ async def cancel_unentered_actions(
             completed_at=timestamp,
             decided_at=func.coalesce(action.c.decided_at, timestamp),
             result={"type": "action_cancelled_v1", "reason_code": "owner_stopped"},
+        )
+    )
+    await connection.execute(
+        update(workspace_approval)
+        .where(
+            workspace_approval.c.origin_id.in_(request_ids),
+            workspace_approval.c.state.in_(("offered", "approved")),
+        )
+        .values(
+            state="finished",
+            request=None,
+            finished_at=timestamp,
+            result={"status": "failed", "code": "cancelled", "known_no_effect": True},
         )
     )
 

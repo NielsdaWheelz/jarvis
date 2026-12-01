@@ -55,6 +55,7 @@ from jarvis.db import (
     native_invocation,
     native_tool_admission_open,
     read_position,
+    workspace_approval,
 )
 from jarvis.delegation import delegation_evidence
 from jarvis.messages import causal_component_ids
@@ -73,7 +74,9 @@ RECEIPT_READ_ID = ToolId("receipt.read")
 RESULT_BYTES = 65_536
 type Offset = Annotated[int, Field(ge=0, le=2**53 - 1)]
 type Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-type Part = Literal["arguments", "result", "reply", "google_response"]
+type Part = Literal[
+    "arguments", "result", "reply", "google_response", "workspace_approval_result"
+]
 type Cursor = Annotated[str, Field(min_length=1, max_length=100)]
 
 
@@ -168,7 +171,9 @@ SPEC = ToolSpec[ReceiptInput, ReceiptResult, Failure](
     documentation=PromptDocument(
         "list up to 50 at a time. previews locate originals. open arguments, result "
         "or reply by byte range. google_response opens a Google write's complete "
-        "provider acknowledgement. select worker_answer by the exact job id. "
+        "provider acknowledgement. workspace_approval_result opens the latest terminal "
+        "outcome of a deferred Google approval on its original invocation. "
+        "select worker_answer by the exact job id. "
         "use the digest on continuation. counts alone "
         "establish no coverage."
     ),
@@ -566,7 +571,30 @@ async def _read(
         )
         if row is None:
             raise DeclaredToolFailure(NotFound(), actual_attempts=0)
-        if target.part == "google_response":
+        if target.part == "workspace_approval_result":
+            approval = workspace_approval.c
+            result = await connection.scalar(
+                select(approval.result)
+                .where(
+                    approval.scope == owner.scope_id,
+                    approval.invocation_id == row["id"],
+                    approval.finished_at.is_not(None),
+                    approval.result.is_not(None),
+                )
+                .order_by(
+                    approval.finished_at.desc(),
+                    approval.created_at.desc(),
+                    approval.id.desc(),
+                )
+                .limit(1)
+            )
+            if result is not None and result["status"] == "complete":
+                result = {
+                    "status": "complete",
+                    "response": json.loads(result["response_json"]),
+                }
+            content = None if result is None else canonical_json_bytes(result)
+        elif target.part == "google_response":
             content = None
             if row["tool_id"] == "workspace.write" and row["action_id"] is not None:
                 stored = await recorded_action(connection, row["action_id"])

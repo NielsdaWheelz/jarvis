@@ -38,6 +38,7 @@ from jarvis.workspace_catalog import (
 from jarvis.workspace_links import workspace_link
 from jarvis.workspace_mcp import (
     Fence,
+    WorkspaceApprovalCall,
     WorkspaceError,
     WorkspaceMcpClient,
     workspace_attempts,
@@ -88,6 +89,7 @@ class _DraftExchange:
     account: str
     invocation: str
     fence: Fence
+    offer_approval: bool = True
 
     async def call(
         self,
@@ -125,6 +127,7 @@ class _DraftExchange:
                 max_response_bytes=GMAIL_WRITE_POLICY.raw_bytes
                 if raw
                 else GMAIL_WRITE_POLICY.metadata_bytes,
+                offer_approval=self.offer_approval,
             )
         except WorkspaceError as exc:
             if not write and exc.kind == "uncertain":
@@ -331,6 +334,38 @@ class WorkspaceWrites:
         self._files = mail_files
         self._editor_stamp = editor_stamp
 
+    async def recheck_approval(
+        self, frozen: FrozenWorkspaceWrite, call: WorkspaceApprovalCall, fence: Fence
+    ) -> None:
+        effect = frozen.effect
+        request = call.request
+        if (frozen.grant_id, frozen.account) != (request.grant_id, call.account):
+            raise WorkspaceError("grant_unavailable", known_no_effect=True)
+        if isinstance(effect, FrozenCatalogWrite):
+            if (effect.product, effect.name, require_native_route(effect)) == (
+                request.product,
+                request.operation,
+                call.arguments,
+            ):
+                return
+        elif isinstance(effect, FrozenCompose) and (
+            request.product,
+            request.operation,
+        ) == ("gmail", "create_draft"):
+            await self._check_reply_parent(
+                _DraftExchange(
+                    self._client,
+                    frozen.grant_id,
+                    frozen.account,
+                    str(call.invocation),
+                    fence,
+                    offer_approval=False,
+                ),
+                effect,
+            )
+            return
+        raise WorkspaceError("approval_target_changed", known_no_effect=True)
+
     async def prepare(
         self,
         tool: str,
@@ -530,19 +565,7 @@ class WorkspaceWrites:
             args["replyToMessageId"] = reply.parent_message_id
 
         async def fresh() -> None:
-            if reply is None:
-                return
-            parent = await _parent(io, reply.thread_id, reply.parent_message_id)
-            if (
-                parent.rfc_id != reply.parent_rfc822_message_id
-                or parent.references != effect.references
-                or not reply_subject_matches(content.subject, parent.subject)
-                or (
-                    _digest(parent.quote.encode()) if parent.quote is not None else None
-                )
-                != effect.quote_digest
-            ):
-                raise WorkspaceError("reply_parent_changed")
+            await self._check_reply_parent(io, effect)
 
         result = await io.call("create_draft", args, preflight=fresh, write=True)
         try:
@@ -578,3 +601,19 @@ class WorkspaceWrites:
             files=effect.files,
             generated_quote=None,
         )
+
+    async def _check_reply_parent(
+        self, io: _DraftExchange, effect: FrozenCompose
+    ) -> None:
+        reply = effect.content.reply_to
+        if reply is None:
+            return
+        parent = await _parent(io, reply.thread_id, reply.parent_message_id)
+        if (
+            parent.rfc_id != reply.parent_rfc822_message_id
+            or parent.references != effect.references
+            or not reply_subject_matches(effect.content.subject, parent.subject)
+            or (_digest(parent.quote.encode()) if parent.quote is not None else None)
+            != effect.quote_digest
+        ):
+            raise WorkspaceError("reply_parent_changed", known_no_effect=True)

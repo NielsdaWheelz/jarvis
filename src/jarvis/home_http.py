@@ -264,13 +264,28 @@ def create_home_app(
     ) -> Response:
         if workspace_approvals is None:
             return Response(status_code=409)
-        status = await workspace_approvals.respond(identifier, body.choice, scope)
-        return Response(status_code=status)
+        accepted = await workspace_approvals.respond(identifier, body.choice)
+        return Response(status_code=204 if accepted else 409)
 
     async def workspace_approval(invocation_id: UUID) -> dict[str, object] | None:
         if workspace_approvals is None:
             return None
-        return workspace_approvals.pending(str(invocation_id))
+        items = await workspace_approvals.pending(invocation_id)
+        return items[0] if items else None
+
+    async def workspace_approval_file(identifier: UUID) -> Response:
+        content = (
+            None
+            if workspace_approvals is None
+            else await workspace_approvals.file(identifier)
+        )
+        if content is None:
+            raise HTTPException(404, "workspace file unavailable")
+        return Response(
+            content,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": "attachment", "Cache-Control": "no-store"},
+        )
 
     async def read_presence(request: Request) -> Response:
         if request.query_params:
@@ -326,8 +341,8 @@ def create_home_app(
                     )
                 ) is not None
             result["visible_message_projection"] = True
-            result["workspace_approval"] = (
-                workspace_approvals.pending() if workspace_approvals else None
+            result["workspace_approvals"] = (
+                await workspace_approvals.pending() if workspace_approvals else []
             )
         result["permission"] = None if permissions is None else permissions.view()
         return result
@@ -532,6 +547,11 @@ def create_home_app(
     )
     app.add_api_route("/api/messages", history, methods=["GET"])
     app.add_api_route("/api/workspace/approvals", workspace_approval, methods=["GET"])
+    app.add_api_route(
+        "/api/workspace/approvals/{identifier}/file",
+        workspace_approval_file,
+        methods=["GET"],
+    )
     app.add_api_route(
         "/api/workspace/approvals/{identifier}",
         choose_workspace_approval,

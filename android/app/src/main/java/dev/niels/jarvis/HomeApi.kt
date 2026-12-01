@@ -154,7 +154,8 @@ internal class HomeApi(context: Context) {
         val body = JSONObject().put("choice", choice ?: JSONObject.NULL).toString().toRequestBody("application/json".toMediaType())
         request("/api/workspace/approvals/${Uri.encode(id)}", "POST", body, timeoutMillis = 6_000).use {
             when (it.code) {
-                204, 409, 410 -> Unit
+                204 -> true
+                409 -> false
                 426 -> throw ViewerUpdateRequired()
                 else -> throw HttpFailure(it.code)
             }

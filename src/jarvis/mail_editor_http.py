@@ -192,6 +192,11 @@ def build_mail_editor_router(
             raise EditorFailure(422, "invalid_decision") from None
         return JSONResponse(await editor.resolve_save(owned, decision))
 
+    async def pending_send(message_id: UUID, create_action_id: UUID) -> Response:
+        return JSONResponse(
+            await editor.pending_send(await target(message_id, create_action_id))
+        )
+
     async def send_review(
         message_id: UUID, create_action_id: UUID, review: SendReview
     ) -> Response:
@@ -200,11 +205,20 @@ def build_mail_editor_router(
         )
 
     async def approve_send(
-        message_id: UUID, create_action_id: UUID, approval_id: str, _choice: SendChoice
+        message_id: UUID,
+        create_action_id: UUID,
+        approval_id: str,
+        decision: SendChoice,
     ) -> Response:
-        status, body = await editor.approve_send(
-            await target(message_id, create_action_id), approval_id
-        )
+        owned = await target(message_id, create_action_id)
+        try:
+            identifier = UUID(approval_id)
+        except ValueError:
+            raise EditorFailure(409, "invalid_approval") from None
+        if decision.choice == "cancel":
+            await editor.cancel_send(owned, identifier)
+            return JSONResponse({"state": "cancelled"})
+        status, body = await editor.approve_send(owned, identifier)
         return JSONResponse(body, status_code=status)
 
     router.add_api_route("", get, methods=["GET"])
@@ -212,6 +226,7 @@ def build_mail_editor_router(
     router.add_api_route("/operations/{identifier}", put, methods=["PUT"])
     router.add_api_route("/operations/{identifier}", lookup, methods=["GET"])
     router.add_api_route("/resolve-save", resolve_save, methods=["POST"])
+    router.add_api_route("/send-approval", pending_send, methods=["GET"])
     router.add_api_route("/send-approval", send_review, methods=["POST"])
     router.add_api_route("/send-approval/{approval_id}", approve_send, methods=["POST"])
     return router

@@ -136,7 +136,7 @@ const reasons = {
   quota_exceeded: "gmail’s quota was reached. try again later.",
   denied: "gmail denied this request.",
   missing_draft: "this draft is no longer available in gmail.",
-  approval_expired: "this approval expired. review the email again.",
+  invalid_approval: "this review has closed. review the email again.",
   send_review_unavailable: "the exact email could not be loaded for review.",
 };
 function explanation(data) {
@@ -449,11 +449,23 @@ export function openEditor(panel, path, original, digest, request) {
       const card = approvalForm({
         label: "send approval",
         prompt: decision.prompt,
-        note: "jarvis · expires " + new Date(decision.expires_at).toLocaleTimeString(),
         details: review(draft, false, (file) => filePath(file, draft.version)),
         choices: decision.choices,
-        async answer(choice) {
+        async answer(choice, feedback) {
           if (closed || !choices.contains(card)) return true;
+          if (choice !== "approve") {
+            try {
+              const reply = await mailRequest(sendApproval + "/" + encodeURIComponent(decision.id), post({ choice: "cancel" }));
+              if (reply.state !== "cancelled") {
+                feedback.textContent = explanation(reply);
+                return false;
+              }
+            } catch (e) {
+              feedback.textContent = e.message;
+              return false;
+            }
+            if (closed) return true;
+          }
           phase = "idle";
           choices.replaceChildren();
           controls();
@@ -847,6 +859,18 @@ export function openEditor(panel, path, original, digest, request) {
       if (saved && generation !== confirmed) schedule();
     }
   }
+  async function restoreSendReview() {
+    if (closed || live || phase !== "idle" || document.hidden) return;
+    try {
+      const checked = await mailRequest(sendApproval);
+      if (closed || live || phase !== "idle" || document.hidden || !checked.approval) return;
+      openForm(checked.draft);
+      await reviewSend(checked);
+    } catch (e) {
+      if (!closed && !live && phase === "idle") notice(e.message);
+    }
+  }
+  restoreSendReview();
   function beforeLeave(e) {
     if (dirty()) {
       e.preventDefault();
@@ -861,6 +885,7 @@ export function openEditor(panel, path, original, digest, request) {
     if (dirty() && !blocked && !inFlight && phase === "idle")
       checkAgain("save changes", () => write());
   }
+  document.addEventListener("visibilitychange", restoreSendReview);
   window.addEventListener("beforeunload", beforeLeave);
   window.addEventListener("offline", offline);
   window.addEventListener("online", online);
@@ -871,6 +896,7 @@ export function openEditor(panel, path, original, digest, request) {
       closed = true;
       clearTimeout(timeout);
       releaseFileUrls();
+      document.removeEventListener("visibilitychange", restoreSendReview);
       window.removeEventListener("beforeunload", beforeLeave);
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", online);

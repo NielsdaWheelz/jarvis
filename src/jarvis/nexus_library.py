@@ -275,14 +275,23 @@ class LibraryStore:
             )
             if state is None:
                 raise LibraryError(503, "invalid_nexus_response")
+            can_file = False
+            if self.integration == "jarvis-library-curate" and (
+                media := slot.get("filing_media_ref")
+            ):
+                try:
+                    # A narrow citation can remain visible after parent access is lost.
+                    await self.context(media, None)
+                    can_file = True
+                except LibraryError:
+                    pass
             return {
                 "kind": "nexus",
                 "state": state,
                 "title": slot["title"],
                 "location_label": slot.get("location_label"),
                 "href": self.reader_href(data.get("href")),
-                "can_file": self.integration == "jarvis-library-curate"
-                and slot.get("filing_media_ref") is not None,
+                "can_file": can_file,
             }
         except LibraryError as exc:
             if exc.status in {401, 403, 404}:
@@ -422,8 +431,12 @@ class LibraryStore:
         except CustodyConflict as exc:
             if str(exc) != "Filed":
                 raise LibraryError(404, "submission_unavailable") from None
-        except OSError:
-            raise LibraryError(422, "submission_bytes_changed") from None
+        except FileNotFoundError:
+            raise LibraryError(404, "submission_unavailable") from None
+        except OSError as exc:
+            if exc.errno is None:
+                raise LibraryError(422, "submission_bytes_changed") from None
+            raise LibraryError(503, "submission_io_unavailable") from None
         else:
             with stream:
                 if (original.size_bytes, original.sha256) != (
@@ -725,6 +738,8 @@ class LibraryStore:
         if row["receipt"] is not None:
             return row["receipt"]
         media = request.get("media")
+        if media is None and origin.get("kind") == "home":
+            media = {"reply_id": origin["reply_id"], "slot": origin["slot"]}
         source = (
             await self._slot(cast(dict[str, Any], media))
             if isinstance(media, dict)

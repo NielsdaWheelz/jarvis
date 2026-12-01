@@ -47,35 +47,67 @@ from jarvis.nexus_library import (
     library_attempts,
 )
 
+Ref = Annotated[str, Field(min_length=1, max_length=240)]
+Cursor = Annotated[str, Field(min_length=1, max_length=2048)]
+PageLimit = Annotated[int, Field(ge=1, le=32)]
+Query = Annotated[str, Field(min_length=1, max_length=500)]
+DiscoveryKind = Literal[
+    "documents",
+    "notes",
+    "highlights",
+    "messages",
+    "people",
+    "libraries",
+    "readings",
+    "saved_passages",
+]
+MediaFormat = Literal["article", "pdf", "epub", "video", "episode", "podcast"]
+ContributorRole = Literal[
+    "author",
+    "editor",
+    "translator",
+    "host",
+    "guest",
+    "narrator",
+    "creator",
+    "producer",
+    "publisher",
+    "channel",
+    "organization",
+    "unknown",
+]
+
 
 class Search(ClosedModel):
-    query: Annotated[str, Field(min_length=1, max_length=2000)]
-    scope: str | None = None
-    kinds: list[str] | None = None
-    formats: list[str] | None = None
-    authors: list[str] | None = None
-    roles: list[str] | None = None
+    query: Query
+    scope: Ref | None = None
+    kinds: list[DiscoveryKind] | None = Field(default=None, max_length=12)
+    formats: list[MediaFormat] | None = Field(default=None, max_length=12)
+    authors: list[Annotated[str, Field(max_length=160)]] | None = Field(
+        default=None, max_length=12
+    )
+    roles: list[ContributorRole] | None = Field(default=None, max_length=16)
     view: Literal["resources", "passages"] | None = None
     phase: Literal["lexical", "hybrid"] | None = None
-    cursor: str | None = None
-    limit: int | None = None
+    cursor: Cursor | None = None
+    limit: PageLimit | None = None
 
 
 class Inspect(ClosedModel):
-    ref: str
-    cursor: str | None = None
-    limit: int | None = None
+    ref: Ref
+    cursor: Cursor | None = None
+    limit: PageLimit | None = None
 
 
 class Read(ClosedModel):
-    ref: str | None = None
+    ref: Ref | None = None
     target: str | None = Field(
         default=None,
         description="Exact target returned by a previous observation.",
     )
-    field: str | None = None
-    cursor: str | None = None
-    limit: int | None = None
+    field: Literal["annotation"] | None = None
+    cursor: Cursor | None = None
+    limit: PageLimit | None = None
 
     @model_validator(mode="after")
     def addressed(self) -> Read:
@@ -85,20 +117,22 @@ class Read(ClosedModel):
 
 
 class DocumentSearch(ClosedModel):
-    ref: str
-    query: str
-    limit: int | None = None
+    ref: Ref
+    query: Query
+    limit: PageLimit | None = None
 
 
 class Relations(ClosedModel):
-    ref: str
-    direction: str | None = None
-    kinds: list[str] | None = None
-    limit: int | None = None
+    ref: Ref
+    direction: Literal["incoming", "outgoing", "both"] | None = None
+    kinds: list[Literal["context", "supports", "contradicts"]] | None = Field(
+        default=None, max_length=20
+    )
+    limit: PageLimit | None = None
 
 
 class Observation(ClosedModel):
-    ref: str
+    ref: Ref
     kind: Literal["verbatim", "preview", "metadata"]
     title: str
     location_label: str | None = None

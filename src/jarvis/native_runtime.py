@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 from uuid import UUID, uuid4
 
 from llm_agent_kernel import (
@@ -1224,21 +1224,25 @@ async def native_receipt_context(
                     .limit(1)
                 )
             ).one_or_none()
-            if previous is not None and isinstance(previous.sources, list):
-                slots = [
-                    {
-                        "slot": number,
-                        "title": source["title"],
-                        "location_label": source.get("location_label"),
-                    }
-                    for number, source in enumerate(
-                        cast(list[dict[str, Any]], previous.sources), 1
-                    )
-                    if isinstance(source, dict)
-                    and source.get("kind") == "nexus"
-                    and source.get("state") == "available"
-                    and source.get("account_id") == owner.nexus_account_id
-                ]
+            values = cast(object, previous[1]) if previous is not None else None
+            if previous is not None and isinstance(values, list):
+                slots: list[dict[str, object]] = []
+                for number, value in enumerate(cast(list[object], values), 1):
+                    if not isinstance(value, dict):
+                        continue
+                    source = cast(dict[str, object], value)
+                    if (
+                        source.get("kind") == "nexus"
+                        and source.get("state") == "available"
+                        and source.get("account_id") == owner.nexus_account_id
+                    ):
+                        slots.append(
+                            {
+                                "slot": number,
+                                "title": source["title"],
+                                "location_label": source.get("location_label"),
+                            }
+                        )
                 if slots:
                     records.append(
                         {

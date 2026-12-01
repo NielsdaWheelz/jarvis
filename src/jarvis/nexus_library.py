@@ -310,7 +310,9 @@ class LibraryStore:
             {"media_ref": media, "original_command_id": original},
         )
         try:
-            return FilingContext.model_validate(data).model_dump(mode="json")
+            return FilingContext.model_validate(data, strict=True).model_dump(
+                mode="json"
+            )
         except ValueError:
             raise LibraryError(503, "invalid_filing_context") from None
 
@@ -398,7 +400,8 @@ class LibraryStore:
             match receipt["state"]:
                 case "committed":
                     checked = LibraryReceipt.model_validate(
-                        {k: receipt[k] for k in LibraryReceipt.model_fields}
+                        {k: receipt[k] for k in LibraryReceipt.model_fields},
+                        strict=True,
                     )
                     if checked.operation == "place":
                         if (
@@ -686,6 +689,8 @@ class LibraryStore:
     async def home_filing_context(
         self, reply: UUID, number: int, slot: dict[str, Any]
     ) -> dict[str, Any]:
+        if self.tier != "curate":
+            raise LibraryError(403, "curation_grant_required")
         selector = {"reply_id": str(reply), "slot": number}
         if await self._slot(selector) != slot:
             raise LibraryError(404, "source_unavailable")

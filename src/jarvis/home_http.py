@@ -494,7 +494,7 @@ def create_home_app(
             raise HTTPException(503, "nexus_library_unavailable")
         try:
             if request.method == "GET":
-                return await library.filing_context(indexed)
+                return await library.home_filing_context(reply, number, indexed)
             invalid = HTTPException(422, "invalid_filing_gesture")
             body = await read_body(request.stream(), 2048, invalid)
             try:

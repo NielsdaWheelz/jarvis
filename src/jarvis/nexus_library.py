@@ -56,15 +56,12 @@ _READER_ROOTS = {
     "pages",
     "libraries",
     "librarian",
-    "contributors",
+    "authors",
+    "highlights",
     "feeds",
     "podcasts",
     "x",
     "oracle",
-    "oracles",
-    "journal",
-    "resources",
-    "imports",
 }
 
 
@@ -737,7 +734,11 @@ class LibraryStore:
             receipt = await self._reconcile(row["envelope"], source)
         except LibraryError as exc:
             # A bare provider rejection has no recorded decision for this id.
-            if exc.receipt is None and exc.code.startswith("E_"):
+            if (
+                exc.status not in {401, 403}
+                and exc.receipt is None
+                and exc.code.startswith("E_")
+            ):
                 raise LibraryError(503, exc.code) from None
             raise
         if receipt["state"] not in {"committed", "refused"}:

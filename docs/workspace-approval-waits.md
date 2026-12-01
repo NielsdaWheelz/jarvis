@@ -119,7 +119,8 @@ on `0039`. the release's off-host backup passed verification.
 [implementation](https://github.com/NielsdaWheelz/jarvis/pull/386) · [release](https://github.com/NielsdaWheelz/jarvis/releases/tag/rollout/workspace-approval-waits)
 
 a live append to a disposable private sheet wrote one row, confirmed by a
-separate read. google executed it without a prompt. the historical quote
-approval still has its original id and provider receipt. the incident stays
-open until a disposable sheets edit produces a fresh approval and the live
-handoff is verified. [incident](issues/workspace-approval-parent-wait.md)
+separate read. a second live call cleared that test cell and read it back.
+google executed both without a prompt. the historical quote approval still
+has its original id and provider receipt. the remaining check needs an
+editable shared test sheet for which google requests fresh approval.
+[incident](issues/workspace-approval-parent-wait.md) · [google's approval policy](https://developers.google.com/workspace/guides/mcp-elicitation#when_approvals_are_requested)

@@ -23,5 +23,7 @@ receipts must remain available.
 
 on december 1 the fix shipped in `834c6f69`. the macbook rehearsal verified
 the handoff across restart and with another outstanding wait. production
-still has the original quote receipt. google ran the first private test
-edit without an approval, so the live sheets handoff remains open.
+still has the original quote receipt. google ran the private test append
+and clear without an approval. to reproduce the remaining live check,
+submit one edit on an editable shared test sheet that triggers a fresh
+google approval. [google's approval policy](https://developers.google.com/workspace/guides/mcp-elicitation#when_approvals_are_requested)

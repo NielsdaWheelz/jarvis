@@ -1,12 +1,32 @@
 # nexus private memory activation
 
+## confirmed owner rollout
+
+on december 1, 2026 utc, the owner confirmed the subject of the authenticated
+librarian smoke turn. nexus `b06f509d4` enrolled that account before reopening
+writes at schema `0349`. jarvis installed fresh read/save and capture
+credentials for that subject. both former credentials returned `401` after
+the new grant took effect. the installed api and interactive worker reopened
+the handoff note, and the wrong owner and reciprocal credential scopes were
+refused. [release](https://github.com/NielsdaWheelz/nexus-web/releases/tag/rollout/nexus-retained-memory)
+
+the publisher delivered all 17 retained turns once and cleared the outbox.
+the source and archive agreed on 34 messages, 12 attachment snapshots, and
+15 published citations across 61 events and 62 stored parts. the new
+registration starts at message sequence 5, and export 17 is its backfill
+checkpoint. the former registration remained empty.
+
+one full-import diagnostic in the live api container exhausted its memory
+cap and restarted the api. a lightweight protocol check passed after the
+restart and the public endpoint served the deployed release.
+[signed-in verification](issues/nexus-owner-capture-verification.md)
+
 ## installed nexus
 
-jarvis revoked both nexus credentials and disabled the relay pending
-confirmation of the intended signed-in account. the authenticated follow-up
-ran on a different account from the one provisioned and had neither memory
-tools nor capture. the infrastructure checks below used the provisioned
-identity in operator probes.
+jarvis revoked both initial credentials and disabled the relay after the
+first authenticated follow-up. that turn ran under a different account from
+the one provisioned and had neither memory tools nor capture. the earlier
+infrastructure checks used the provisioned identity in operator probes.
 [owner binding incident](issues/nexus-owner-capture-verification.md)
 
 the december 1, 2026 utc rollout installed nexus `d726e0c5` at schema

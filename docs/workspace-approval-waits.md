@@ -130,3 +130,9 @@ google error responses. all three responses must emit `approval_ref` as
 `null` for an ordinary error and as the exact uuid for a pending approval.
 omitting the field made jarvis reject its own response and restart. the
 correction keeps the declared tool schemas and historical receipts intact.
+
+google requested approval to trash the empty test workbook. the signed-in
+owner chose allow once. the provider receipt created one result turn and
+cleared the wait on the exact original request. a fresh metadata read
+confirmed the workbook was in trash. this verifies the live drive handoff.
+the shared sheets check remains open.

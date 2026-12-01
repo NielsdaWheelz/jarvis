@@ -1,13 +1,17 @@
 package dev.niels.jarvis
 
+import android.content.Context
 import android.net.Uri
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -21,6 +25,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -28,8 +33,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,48 +47,144 @@ import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+/** A settled write requires a new read before the next gesture can use its value. */
+internal data class WorkRead<T>(val value: T, val revision: Int)
+internal data class CompletionPlace(val item: HomeWorkItem, val rank: Int)
+
 /** hours' reads, held by the shell for the visit so a return or a recreation shows the last content at once. */
-internal class TodoReads {
-    val index = ReadState<JSONObject>()
+internal class TodoReads(context: Context) {
+    val index = ReadState<WorkRead<HomeWorkIndex>>()
     val home = ReadState<DiscussionRef.Artifact>()
     // state, so a title read from here is observed by whoever shows it.
-    val records = mutableStateMapOf<String, ReadState<JSONObject>>()
+    val records = mutableStateMapOf<String, ReadState<WorkRead<HomeWorkDetail?>>>()
     /** a todo's newest page of results, polled while it is unfolded. */
     val results = mutableMapOf<String, ReadState<JSONObject>>()
     /** older pages, keyed "{todo}?before={cursor}", each read once when the result above it comes into view. */
     val earlier = mutableStateMapOf<String, ReadState<JSONObject>>()
 
+    private val commands = context.getSharedPreferences("pending-work-commands", Context.MODE_PRIVATE)
+    val pending = mutableStateMapOf<String, WorkCommand>().apply {
+        for ((id, body) in commands.all) put(id, WorkCommand(id, body as String))
+    }
+    val sending = mutableStateMapOf<String, Unit>()
+    val notices = mutableStateMapOf<String, String>()
+    val places = mutableStateMapOf<String, CompletionPlace>()
+    val completions = mutableStateMapOf<String, String>()
+    var revision by mutableIntStateOf(0)
+        private set
+
     /** a todo's title from what is already read, the index first, then its record; never a read of its own. */
     fun title(id: String): String? =
-        index.data?.objects("items")?.firstOrNull { it.getString("id") == id }?.string("title")
-            ?: records[id]?.data?.optJSONObject("record")?.string("title")
-}
+        index.data?.value?.items?.firstOrNull { it.id == id }?.title
+            ?: records[id]?.data?.value?.item?.title
 
-// 0117: the index is the whole active list or it is refused.
-private fun completeIndex(page: JSONObject?): JSONObject {
-    val response = page ?: throw IOException("missing todo list")
-    val items = response.getJSONArray("items")
-    val ids = HashSet<String>()
-    for (i in 0 until items.length()) {
-        val id = items.getJSONObject(i).getString("id")
-        if (!canonicalUuid(id) || !ids.add(id)) throw IOException("invalid todo id")
+    fun recordGone(id: String): Boolean = records[id]?.data?.let { it.value == null } == true
+
+    suspend fun readIndex(api: HomeApi, requestedRevision: Int): WorkRead<HomeWorkIndex> {
+        val page = api.workIndex()
+        if (revision == requestedRevision && !page.clock.stale) {
+            for (item in page.items) {
+                if (item.kind != WorkKind.Todo || item.state != "done") forgetCompletion(item.id)
+            }
+            for (id in places.keys.toList()) {
+                if (id !in pending && id !in completions) places.remove(id)
+            }
+        }
+        return WorkRead(page, requestedRevision)
     }
-    if (response.get("offset") != 0 || response.get("total") != ids.size) throw IOException("incomplete todo list")
-    return response
+
+    suspend fun readDetail(id: String, api: HomeApi, requestedRevision: Int): WorkRead<HomeWorkDetail?> {
+        val record = api.workDetail(id)
+        if (revision == requestedRevision && (record == null || !record.clock.stale && record.item.state != "done")) {
+            forgetCompletion(id)
+        }
+        return WorkRead(record, requestedRevision)
+    }
+
+    private fun forgetCompletion(id: String) {
+        if (id !in pending && completions.remove(id) != null) places.remove(id)
+    }
+
+    suspend fun submit(command: WorkCommand, place: CompletionPlace?, api: HomeApi, history: ChatHistory) {
+        val id = command.itemId
+        if (id in sending || pending[id]?.id?.let { it != command.id } == true) return
+        sending[id] = Unit
+        pending[id] = command
+        notices.remove(id)
+        if (command.operation == WorkOperation.Complete && place != null) places.putIfAbsent(id, place)
+        try {
+            // Save the exact request before it can reach the server, including across phone restarts.
+            if (!withContext(Dispatchers.IO) { commands.edit().putString(id, command.body).commit() }) {
+                notices[id] = "could not save this change on the phone"
+                return
+            }
+            val refused = try {
+                api.workCommand(command)
+                null
+            } catch (error: WorkCommandRefused) {
+                error
+            }
+            withContext(NonCancellable) {
+                if (!withContext(Dispatchers.IO) { commands.edit().remove(id).commit() }) {
+                    notices[id] = "could not save the receipt on the phone"
+                    return@withContext
+                }
+                pending.remove(id)
+                when {
+                    refused != null -> {
+                        if (command.operation == WorkOperation.Complete) places.remove(id)
+                        if (command.operation == WorkOperation.Undo || refused.status == 404) {
+                            completions.remove(id)
+                            places.remove(id)
+                        }
+                        notices[id] = when {
+                            refused.status == 404 -> "this item is no longer available"
+                            refused.detail == "command_payload_changed" -> "jarvis refused the saved command"
+                            refused.status == 409 -> "this item changed before the ${command.operation.label} could be saved"
+                            else -> "jarvis could not apply this ${command.operation.label}"
+                        }
+                    }
+                    command.operation == WorkOperation.Complete -> {
+                        completions[id] = command.id
+                    }
+                    command.operation == WorkOperation.Undo -> {
+                        completions.remove(id)
+                        notices[id] = "restored · the old reminder stays cancelled"
+                    }
+                    command.operation == WorkOperation.Reopen -> {
+                        completions.remove(id)
+                        places.remove(id)
+                        notices[id] = "reopened"
+                    }
+                }
+                revision++
+            }
+        } catch (error: IOException) {
+            notices[id] = "could not confirm this ${command.operation.label}"
+            if (error is SignInRequired || error is ViewerUpdateRequired) history.rejectAccess(error)
+        } finally {
+            sending.remove(id)
+        }
+    }
 }
 
 private fun words(state: String) = state.replace('_', ' ')
 
 /** what a todo row says after its title, shown and spoken. a section already says part of it (good.md, rule 1). */
-private fun rowEnd(item: JSONObject, section: String?, today: LocalDate): Pair<String, String> {
-    val state = item.getString("state")
-    val date = item.string("due_date")?.let(LocalDate::parse)
+private fun rowEnd(item: HomeWorkItem, today: LocalDate, completed: Boolean): Pair<String, String> {
+    if (completed) return "completed" to "completed"
+    val state = item.state ?: return "" to ""
+    val date = item.dueDate
     val dueWords = date?.let { due(it, today) }
     val dueSaid = date?.let { due(it, today, spoken = true) }
     val busy = words(state).takeIf { state == "blocked" || state == "doing_now" }
-    return when (section) {
+    return when (item.section) {
         "due" -> {
             val overdue = date != null && date < today
             val shown = listOfNotNull(if (overdue) "overdue · $dueWords" else dueWords, busy).joinToString(" · ")
@@ -95,11 +201,14 @@ private fun rowEnd(item: JSONObject, section: String?, today: LocalDate): Pair<S
 }
 
 private typealias Rows = MutableList<Pair<String, @Composable () -> Unit>>
+private val workSections = listOf("due", "habits", "next_deadline", "doing_now", "blocked", "next_up", "backlog", "done", "cancelled")
+
+private fun WorkClock.lastRead(): String = "last read ${dayHead(today)} ${clock(asOf, zone)}"
 
 @Composable
 internal fun Hours(
     nav: Nav, api: HomeApi, reload: Pair<Int, Int>, settled: Boolean, visit: List<Route>, reads: TodoReads,
-    presence: Presence, history: ChatHistory, alerts: PhoneSetup?, moveAlerts: () -> Unit,
+    history: ChatHistory, alerts: PhoneSetup?, moveAlerts: () -> Unit,
 ) {
     val context = LocalContext.current
     val (_, report) = LocalProblem.current
@@ -108,12 +217,20 @@ internal fun Hours(
     var open by rememberSaveable { mutableStateOf(ArrayList(listOfNotNull(todo))) }
     LaunchedEffect(visit) { if (todo != null && todo !in open) open = ArrayList(open + todo) }
 
-    val indexPath = "/api/todos?all=true"
-    reads.index.load(indexPath, reload, poll = settled) { completeIndex(api.read(indexPath)) }
+    val revision = reads.revision
+    val scope = rememberCoroutineScope()
+    val submit: (WorkCommand, CompletionPlace?) -> Unit = { command, place ->
+        scope.launch { reads.submit(command, place, api, history) }
+    }
+    reads.index.load(revision, reload, poll = settled) { reads.readIndex(api, revision) }
     reads.home.load("/api/home", reload, poll = settled) { api.selectedHome() }
+    for (id in (open + reads.places.keys + reads.completions.keys).distinct()) key(id) {
+        reads.records.getOrPut(id, ::ReadState).load(id to revision, reload, poll = settled) {
+            reads.readDetail(id, api, revision)
+        }
+    }
     for (id in open) key(id) {
         val path = "/api/todos/$id"
-        reads.records.getOrPut(id, ::ReadState).load(path, reload, poll = settled) { api.read(path) }
         reads.results.getOrPut(id, ::ReadState).load("$path/results", reload, poll = settled) { api.read("$path/results") }
     }
     // older pages of results are read once each, not polled; [todoRows] asks for one when the result above it is
@@ -123,12 +240,24 @@ internal fun Hours(
         val path = "/api/todos/$id/results?before=${Uri.encode(page.substringAfter("?before="))}"
         if (id in open) state.load(path, reload) { api.read(path) }
     }
-    val index = reads.index.data
-    // the owner's day, as the server counts it; the device's until the index answers.
-    val today = index?.string("today")?.let(LocalDate::parse) ?: LocalDate.now()
-    val summaries = remember(index) { index?.objects("items").orEmpty().associateBy { it.getString("id") } }
-    // an exact link to a todo that is no longer active stands above the sections, from its record.
-    val pinned = todo?.takeIf { index != null && it !in summaries }
+    val indexRead = reads.index.data
+    val index = indexRead?.value
+    val indexAvailable = settled && reads.index.error == null && index?.clock?.stale == false
+    val indexReady = indexAvailable && indexRead?.revision == revision
+    val today = index?.clock?.today ?: todo?.let { reads.records[it]?.data?.value?.clock?.today } ?: LocalDate.now()
+    val summaries = remember(index) { index?.items.orEmpty().associateBy { it.id } }
+    val sections = summaries.values.groupBy { checkNotNull(it.section) }.mapValues { (_, rows) ->
+        rows.toMutableList()
+    }.toMutableMap()
+    val retained = reads.places.values.filter { it.item.id !in summaries && !reads.recordGone(it.item.id) }.sortedBy { it.rank }
+    for ((item, rank) in retained) {
+        val section = sections.getOrPut(checkNotNull(item.section)) { mutableListOf() }
+        section.add(rank.coerceAtMost(section.size), item)
+    }
+    val sectionIds = sections.values.flatten().mapTo(HashSet()) { it.id }
+    // an exact link outside the index stands above the sections. unsettled writes stay reachable there too.
+    val loose = (listOfNotNull(todo) + reads.pending.keys + reads.completions.keys.filterNot(reads::recordGone)
+        + reads.notices.keys).distinct().filterNot { it in sectionIds }
     val setOpen: (ArrayList<String>) -> Unit = { open = it }
 
     val rows: Rows = mutableListOf()
@@ -165,25 +294,37 @@ internal fun Hours(
         }
     }
     if (index == null) rows += "opening" to @Composable { reads.index.status(opening = "opening todos", polled = true) }
-    else if (summaries.isEmpty() && pinned == null) rows += "empty" to @Composable {
-        BasicText("no active todos", Modifier.padding(top = 16.dp), type.murmur)
+    else if (!index.clock.stale && reads.index.error == null && summaries.isEmpty() && loose.isEmpty()) {
+        rows += "empty" to @Composable {
+            BasicText("no active todos or habits", Modifier.padding(top = 16.dp), type.murmur)
+        }
     }
-    if (pinned != null) {
-        rows.todoRows(pinned, null, reads.records[pinned]?.data?.optJSONObject("record"), today, open, reads, nav, setOpen)
+    for (id in loose) {
+        val detailRead = reads.records[id]?.data
+        val detail = detailRead?.value
+        val available = settled && detail?.clock?.stale == false && reads.records[id]?.error == null
+        rows.todoRows(id, detail?.item, detail?.clock, available && detailRead?.revision == revision, available,
+            settled, null, todo == id, open, reads, nav, setOpen, submit)
     }
-    var previous: String? = null
-    for ((id, item) in summaries) {
-        val section = item.getString("section")
-        if (section != previous) rows += "section/$section" to @Composable {
+    for (section in sections.keys.sortedBy { workSections.indexOf(it).let { rank -> if (rank < 0) Int.MAX_VALUE else rank } }) {
+        rows += "section/$section" to @Composable {
             BasicText(words(section), Modifier.padding(top = 20.dp).semantics { heading() }, type.caps)
         }
-        previous = section
-        rows.todoRows(id, section, item, today, open, reads, nav, setOpen)
+        for ((rank, item) in sections.getValue(section).withIndex()) {
+            rows.todoRows(item.id, item, index?.clock, indexReady && item.id in summaries, indexAvailable,
+                settled, CompletionPlace(item, rank), todo == item.id, open, reads, nav, setOpen, submit)
+        }
     }
     if (index != null) rows += "checked" to @Composable {
         Column(Modifier.padding(top = 20.dp)) {
-            if (reads.index.error != null) reads.index.status(opening = "", polled = true)
-            else reads.index.checked?.let { BasicText("checked ${at(it)}", style = type.murmur) }
+            val account = index.clock
+            val problem = reads.index.error
+            val status = when {
+                problem != null -> "$problem · ${account.lastRead()}"
+                account.stale -> "nexus unavailable · ${account.lastRead()}"
+                else -> "checked ${clock(account.asOf, account.zone)}"
+            }
+            BasicText(status, style = type.murmur)
         }
     }
     rows += "alerts" to @Composable { AlertLine(alerts, moveAlerts) }
@@ -197,12 +338,12 @@ internal fun Hours(
         if (route == Route.Todos || route is Route.Todo) urls.take(depth + 1).joinToString("\n") else null
     }
     val root = Routes.url(Route.Todos).toString()
-    var retained by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var retainedVisits by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     if (reachable.isNotEmpty()) {
         SideEffect {
-            if (retained != reachable) {
-                for (dropped in retained) if (dropped != root && dropped !in reachable) scrolls.removeState(dropped)
-                retained = ArrayList(reachable)
+            if (retainedVisits != reachable) {
+                for (dropped in retainedVisits) if (dropped != root && dropped !in reachable) scrolls.removeState(dropped)
+                retainedVisits = ArrayList(reachable)
             }
         }
         scrolls.SaveableStateProvider(reachable.last()) {
@@ -285,65 +426,121 @@ private fun OwedLine(row: OwedRow, nav: Nav) {
     }
 }
 
-// a todo's row and, unfolded, its notes, check, about and results. each result is a row of the list, so the page
+// a work row and, unfolded, its notes, check, about and results. each result is a row of the list, so the page
 // past the fiftieth is asked for only when the row before it is composed: in view, or about to be.
 private fun Rows.todoRows(
-    id: String, section: String?, item: JSONObject?, today: LocalDate, open: ArrayList<String>, reads: TodoReads,
-    nav: Nav, setOpen: (ArrayList<String>) -> Unit,
+    id: String, item: HomeWorkItem?, account: WorkClock?, ready: Boolean, available: Boolean, settled: Boolean, place: CompletionPlace?,
+    addressed: Boolean, open: ArrayList<String>, reads: TodoReads, nav: Nav, setOpen: (ArrayList<String>) -> Unit,
+    submit: (WorkCommand, CompletionPlace?) -> Unit,
 ) {
     val expanded = id in open
     val record = reads.records[id]
-    val gone = record?.received == true && record.data?.optJSONObject("record") == null
+    val gone = reads.recordGone(id)
+    val command = reads.pending[id]
+    val sending = id in reads.sending
+    val undo = reads.completions[id]?.takeUnless { gone }
+    val notice = reads.notices[id]
+    val detailRead = record?.data
+    val detail = detailRead?.value
+    val reopenHere = addressed && expanded && (detail?.item?.state == "done" || command?.operation == WorkOperation.Reopen)
     if (item == null) {
-        // only a pinned row lacks a summary, and its record is all there is.
         this += id to @Composable {
-            if (gone) BasicText("this todo is no longer available", style = type.murmur)
-            else record?.status(opening = "opening this todo", polled = true)
+            Column(horizontalAlignment = Alignment.Start) {
+                when {
+                    command != null -> WordButton(
+                        if (sending) "saving ${command.operation.label}" else "retry ${command.operation.label}",
+                        { submit(command, place) },
+                    )
+                    undo != null -> WordButton("undo completion", { submit(WorkCommand.create(id, WorkOperation.Undo, originalId = undo), null) })
+                    notice != null -> Unit
+                    gone -> BasicText("this item is no longer available", style = type.murmur)
+                    else -> record?.status(opening = "opening this item", polled = true)
+                }
+                if (notice != null) WorkNotice(notice)
+            }
         }
+        if (expanded && gone) workResults(id, reads, nav)
         return
     }
     this += id to @Composable {
         val context = LocalContext.current
-        val title = item.getString("title")
-        val (shown, spoken) = rowEnd(item, section, today)
-        Pressable(
-            listOf(title, spoken).filter(String::isNotEmpty).joinToString(", "),
-            { setOpen(ArrayList(if (expanded) open - id else open + id)) },
-            Modifier.fillMaxWidth().padding(top = 4.dp).semantics { stateDescription = if (expanded) "expanded" else "collapsed" },
-            clickLabel = if (expanded) "collapse" else "expand",
-            copyLink = { copyLink(context, Route.Todo(id)) },
-        ) {
-            Hanging(Mark.Todo, type.body, Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth()) {
-                    BasicText(title, style = if (expanded) type.unfolded else type.body)
-                    if (shown.isNotEmpty()) BasicText(shown, style = type.row.copy(color = inks.faded))
+        val (_, report) = LocalProblem.current
+        val title = item.title
+        val (shown, spoken) = rowEnd(item, account?.today ?: item.date ?: LocalDate.now(), undo != null)
+        Column {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                WorkCheck(
+                    item, account, ready, available, undo, command?.takeUnless { reopenHere }, sending,
+                    { submit(it, place) },
+                )
+                Pressable(
+                    listOf(title, spoken).filter(String::isNotEmpty).joinToString(", "),
+                    { setOpen(ArrayList(if (expanded) open - id else open + id)) },
+                    Modifier.weight(1f).semantics { stateDescription = if (expanded) "expanded" else "collapsed" },
+                    clickLabel = if (expanded) "collapse" else "expand",
+                    copyLink = { copyLink(context, Route.Todo(id)) },
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        BasicText(title, style = if (expanded) type.unfolded else type.body)
+                        if (shown.isNotEmpty()) BasicText(shown, style = type.row.copy(color = inks.faded))
+                    }
+                }
+                Pressable("open $title in nexus", { openOutside(context, item.nexus, "nexus", report) }) {
+                    BasicText("⁂", style = type.body.copy(color = inks.rubric))
                 }
             }
+            if (notice != null) WorkNotice(notice)
         }
     }
     if (!expanded) return
 
     this += "$id/record" to @Composable {
-        val data = record?.data
-        val content = data?.optJSONObject("record")
+        val context = LocalContext.current
+        val (_, report) = LocalProblem.current
         Column(Modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (gone) {
-                BasicText("this todo is no longer available", style = type.murmur)
+                BasicText("this item is no longer available", style = type.murmur)
                 return@Column
             }
-            record?.status(opening = "opening this todo", polled = true)
-            if (content == null) return@Column
-            content.string("content")?.takeIf(String::isNotEmpty)?.let { BasicText(it, style = type.body) }
-            content.string("wake_at")?.let { wake ->
-                val due = Instant.parse(wake)
-                val passed = data.string("as_of")?.let { due <= Instant.parse(it) } == true
-                BasicText("${if (passed) "check was due" else "next check"} ${at(due)}", style = type.row)
+            if (detail == null) {
+                record?.status(opening = "opening this item", polled = true)
+                return@Column
             }
-            SortButton(Sort.About, "write to jarvis about ${content.getString("title")}", { nav.about(DiscussionRef.Todo(id)) })
+            val issue = record.error ?: "nexus unavailable".takeIf { detail.clock.stale }
+            if (issue != null) BasicText("$issue · ${detail.clock.lastRead()}", style = type.murmur)
+            if (detail.body.isNotEmpty()) BasicText(detail.body, style = type.body)
+            if (detail.hasMoreText) {
+                WordButton("read full text in nexus", { openOutside(context, detail.item.nexus, "nexus", report) })
+            }
+            detail.item.source?.let { source ->
+                WordButton("open source", { openOutside(context, source, "the source", report) },
+                    label = "open source for ${detail.item.title}")
+            }
+            detail.wakeAt?.let { wake ->
+                val passed = wake <= detail.clock.asOf
+                BasicText("${if (passed) "check was due" else "next check"} ${at(wake)}", style = type.row)
+            }
+            if (reopenHere) {
+                val retry = command?.takeIf { it.operation == WorkOperation.Reopen }
+                val available = settled && detailRead.revision == reads.revision && !detail.clock.stale &&
+                    record.error == null && command == null
+                val label = when {
+                    retry != null && sending -> "reopening"
+                    retry != null -> "retry reopening"
+                    else -> "reopen"
+                }
+                WordButton(label, { submit(retry ?: WorkCommand.create(id, WorkOperation.Reopen), null) },
+                    label = "$label ${detail.item.title}", enabled = retry != null || available)
+            } else if (!addressed && detail.item.state == "done") {
+                WordButton("open detail", { nav.follow(Route.Todo(id), detail.item.title) }, label = "open details for ${detail.item.title}")
+            }
+            SortButton(Sort.About, "write to jarvis about ${detail.item.title}", { nav.about(DiscussionRef.Todo(id)) })
         }
     }
-    if (gone) return
+    workResults(id, reads, nav)
+}
 
+private fun Rows.workResults(id: String, reads: TodoReads, nav: Nav) {
     val first = reads.results[id]
     this += "$id/results" to @Composable { first?.status(opening = "opening results", polled = true) }
     var page = first?.data
@@ -361,10 +558,90 @@ private fun Rows.todoRows(
             break
         }
         this += "$id/page/$cursor" to @Composable {
-            if (older.received && older.data == null) BasicText("this todo is no longer available", style = type.murmur)
+            if (older.received && older.data == null) BasicText("these results are no longer available", style = type.murmur)
             else older.status(opening = "opening earlier results")
         }
         page = older.data
+    }
+}
+
+@Composable
+private fun WorkNotice(words: String) {
+    BasicText(words, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, type.murmur)
+}
+
+@Composable
+private fun WorkCheck(
+    item: HomeWorkItem, account: WorkClock?, ready: Boolean, available: Boolean,
+    undo: String?, pending: WorkCommand?, sending: Boolean,
+    submit: (WorkCommand) -> Unit,
+) {
+    val title = item.title
+    val habit = item.kind == WorkKind.Habit
+    val day = if (habit) item.date else account?.today
+    val checked = item.checked == true
+    val operation = when {
+        pending != null -> pending.operation
+        undo != null -> WorkOperation.Undo
+        habit && day != null -> WorkOperation.SetCheck
+        item.openTodo && day != null -> WorkOperation.Complete
+        else -> null
+    }
+    if (operation == null) {
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            if (item.state == "done") CheckInk(checked = true, enabled = false, pressed = false)
+        }
+        return
+    }
+    val savedDay = pending?.date?.let { " on ${dayHead(it)}" }.orEmpty()
+    val label = when {
+        pending != null && sending -> "saving ${pending.operation.label} for $title$savedDay"
+        pending != null -> "retry ${pending.operation.label} for $title$savedDay"
+        undo != null -> "undo completion of $title"
+        habit -> "${if (checked) "clear check for" else "check"} $title for ${dayHead(checkNotNull(day))}"
+        else -> "complete $title"
+    }
+    val enabled = pending != null || undo != null || available
+    // Keep the focus target through a confirmed write and the read that follows it. Further activations coalesce.
+    Pressable(label, {
+        when {
+            pending != null -> submit(pending)
+            undo != null -> submit(WorkCommand.create(item.id, WorkOperation.Undo, originalId = undo))
+            ready -> submit(WorkCommand.create(item.id, operation, day, checked = (!checked).takeIf { habit }))
+        }
+    }, Modifier.semantics {
+        stateDescription = when {
+            sending -> "saving"
+            pending != null -> "unconfirmed"
+            undo != null -> "completed"
+            habit && item.checked == null -> "no record"
+            habit && checked -> "checked"
+            habit -> "unchecked"
+            !ready -> "waiting for a fresh read"
+            else -> "open"
+        }
+    }, enabled = enabled) { pressed ->
+        val sort = when {
+            pending != null && !sending -> Sort.Again
+            undo != null -> Sort.Undo
+            else -> null
+        }
+        if (sort != null) SortGlyph(sort, inks.ink, size = SortSize.InRow, state = if (pressed) SortState.Pressed else SortState.Rest)
+        else CheckInk(checked, enabled, pressed)
+    }
+}
+
+@Composable
+private fun CheckInk(checked: Boolean, enabled: Boolean, pressed: Boolean) {
+    val ink = if (enabled) inks.ink else inks.faded
+    Canvas(Modifier.size(20.dp)) {
+        val stroke = (if (pressed) 2.dp else 1.4.dp).toPx()
+        drawCircle(ink, radius = 6.dp.toPx(), style = Stroke(stroke))
+        if (checked) {
+            val bend = center + Offset(-1.dp.toPx(), 2.dp.toPx())
+            drawLine(ink, center + Offset(-3.dp.toPx(), 0f), bend, stroke, StrokeCap.Round)
+            drawLine(ink, bend, center + Offset(3.dp.toPx(), -2.dp.toPx()), stroke, StrokeCap.Round)
+        }
     }
 }
 

@@ -26,13 +26,12 @@ from jarvis.db import (
     native_input_delivery,
     native_invocation,
     proven_native_delivery,
-    work,
     workspace_approval,
 )
 from jarvis.home_notices import enqueue_notice
 from jarvis.home_pages import DEFAULT_EXPORT, HomePages
 from jarvis.home_reads import draft_for_request, reference_context
-from jarvis.home_refs import SourceRef, ViewRef
+from jarvis.home_refs import SourceRef, TodoRef, ViewRef
 from jarvis.mail_revisions import VerifiedWorkspaceDraft, read_verified_compose
 from jarvis.messages import (
     MAX_TRACE_BYTES,
@@ -105,6 +104,27 @@ def _request_ancestors(scope: str, attempt_id: UUID, stopping: tuple[UUID, ...])
     )
 
 
+async def _created_work(
+    connection: AsyncConnection, request_id: UUID, item_id: UUID
+) -> bool:
+    return (
+        await connection.scalar(
+            select(action.c.id).where(
+                action.c.id == item_id,
+                action.c.origin_message_id == request_id,
+                action.c.tool_name == str(WORK_CREATE_SPEC.id),
+                action.c.status == "succeeded",
+                action.c.result.contains(
+                    {
+                        "type": "Success",
+                        "value": {"id": str(item_id), "operation": "created"},
+                    }
+                ),
+            )
+        )
+    ) is not None
+
+
 async def _delivery_home(
     connection: AsyncConnection,
     scope: str,
@@ -139,14 +159,20 @@ async def _delivery_home(
     if present is None:
         return home
     ancestors = _request_ancestors(scope, attempt_id, stopping)
-    request = await connection.scalar(
-        select(message.c.id)
-        .join(ancestors, ancestors.c.id == message.c.id)
-        .where(
-            message.c.id == UUID(present.request_id),
-            message.c.role == "owner",
-            message.c.source == "web",
+    request = (
+        (
+            await connection.execute(
+                select(message.c.id, message.c.home)
+                .join(ancestors, ancestors.c.id == message.c.id)
+                .where(
+                    message.c.id == UUID(present.request_id),
+                    message.c.role == "owner",
+                    message.c.source == "web",
+                )
+            )
         )
+        .mappings()
+        .one_or_none()
     )
     if request is None:
         reason = "unproven_lineage"
@@ -155,6 +181,13 @@ async def _delivery_home(
             available = source_bound
         elif isinstance(present.ref, ViewRef):
             available = present.ref in admitted
+        elif isinstance(present.ref, TodoRef):
+            context = cast(dict[str, object], request["home"] or {})
+            available = context.get("ref") == present.ref.model_dump(
+                mode="json"
+            ) or await _created_work(
+                connection, UUID(present.request_id), UUID(present.ref.id)
+            )
         else:
             available = (
                 await reference_context(
@@ -206,7 +239,6 @@ async def _todo_result_home(
                 ).where(
                     message.c.id == request_id,
                     matching == len(named),
-                    select(work.c.id).where(work.c.id == todo_id).exists(),
                 )
             )
         )
@@ -224,23 +256,10 @@ async def _todo_result_home(
             from_wake = json.loads(origin["text"])["record"]["id"] == target.todo_id
         except (ValueError, KeyError, TypeError):
             pass
-    if not (typed_ref or from_wake):
-        created = await connection.scalar(
-            select(action.c.id).where(
-                action.c.id == todo_id,
-                action.c.origin_message_id == request_id,
-                action.c.tool_name == str(WORK_CREATE_SPEC.id),
-                action.c.status == "succeeded",
-                action.c.result.contains(
-                    {
-                        "type": "Success",
-                        "value": {"id": target.todo_id, "operation": "created"},
-                    }
-                ),
-            )
-        )
-        if created is None:
-            return None
+    if not (
+        typed_ref or from_wake or await _created_work(connection, request_id, todo_id)
+    ):
+        return None
 
     related: dict[str, object] = {"draft_ref": None}
     if target.file_ref is not None and target.file_ref.subject == drive_subject:

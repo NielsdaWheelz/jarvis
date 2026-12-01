@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol, cast
 from uuid import UUID, uuid4
 
@@ -68,6 +69,8 @@ from jarvis.presence import Presence
 from jarvis.read_dispatch import ReadToolDispatcher
 from jarvis.read_positions import ReadPositionClosed
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
+from jarvis.work import WorkRecoveryRequired, WorkStore
+from jarvis.work_tools import WORK_MUTATION_IDS
 from jarvis.workspace_catalog import NativeCall
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_mcp import (
@@ -565,7 +568,9 @@ async def execute_recorded_action(
 
 
 # These are the durable actions with an original settlement path below.
-RECOVERABLE_ACTION_IDS = WRITE_TOOL_IDS.union(AGENT_WRITE_IDS, LOCAL_RETRY_ACTION_IDS)
+RECOVERABLE_ACTION_IDS = WRITE_TOOL_IDS.union(
+    AGENT_WRITE_IDS, LOCAL_RETRY_ACTION_IDS, WORK_MUTATION_IDS
+)
 
 
 class ActionRecovery:
@@ -575,6 +580,7 @@ class ActionRecovery:
         self,
         *,
         actions: ActionStore,
+        work: WorkStore,
         attachments: AttachmentStore,
         mail_files: MailFiles,
         plan: FrozenToolPlan,
@@ -583,12 +589,18 @@ class ActionRecovery:
         presence: Presence,
     ) -> None:
         self._actions = actions
+        self._work = work
+        self._work_retries: dict[UUID, datetime] = {}
         self._attachments = attachments
         self._mail_files = mail_files
         self._plan = plan
         self._source_conversation_id = source_conversation_id
         self._delegation_changed = delegation_changed
         self._presence = presence
+
+    @property
+    def retry_at(self) -> datetime | None:
+        return min(self._work_retries.values(), default=None)
 
     async def recover(self, *, allow_queued_execution: bool = True) -> int:
         if type(allow_queued_execution) is not bool:
@@ -678,6 +690,28 @@ class ActionRecovery:
             await self._actions.reconcile_agent_receipt(stored.id)
             return
         binding = self._binding(stored)
+        if stored.tool_name in WORK_MUTATION_IDS:
+            if not allow_queued_execution:
+                return
+            now = datetime.now(UTC)
+            retry = self._work_retries.get(stored.id)
+            if retry is not None and retry > now:
+                return
+            self._work_retries.pop(stored.id, None)
+            if stored.status == "queued":
+                await self._execute(stored.id, binding)
+                stored = await self._require(stored.id)
+                if stored.status == "executing":
+                    self._work_retries[stored.id] = now + timedelta(seconds=60)
+            elif stored.status == "executing":
+                request = binding.spec.input_type.model_validate(stored.arguments)
+                try:
+                    await self._work.mutate(
+                        stored.id, stored.tool_name, request.arguments
+                    )
+                except WorkRecoveryRequired:
+                    self._work_retries[stored.id] = now + timedelta(seconds=60)
+            return
         maximum_transitions = stored.execution_contract.max_attempts * 2 + 1
         for _ in range(maximum_transitions):
             current = await self._require(stored.id)

@@ -144,8 +144,8 @@ _JOB_TERMINAL_STATUS: dict[JobDisposition, TerminalActionStatus] = {
 
 
 # These tools can re-enter after their local settlement proves no prior effect.
-LOCAL_RETRY_ACTION_IDS = WORK_MUTATION_IDS.union(
-    EVENT_MUTATION_IDS, {AGENT_DELEGATE_ID, SUBMISSION_ABANDON_SPEC.id}
+LOCAL_RETRY_ACTION_IDS = EVENT_MUTATION_IDS.union(
+    {AGENT_DELEGATE_ID, SUBMISSION_ABANDON_SPEC.id}
 )
 _MAX_RESOLUTION_TEXT_BYTES = 262_144
 _LEGACY_DELEGATION_REVISIONS = ("jarvis-agent-control-v12", "jarvis-agent-control-v13")
@@ -2550,7 +2550,7 @@ def public_resolution_result(stored: StoredAction) -> dict[str, object]:
         result = _stored_tool_result(stored)
         if result["type"] == "Success" or result["error"].get("type") in {
             "NotFound",
-            "NextUpFull",
+            "WorkFailure",
             "InvalidSchedule",
         }:
             validate_work_result(stored.tool_name, result)

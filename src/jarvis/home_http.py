@@ -5,16 +5,17 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from datetime import date as CivilDate
 from hashlib import sha256
 from json import JSONDecodeError
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from llm_tools import DeclaredToolFailure, canonical_json_bytes
+from llm_tools import canonical_json_bytes
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
@@ -68,7 +69,7 @@ from jarvis.phone import (
     canonical_uuid,
 )
 from jarvis.presence import Presence
-from jarvis.work import WorkStore
+from jarvis.work import WorkRequestError, WorkStore
 from jarvis.workspace_consent import WorkspaceApprovals
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_reads import WorkspaceReads
@@ -103,6 +104,16 @@ class _ShownClear(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     through: CanonicalUUID
+
+
+class _WorkGesture(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    command_id: CanonicalUUID
+    operation: Literal["complete", "reopen", "set_check", "undo"]
+    date: CivilDate | None = None
+    checked: bool | None = None
+    original_command_id: CanonicalUUID | None = None
 
 
 class _NativePermissionChoice(BaseModel):
@@ -224,6 +235,8 @@ def create_home_app(
             raise HTTPException(409, "submission id was already used") from exc
         except InvalidReference as exc:
             raise HTTPException(422, "invalid reference") from exc
+        except WorkRequestError as exc:
+            raise HTTPException(exc.status, exc.code) from None
         response.status_code = 201 if created else 200
         async with database.connect() as conn:
             return await receipt(conn, identifier)
@@ -435,14 +448,48 @@ def create_home_app(
     async def todo_list(request: Request) -> dict[str, Any]:
         if request.query_params.multi_items() != [("all", "true")]:
             raise HTTPException(422, "expected only all=true")
-        return await work.web_list()
+        try:
+            return await work.web_list()
+        except WorkRequestError as exc:
+            raise HTTPException(exc.status, exc.code) from None
 
     async def todo(identifier: UUID) -> dict[str, Any]:
         try:
             result = await work.get(identifier)
-        except DeclaredToolFailure as exc:
-            raise HTTPException(404) from exc
-        return {**result.model_dump(mode="json"), "timezone": owner_timezone}
+        except WorkRequestError as exc:
+            raise HTTPException(exc.status, exc.code) from None
+        return result.model_dump(mode="json")
+
+    async def work_gesture(identifier: UUID, request: Request) -> dict[str, object]:
+        body = await read_body(
+            request.stream(), 2048, HTTPException(422, "invalid_work_gesture")
+        )
+        try:
+            gesture = _WorkGesture.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, "invalid_work_gesture") from None
+        required = {
+            "complete": ("date",),
+            "reopen": (),
+            "set_check": ("date", "checked"),
+            "undo": ("original_command_id",),
+        }[gesture.operation]
+        supplied = gesture.model_fields_set - {"command_id", "operation"}
+        if supplied != set(required) or any(
+            getattr(gesture, field) is None for field in required
+        ):
+            raise HTTPException(422, "invalid_work_gesture")
+        try:
+            return await work.quick(
+                gesture.command_id,
+                gesture.operation,
+                identifier,
+                day=gesture.date,
+                checked=gesture.checked,
+                original_command_id=gesture.original_command_id,
+            )
+        except WorkRequestError as exc:
+            raise HTTPException(exc.status, exc.code) from None
 
     async def results(identifier: UUID, before: str | None = None) -> dict[str, Any]:
         async with database.connect() as conn:
@@ -451,7 +498,13 @@ def create_home_app(
             except ValueError as exc:
                 raise HTTPException(422, "invalid cursor") from exc
         if page is None:
-            raise HTTPException(404)
+            try:
+                available = await work.item_available(identifier)
+            except WorkRequestError as exc:
+                raise HTTPException(exc.status, exc.code) from None
+            if not available:
+                raise HTTPException(404)
+            return {"items": [], "next_before": None}
         return page
 
     async def phone_registration(request: Request) -> JSONResponse:
@@ -572,6 +625,9 @@ def create_home_app(
     app.add_api_route("/api/todos", todo_list, methods=["GET"])
     app.add_api_route("/api/todos/{identifier}", todo, methods=["GET"])
     app.add_api_route("/api/todos/{identifier}/results", results, methods=["GET"])
+    app.add_api_route(
+        "/api/todos/{identifier}/commands", work_gesture, methods=["POST"]
+    )
     app.add_api_route(
         "/api/drive/origin/{identifier}/content", file, methods=["GET", "HEAD"]
     )

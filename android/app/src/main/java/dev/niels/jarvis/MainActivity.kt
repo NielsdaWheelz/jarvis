@@ -1,5 +1,6 @@
 package dev.niels.jarvis
 
+import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -14,7 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import java.io.IOException
 import kotlinx.coroutines.channels.Channel
@@ -22,8 +23,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.first
 import org.json.JSONException
 
-internal class HomeVisits : ViewModel() {
-    val todos = TodoReads()
+internal class HomeVisits(application: Application) : AndroidViewModel(application) {
+    val todos = TodoReads(application)
     private var chat: ChatHistory? = null
 
     fun chat(api: HomeApi, reports: ShownReports, notices: PhoneNotices) =

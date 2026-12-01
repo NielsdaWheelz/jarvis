@@ -52,6 +52,9 @@ type BackgroundWork = Callable[[CancellationToken], Awaitable[bool]]
 class ActionRecoveryPort(Protocol):
     async def recover(self, *, allow_queued_execution: bool = True) -> int: ...
 
+    @property
+    def retry_at(self) -> datetime | None: ...
+
 
 class JarvisService:
     """Coordinate owner submissions, background work and notification delivery."""
@@ -73,6 +76,7 @@ class JarvisService:
         dispatch_lane: asyncio.Lock,
         memory: MemoryService,
         work_timer: WorkWakeTimer,
+        work_available: Callable[[UUID], Awaitable[bool]],
         event_poller: EventPoller,
         attachments: AttachmentStore,
         presence: Presence,
@@ -88,7 +92,9 @@ class JarvisService:
         self._work_timer = work_timer
         self._event_poller = event_poller
         self._database = database
-        self._store = MessageStore(database, workspace=workspace)
+        self._store = MessageStore(
+            database, workspace=workspace, work_available=work_available
+        )
         self._workspace_enrollment = workspace.enrollment
         self._workspace_approvals = workspace_approvals
         self._dispatch_workspace_approval = dispatch_workspace_approval
@@ -333,7 +339,11 @@ class JarvisService:
                 min(
                     (
                         deadline
-                        for deadline in (retry_at, outcome.retry_at)
+                        for deadline in (
+                            retry_at,
+                            outcome.retry_at,
+                            self._action_recovery.retry_at,
+                        )
                         if deadline is not None
                     ),
                     default=None,

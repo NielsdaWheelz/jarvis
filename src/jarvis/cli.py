@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import socket
+import ssl
 import stat
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
@@ -104,6 +105,7 @@ from jarvis.native_runtime import (
     neon_paid_ready,
     recover_native_products,
 )
+from jarvis.nexus_work import NexusWork
 from jarvis.owner_gmail import OwnerGmail
 from jarvis.owner_gmail_state import (
     enroll_editor_epoch,
@@ -571,10 +573,22 @@ async def _serve(
                         google_api_http,
                     )
                     actions = ActionStore(database)
+                    nexus_http = await clients.enter_async_context(
+                        httpx.AsyncClient(
+                            trust_env=False,
+                            follow_redirects=False,
+                            http2=True,
+                            verify=ssl.create_default_context(),
+                        )
+                    )
                     work = WorkStore(
                         database,
                         settings.owner_scope,
-                        owner_timezone=settings.owner_timezone,
+                        NexusWork(
+                            nexus_http,
+                            settings.nexus_origin,
+                            settings.nexus_work_token.get_secret_value(),
+                        ),
                     )
                     events = EventStore(
                         database,
@@ -610,7 +624,7 @@ async def _serve(
                     await recover_native_products(
                         owner, workspace=workspace, settle_losses=False
                     )
-                    await work.recompute_calendar_wakes()
+                    await work.delivery.recompute_calendar_wakes()
                     _require_mail_cut(
                         await historical_mail(actions),
                         settings.runtime_state_directory / CUT_RECEIPT,
@@ -662,6 +676,7 @@ async def _serve(
                     presence = Presence(database, settings.owner_scope)
                     action_recovery = ActionRecovery(
                         actions=actions,
+                        work=work,
                         attachments=composition.attachments,
                         mail_files=composition.mail_files,
                         plan=definitions.plans["main"],
@@ -722,7 +737,7 @@ async def _serve(
                         workspace=workspace,
                     )
                     work_timer = WorkWakeTimer(
-                        work=work, on_event=lambda: runner.notify_work()
+                        work=work.delivery, on_event=lambda: runner.notify_work()
                     )
                     work.notify_changed = work_timer.notify_changed
                     service = JarvisService(
@@ -743,6 +758,7 @@ async def _serve(
                         delegations=agents.delegations,
                         dispatch_lane=dispatch_lane,
                         work_timer=work_timer,
+                        work_available=work.item_available,
                         event_poller=composition.event_poller,
                         attachments=composition.attachments,
                         presence=presence,
@@ -1039,7 +1055,15 @@ async def check_activation(
                         host=selected_host,
                         agent_runtime=agent_runtime,
                         actions=actions,
-                        work=WorkStore(database, scope),
+                        work=WorkStore(
+                            database,
+                            scope,
+                            NexusWork(
+                                http,
+                                settings.nexus_origin,
+                                settings.nexus_work_token.get_secret_value(),
+                            ),
+                        ),
                         events=EventStore(database, scope),
                         memory=memory,
                         tokens=google_tokens(settings, http),

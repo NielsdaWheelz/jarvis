@@ -1,6 +1,6 @@
 # google approval waits
 
-proposed · december 1, 2026 utc
+deployed · december 1, 2026 utc · live sheets approval verification open
 
 ## problem
 
@@ -107,3 +107,19 @@ jarvis keeps its durable cards and its owner-only email and calendar rules.
    out of the maintenance census and a real outstanding wait still appears.
    retain the evidence, remove the temporary tests and fixtures, and close
    the incident only after these checks pass.
+
+## rollout record
+
+the macbook rehearsal reproduced the stuck parent and then verified settlement
+through the native runtime and postgres with a controlled google response.
+it also verified that the maintenance census kept a real outstanding wait
+and dropped a settled one. the release migrated a stopped copy of production
+from schema `0038` to `0039` before activation. production now runs `834c6f69`
+on `0039`. the release's off-host backup passed verification.
+[implementation](https://github.com/NielsdaWheelz/jarvis/pull/386) · [release](https://github.com/NielsdaWheelz/jarvis/releases/tag/rollout/workspace-approval-waits)
+
+a live append to a disposable private sheet wrote one row, confirmed by a
+separate read. google executed it without a prompt. the historical quote
+approval still has its original id and provider receipt. the incident stays
+open until a disposable sheets edit produces a fresh approval and the live
+handoff is verified. [incident](issues/workspace-approval-parent-wait.md)

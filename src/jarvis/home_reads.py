@@ -55,9 +55,18 @@ _DRAFT_REFS = """
       AND origin.source_conversation_id=:scope
     WHERE m.role='assistant' AND m.source='native_final'
       AND a.origin_message_id::text=ref.item->>'request_id'
-      AND a.tool_name='gmail.create_draft' AND a.status='succeeded'
+      AND a.tool_name='gmail.create_draft'
       AND a.execution_contract->>'implementation_revision'=:mail_implementation
-      AND a.result #>> '{value,verification}'='verified'
+      AND ((a.status='succeeded' AND a.result #>> '{value,verification}'='verified')
+        OR (a.status='failed' AND a.result #>> '{error,code}'='approval_pending'
+          AND EXISTS (SELECT FROM workspace_approval w
+            JOIN native_invocation i ON i.id=w.invocation_id
+            WHERE i.action_id=a.id AND i.validation='accepted'
+              AND i.request_message_id=origin.id
+              AND w.origin_id=origin.id AND w.scope=:scope AND w.state='finished'
+              AND w.product='gmail' AND w.operation='create_draft'
+              AND w.result->>'status'='complete'
+              AND w.result #>> '{draft_receipt,verification}'='verified')))
     ORDER BY ref.slot
 """
 
@@ -437,7 +446,11 @@ async def draft_for_request(
         select(action.c.id).where(
             action.c.id == draft_ref,
             action.c.origin_message_id == request_id,
-            action.c.status == "succeeded",
+            (action.c.status == "succeeded")
+            | (
+                (action.c.status == "failed")
+                & (action.c.result["error"]["code"].as_string() == "approval_pending")
+            ),
             action.c.tool_name.in_(
                 (
                     "gmail.create_draft",
@@ -874,7 +887,13 @@ async def mail_revision(
                 await _discard_revision(connection, scope, stored)
                 or unavailable_revision()
             )
-        reading = inspect_revision(stored, saved=row["kind"] == "saved")
+        saved = row["kind"] == "saved"
+        verified = (
+            await read_verified_compose(connection, action_id)
+            if saved and stored.status == "failed"
+            else None
+        )
+        reading = inspect_revision(stored, saved=saved, verified=verified)
         reading["editable"] = editor_epoch is not None and row["epoch"] == str(
             editor_epoch
         )

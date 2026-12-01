@@ -493,17 +493,63 @@ class WorkspaceWrites:
             receipt = await _record_ack(receipt, record_ack)
             if receipt.reason != "readback_pending":
                 return receipt
-            try:
-                return await self._verify(io, effect, receipt, capture_draft)
-            except (Exception, asyncio.CancelledError) as exc:
-                # The acknowledgement is durable even if readback is unavailable.
-                failure = (
-                    exc
-                    if isinstance(exc, WorkspaceError)
-                    and re.fullmatch(r"[a-z][a-z0-9_]{0,95}", exc.kind)
-                    else WorkspaceError("readback_unavailable")
-                )
-                return receipt.with_readback(failure.kind)
+            return await self._readback(io, effect, receipt, capture_draft)
+
+    async def approval_draft_receipt(
+        self,
+        frozen: FrozenWorkspaceWrite,
+        call: WorkspaceApprovalCall,
+        response: Obj,
+        fence: Fence,
+    ) -> Obj:
+        effect = frozen.effect
+        if not isinstance(effect, FrozenCompose) or (
+            call.request.product,
+            call.request.operation,
+            call.request.grant_id,
+            call.account,
+        ) != ("gmail", "create_draft", frozen.grant_id, frozen.account):
+            raise WorkspaceError("approval_target_changed")
+        receipt = self._create_receipt(frozen, effect, response)
+        fields: Obj = {}
+
+        def capture(snapshot: DraftSnapshot) -> None:
+            fields["draft_revision"] = snapshot.model_dump(mode="json")
+
+        io = _DraftExchange(
+            self._client,
+            frozen.grant_id,
+            frozen.account,
+            str(call.invocation),
+            fence,
+            offer_approval=False,
+        )
+        with workspace_attempts(
+            GMAIL_WRITE_POLICY.max_attempts,
+            seconds=GMAIL_WRITE_POLICY.operation_seconds,
+        ):
+            receipt = await self._readback(io, effect, receipt, capture)
+        fields["draft_receipt"] = receipt.model_dump(mode="json")
+        return fields
+
+    async def _readback(
+        self,
+        io: _DraftExchange,
+        effect: FrozenCompose,
+        receipt: DraftWriteReceipt,
+        capture_draft: Callable[[DraftSnapshot], None] | None,
+    ) -> DraftWriteReceipt:
+        try:
+            return await self._verify(io, effect, receipt, capture_draft)
+        except (Exception, asyncio.CancelledError) as exc:
+            # The acknowledgement is durable even if readback is unavailable.
+            reason = (
+                exc.kind
+                if isinstance(exc, WorkspaceError)
+                and re.fullmatch(r"[a-z][a-z0-9_]{0,95}", exc.kind)
+                else "readback_unavailable"
+            )
+            return receipt.with_readback(reason)
 
     async def _verify(
         self,
@@ -568,6 +614,12 @@ class WorkspaceWrites:
             await self._check_reply_parent(io, effect)
 
         result = await io.call("create_draft", args, preflight=fresh, write=True)
+        return self._create_receipt(frozen, effect, result)
+
+    @staticmethod
+    def _create_receipt(
+        frozen: FrozenWorkspaceWrite, effect: FrozenCompose, result: Obj
+    ) -> DraftWriteReceipt:
         try:
             did = provider_id(result, "id")
             mid = provider_id(result, "messageId") if "messageId" in result else None
@@ -594,7 +646,7 @@ class WorkspaceWrites:
             new_digest=None,
             new_thread_id=thread,
             new_link=workspace_link(
-                result.get("viewUrl"), "gmail", mid, account=io.account
+                result.get("viewUrl"), "gmail", mid, account=frozen.account
             )
             if mid
             else None,

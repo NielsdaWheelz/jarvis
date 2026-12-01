@@ -708,7 +708,9 @@ class MessageStore:
                         request_state="pending",
                         wait_reason=None,
                         processed_at=None,
-                        trace=message.c.trace.op("-")("waiting_action_ids"),
+                        trace=message.c.trace.op("-")("waiting_action_ids").op("-")(
+                            "waiting_approval_refs"
+                        ),
                     )
                 )
             else:
@@ -721,6 +723,7 @@ class MessageStore:
                         wait_reason=None,
                         processed_at=timestamp,
                         trace=message.c.trace.op("-")("waiting_action_ids")
+                        .op("-")("waiting_approval_refs")
                         .op("-")("native_context_retry")
                         .op("-")("native_retry"),
                     )

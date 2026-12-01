@@ -32,8 +32,8 @@ type TerminalOutcome = Literal[
 ]
 type ConclusionKind = Literal["conversation", "silent"]
 
-NATIVE_REQUEST_SCHEMA = "jarvis-native-request.v9"
-NATIVE_OUTPUT_NAME = "jarvis_home_message_v8"
+NATIVE_REQUEST_SCHEMA = "jarvis-native-request.v10"
+NATIVE_OUTPUT_NAME = "jarvis_home_message_v9"
 FINAL_CONTENT_REJECTED = "the final response did not meet its content contract"
 PROGRESS_MAX_BYTES = 2_000
 
@@ -188,9 +188,33 @@ class ExternalReconciliationWait(_StrictModel):
         return value
 
 
+class WorkspaceApprovalWait(_StrictModel):
+    input_id: CanonicalUuid
+    disposition: Literal["waiting"]
+    wait_reason: Literal["workspace_approval"]
+    approval_refs: Annotated[
+        list[CanonicalUuid],
+        Field(min_length=1, max_length=16, description="distinct approval references"),
+    ]
+
+    @field_validator("approval_refs")
+    @classmethod
+    def unique_refs(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise PydanticCustomError(
+                "jarvis_approval_refs_duplicate", "approval references must be unique"
+            )
+        return value
+
+
 class _Message[ResponseT: _StrictModel](_StrictModel):
     response: ResponseT
-    input_outcomes: list[InputDisposition | InputWait | ExternalReconciliationWait]
+    input_outcomes: list[
+        InputDisposition
+        | InputWait
+        | ExternalReconciliationWait
+        | WorkspaceApprovalWait
+    ]
     sources: list[Source]
 
     @model_validator(mode="after")

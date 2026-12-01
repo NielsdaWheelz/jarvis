@@ -27,6 +27,7 @@ from llm_tools.content import utf8_slice
 from pydantic import Field
 
 from jarvis._model import ClosedModel
+from jarvis.action_requests import CanonicalUuid
 from jarvis.config import decode_config_json
 from jarvis.workspace_mcp import (
     Product,
@@ -96,6 +97,9 @@ class CatalogFailure(ClosedModel):
     http_status: int | None
     rpc_code: int | None
     provider_reason: str | None
+    approval_ref: CanonicalUuid | None = Field(
+        default=None, exclude_if=lambda ref: ref is None
+    )
 
 
 # These two bindings retain the private message source and the owner draft editor.
@@ -229,6 +233,9 @@ def catalog_reads(
                             http_status=exc.http_status,
                             rpc_code=exc.rpc_code,
                             provider_reason=exc.provider_reason,
+                            approval_ref=str(exc.approval_ref)
+                            if exc.approval_ref is not None
+                            else None,
                         ),
                         actual_attempts=meter.attempts,
                     ) from exc

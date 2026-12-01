@@ -40,7 +40,7 @@ from jarvis.database_config import (
 ASSISTANT_MEMORY_READS = 1
 SERVICE_MEMORY_READS = READ_POOL_SIZE - ASSISTANT_MEMORY_READS
 
-APPLICATION_SCHEMA_REVISION = "0038"
+APPLICATION_SCHEMA_REVISION = "0039"
 
 metadata = MetaData()
 
@@ -244,6 +244,7 @@ workspace_approval = Table(
     "workspace_approval",
     metadata,
     Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("approval_ref", UUID(as_uuid=True), nullable=False),
     Column("scope", Text, nullable=False),
     Column("invocation_id", UUID(as_uuid=True), nullable=False),
     Column("origin_id", UUID(as_uuid=True)),

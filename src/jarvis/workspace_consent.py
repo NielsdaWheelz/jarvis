@@ -36,6 +36,7 @@ from jarvis.workspace_mcp import (
     WorkspaceRequest,
 )
 from jarvis.workspace_permissions import agent_read_only
+from jarvis.workspace_waits import release_workspace_approval_wait
 
 _A = workspace_approval.c
 
@@ -50,14 +51,15 @@ class WorkspaceApprovals:
         self.notify_work: Callable[[], None] = lambda: None
         self.notify_delivery: Callable[[], None] = lambda: None
 
-    async def offer(self, call: WorkspaceApprovalCall) -> None:
+    async def offer(self, call: WorkspaceApprovalCall) -> UUID:
         async with self._database.begin() as conn:
             await lock_conversation(conn, self._scope)
             query = self._matching(call.invocation, call.request).where(
                 _A.state != "finished"
             )
-            if await conn.scalar(query.with_only_columns(_A.id)) is not None:
-                return
+            approval_ref = await conn.scalar(query.with_only_columns(_A.approval_ref))
+            if approval_ref is not None:
+                return approval_ref
             invocation = (
                 await conn.execute(
                     select(
@@ -98,18 +100,26 @@ class WorkspaceApprovals:
                 )
                 if origin is None:
                     raise WorkspaceError("invocation_unavailable", known_no_effect=True)
-            await self._offer(conn, call, origin)
+            approval_ref = await self._offer(conn, call, origin)
         self.notify_delivery()
+        return approval_ref
 
     async def _offer(
-        self, conn: AsyncConnection, call: WorkspaceApprovalCall, origin: UUID | None
-    ) -> None:
+        self,
+        conn: AsyncConnection,
+        call: WorkspaceApprovalCall,
+        origin: UUID | None,
+        *,
+        approval_ref: UUID | None = None,
+    ) -> UUID:
         identifier = uuid4()
+        approval_ref = approval_ref or identifier
         now = datetime.now(UTC)
         request = call.request
         await conn.execute(
             insert(workspace_approval).values(
                 id=identifier,
+                approval_ref=approval_ref,
                 scope=self._scope,
                 invocation_id=call.invocation,
                 origin_id=origin,
@@ -145,6 +155,7 @@ class WorkspaceApprovals:
             )
         )
         await enqueue_notice(conn, identifier)
+        return approval_ref
 
     async def pending(self, invocation: UUID | None = None) -> list[Obj]:
         query = (
@@ -241,7 +252,7 @@ class WorkspaceApprovals:
                 (
                     await conn.execute(
                         self._matching(invocation, request)
-                        .with_only_columns(_A.state, _A.result)
+                        .with_only_columns(_A.state, _A.result, _A.approval_ref)
                         .where(_A.origin_id.is_(None))
                         .order_by(_A.created_at.desc(), _A.id.desc())
                         .limit(1)
@@ -253,7 +264,11 @@ class WorkspaceApprovals:
         if row is None:
             return None
         if row["state"] != "finished":
-            raise WorkspaceError("approval_pending", known_no_effect=True)
+            raise WorkspaceError(
+                "approval_pending",
+                known_no_effect=True,
+                approval_ref=row["approval_ref"],
+            )
         result = row["result"]
         if result["status"] != "complete":
             raise WorkspaceError(result.get("code", "denied"), known_no_effect=True)
@@ -296,7 +311,13 @@ class WorkspaceApprovals:
             )
             for row in rows:
                 await self._finish(
-                    conn, row, {"status": "failed", "code": "approval_outcome_unknown"}
+                    conn,
+                    row,
+                    {
+                        "status": "failed",
+                        "code": "approval_outcome_unknown",
+                        "known_no_effect": False,
+                    },
                 )
 
     async def run_one(
@@ -418,7 +439,12 @@ class WorkspaceApprovals:
                 return False
             await self._finish(conn, row, outcome, binary=binary)
             if replacement is not None:
-                await self._offer(conn, replacement, row["origin_id"])
+                await self._offer(
+                    conn,
+                    replacement,
+                    row["origin_id"],
+                    approval_ref=row["approval_ref"],
+                )
         if response is not None and (call.request.product, call.request.operation) == (
             "gmail",
             "create_draft",
@@ -447,9 +473,9 @@ class WorkspaceApprovals:
         binary: bytes | None = None,
     ) -> None:
         now = datetime.now(UTC)
-        await conn.execute(
+        finished = await conn.scalar(
             update(workspace_approval)
-            .where(_A.id == row["id"])
+            .where(_A.id == row["id"], _A.state != "finished")
             .values(
                 state="finished",
                 finished_at=now,
@@ -458,7 +484,10 @@ class WorkspaceApprovals:
                 binary=binary,
                 choice=row["choice"] if choice is None else choice,
             )
+            .returning(_A.id)
         )
+        if finished is None:
+            return
         origin = row["origin_id"]
         status = outcome["status"]
         if origin is None or status == "replaced":
@@ -471,6 +500,7 @@ class WorkspaceApprovals:
         operation = row["operation"]
         fact = {
             "approval_id": str(row["id"]),
+            "approval_ref": str(row["approval_ref"]),
             "invocation_id": str(row["invocation_id"]),
             "product": product,
             "operation": operation,
@@ -497,7 +527,7 @@ class WorkspaceApprovals:
                     fact["reopen_original_tool"] = invocation.tool_id
             if binary is not None:
                 fact["file_path"] = f"/api/workspace/approvals/{row['id']}/file"
-        await append_waking_input(
+        event = await append_waking_input(
             conn,
             role="host",
             text=json.dumps(fact, ensure_ascii=False, separators=(",", ":")),
@@ -506,4 +536,7 @@ class WorkspaceApprovals:
             source_message_id=str(row["id"]),
             created_at=now,
             parent_request_id=origin,
+        )
+        await release_workspace_approval_wait(
+            conn, self._scope, origin, row["approval_ref"], event.message.id, now
         )

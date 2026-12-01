@@ -44,6 +44,7 @@ _CODES = frozenset(get_args(ErrorType)) | {
     "jarvis_text_utf8_invalid",
     "jarvis_progress_bytes_exceeded",
     "jarvis_action_refs_duplicate",
+    "jarvis_approval_refs_duplicate",
     "jarvis_input_dispositions_duplicate",
     "jarvis_progress_has_dispositions",
 }

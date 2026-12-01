@@ -95,7 +95,7 @@ from jarvis.messages import (
 from jarvis.ownership import Database, lock_conversation
 from jarvis.work_tools import WORK_MUTATION_IDS, validate_work_result
 from jarvis.workspace_enrollment import WorkspaceEnrollment
-from jarvis.workspace_mcp import WorkspaceError
+from jarvis.workspace_mcp import WorkspaceError, workspace_target_key
 from jarvis.workspace_permissions import matches_workspace_email
 from jarvis.workspace_write_models import (
     CalendarWriteReceipt,
@@ -684,8 +684,8 @@ class ActionStore:
             if operation is not None:
                 product, name = operation
                 approval = workspace_approval.c
-                offer = await connection.scalar(
-                    select(approval.id)
+                matching = (
+                    select(approval.approval_ref)
                     .join(
                         native_invocation,
                         native_invocation.c.id == approval.invocation_id,
@@ -696,15 +696,22 @@ class ActionStore:
                         approval.grant_id == frozen.grant_id,
                         approval.product == product,
                         approval.operation == name,
+                        approval.state.in_(("offered", "approved")),
                     )
-                    .limit(1)
                 )
-                if offer is not None:
+                if isinstance(effect, FrozenCatalogWrite):
+                    matching = matching.where(
+                        approval.target_key
+                        == workspace_target_key(frozen.grant_id, effect.arguments())
+                    )
+                refs = (await connection.scalars(matching.distinct())).all()
+                if len(refs) == 1:
                     failure = GoogleWriteFailure(
                         code="approval_pending",
                         known_no_effect=True,
                         service=product,
                         operation=name,
+                        approval_ref=str(refs[0]),
                     )
                     return await _update_action(
                         connection,

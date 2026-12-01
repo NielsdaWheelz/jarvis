@@ -37,6 +37,7 @@ from llm_tools.schema import JsonObject
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from jarvis._thread_io import joined_thread
+from jarvis.action_requests import CanonicalUuid
 from jarvis.connectors import OriginalTooLarge, provider_array, provider_object
 from jarvis.drive_connector import (
     DriveFile,
@@ -728,6 +729,9 @@ class Failure(Closed):
     http_status: int | None = None
     rpc_code: int | None = None
     provider_reason: str | None = None
+    approval_ref: CanonicalUuid | None = Field(
+        default=None, exclude_if=lambda ref: ref is None
+    )
 
 
 @dataclass(frozen=True, slots=True)

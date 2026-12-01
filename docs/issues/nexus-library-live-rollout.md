@@ -6,8 +6,8 @@ authored writing from format 7 to 8 and wire 26 to 28. the android app and
 firefox capture need the matching wire.
 
 the signed android candidates and nexus server artifacts are staged. the
-samsung's known usb transport was absent, so its local format-7 writing queue
-could not be observed. confirm all writing queues are empty and close the old
+samsung was connected, and its account detail confirmed an empty format-7
+outbox and a caught-up cursor. recheck all writing clients and close the old
 writers before migration. mozilla rejected the unlisted signed extension upload
 with 403 until the account holder accepts its current developer terms. use the
 normal signing lane after acceptance. mint work and library grants from the

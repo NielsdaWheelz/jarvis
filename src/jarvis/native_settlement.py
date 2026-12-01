@@ -325,6 +325,7 @@ async def _fail_inputs(
         if attempt_id is not None:
             trace["native_attempt_id"] = attempt_id
         trace.pop("waiting_action_ids", None)
+        trace.pop("waiting_approval_refs", None)
         await connection.execute(
             update(message)
             .where(message.c.id == identifier)

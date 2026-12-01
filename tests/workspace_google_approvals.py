@@ -59,9 +59,11 @@ def challenge() -> dict[str, Any]:
 class Offers(WorkspaceApprovals):
     def __init__(self) -> None:
         self.calls: list[WorkspaceApprovalCall] = []
+        self.approval_ref = uuid4()
 
-    async def offer(self, call: WorkspaceApprovalCall) -> None:
+    async def offer(self, call: WorkspaceApprovalCall) -> UUID:
         self.calls.append(call)
+        return self.approval_ref
 
 
 class TransportTest(unittest.IsolatedAsyncioTestCase):
@@ -168,6 +170,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(WorkspaceError) as failure:
             await self.run_call(name, write=write)
         self.assertEqual(failure.exception.kind, "approval_pending")
+        self.assertEqual(failure.exception.approval_ref, self.offers.approval_ref)
         self.assertTrue(failure.exception.known_no_effect)
         (call,) = self.offers.calls
         self.assertEqual(call.account, "fixture@example.test")

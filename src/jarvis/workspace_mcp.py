@@ -175,11 +175,13 @@ class WorkspaceError(Exception):
         *,
         retry_at: datetime | None = None,
         known_no_effect: bool = False,
+        approval_ref: UUID | None = None,
     ):
         super().__init__(kind)
         self.kind = kind
         self.retry_at = retry_at
         self.known_no_effect = known_no_effect
+        self.approval_ref = approval_ref
         self.request: WorkspaceRequest | None = None
         self.representation = "structured"
         self.origin = "local"
@@ -200,6 +202,8 @@ class WorkspaceError(Exception):
             facts["rpc_code"] = self.rpc_code
         if self.provider_reason is not None:
             facts["provider_reason"] = self.provider_reason
+        if self.approval_ref is not None:
+            facts["approval_ref"] = str(self.approval_ref)
         return facts
 
 
@@ -1827,8 +1831,8 @@ class WorkspaceMcpClient:
                         if before_send is not None:
                             await before_send()
                         self._check(grant_id, generation)
-                        await self.approvals.offer(call)
-                    raise WorkspaceError("approval_pending")
+                        approval_ref = await self.approvals.offer(call)
+                    raise WorkspaceError("approval_pending", approval_ref=approval_ref)
                 if not write:
                     self._check(grant_id, generation)
                 if "structuredContent" in result:

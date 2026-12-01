@@ -44,6 +44,7 @@ from jarvis.native_protocol import (
     Answered,
     ExternalReconciliationWait,
     InputDisposition,
+    InputWait,
     JarvisNativeMessage,
     JarvisTerminal,
     Partial,
@@ -51,9 +52,14 @@ from jarvis.native_protocol import (
     Progress,
     RenderedTerminal,
     Silent,
+    WorkspaceApprovalWait,
 )
 from jarvis.ownership import memory_is_admitted
 from jarvis.work_tools import WORK_CREATE_SPEC
+from jarvis.workspace_waits import (
+    has_deferred_workspace_approval,
+    resolve_workspace_approval_wait,
+)
 from jarvis.write_tools import WORKSPACE_MAIL_IMPLEMENTATION
 
 if TYPE_CHECKING:
@@ -552,6 +558,8 @@ async def publish_product(
             state = "waiting"
             wait_reason = "owner_input"
         refs: set[UUID] = set()
+        approval_refs: list[str] = []
+        continued_by: UUID | None = None
         if isinstance(disposition, ExternalReconciliationWait):
             refs = set(map(UUID, disposition.action_refs))
             component = await causal_component_ids(connection, (identifier,))
@@ -587,12 +595,40 @@ async def publish_product(
                 for ref in refs
             ):
                 state = "completed"
+        elif isinstance(disposition, WorkspaceApprovalWait):
+            approval_wait = await resolve_workspace_approval_wait(
+                connection,
+                owner.scope_id,
+                identifier,
+                set(map(UUID, disposition.approval_refs)),
+            )
+            if approval_wait is None:
+                raise NativeContentDefect(
+                    "waiting disposition named an invalid approval"
+                )
+            approval_refs, continued_by = approval_wait
+            if continued_by is not None:
+                state = "completed"
+        elif (
+            isinstance(disposition, InputWait)
+            and wait_reason == "owner_input"
+            and not final.has_question
+            and await has_deferred_workspace_approval(
+                connection, owner.scope_id, identifier, UUID(attempt_id)
+            )
+        ):
+            raise NativeContentDefect("deferred approval needs an approval reference")
         trace = {**target["trace"], "native_attempt_id": attempt_id}
         trace.pop("native_context_retry", None)
         trace.pop("native_retry", None)
         trace.pop("waiting_action_ids", None)
+        trace.pop("waiting_approval_refs", None)
         if state == "waiting" and refs:
             trace["waiting_action_ids"] = sorted(map(str, refs))
+        if approval_refs:
+            trace["waiting_approval_refs"] = approval_refs
+        if continued_by is not None:
+            trace["continued_by"] = str(continued_by)
         if state in {"completed", "stopped"}:
             trace["settlement"] = {
                 "run_id": attempt_id,
@@ -626,6 +662,7 @@ async def publish_product(
                 }[state],
                 "wait_reason": wait_reason if state == "waiting" else None,
                 "action_refs": sorted(map(str, refs)) if state == "waiting" else [],
+                **({"approval_refs": approval_refs} if approval_refs else {}),
             }
         )
     if updates:

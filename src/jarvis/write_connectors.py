@@ -12,6 +12,7 @@ from llm_tools import DeclaredToolFailure, ExecutionContext, HandlerSuccess
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from jarvis.action_requests import CanonicalUuid
 from jarvis.mail_files import MailFileFailure
 from jarvis.workspace_catalog import CATALOG_RPC_LIMIT, CATALOG_WRITE_ID
 from jarvis.workspace_mcp import (
@@ -76,6 +77,9 @@ class GoogleWriteFailure(WorkspaceWriteFailure):
     http_status: int | None = None
     rpc_code: int | None = None
     provider_reason: str | None = None
+    approval_ref: CanonicalUuid | None = Field(
+        default=None, exclude_if=lambda ref: ref is None
+    )
 
 
 def workspace_failure(
@@ -96,6 +100,7 @@ def workspace_failure(
         http_status=exc.http_status,
         rpc_code=exc.rpc_code,
         provider_reason=exc.provider_reason,
+        approval_ref=str(exc.approval_ref) if exc.approval_ref is not None else None,
         code=exc.kind,
         retry_at=exc.retry_at,
         differences=detail,

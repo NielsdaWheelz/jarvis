@@ -97,9 +97,7 @@ class CatalogFailure(ClosedModel):
     http_status: int | None
     rpc_code: int | None
     provider_reason: str | None
-    approval_ref: CanonicalUuid | None = Field(
-        default=None, exclude_if=lambda ref: ref is None
-    )
+    approval_ref: CanonicalUuid | None = None
 
 
 # These two bindings retain the private message source and the owner draft editor.

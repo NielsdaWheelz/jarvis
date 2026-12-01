@@ -77,9 +77,7 @@ class GoogleWriteFailure(WorkspaceWriteFailure):
     http_status: int | None = None
     rpc_code: int | None = None
     provider_reason: str | None = None
-    approval_ref: CanonicalUuid | None = Field(
-        default=None, exclude_if=lambda ref: ref is None
-    )
+    approval_ref: CanonicalUuid | None = None
 
 
 def workspace_failure(

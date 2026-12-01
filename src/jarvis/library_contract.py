@@ -1,4 +1,4 @@
-"""Model-facing curation contracts. A command receipt records historical facts."""
+"""Fixed library routes, registered identities and typed curation contracts."""
 
 from typing import Annotated, Literal, Self
 
@@ -7,6 +7,18 @@ from pydantic import Field, model_validator
 
 from jarvis._model import ClosedModel
 from jarvis.action_requests import CanonicalUuid
+
+READ_ROUTES = {
+    "nexus.search": "/search",
+    "nexus.resource.inspect": "/inspect",
+    "nexus.resource.read": "/read",
+    "nexus.document.search": "/document-search",
+    "nexus.relations.list": "/relations",
+}
+REFERENCE_ONLY = frozenset(
+    (*READ_ROUTES, "nexus.filing.context", "nexus.import.status")
+)
+LIBRARY_READ_IDS = frozenset(ToolId(name) for name in READ_ROUTES)
 
 Revision = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
 LIBRARY_MUTATION_IDS = frozenset(

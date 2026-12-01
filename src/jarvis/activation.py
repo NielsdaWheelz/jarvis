@@ -91,6 +91,7 @@ async def quiet_source_start(
         work.control is None
         or (work.pending and work.control.kind != "pause")
         or work.unsettled
+        or work.home_commands
         or authority.source_scope not in (None, scope)
         or authority.authority_changes.intersection({"owner", "database"})
     ):
@@ -170,6 +171,21 @@ async def activation_prerequisites(
                 str(error),
             ),
         )
+    incompatible = [
+        ActivationFinding(
+            identifier,
+            "home_filing",
+            "nexus.library.place",
+            "authority_changed",
+            "pending Home filing requires its original account and curation grant",
+        )
+        for identifier, scope, account in work.home_commands
+        if scope != settings.owner_scope
+        or account != settings.nexus_library_account_id
+        or settings.nexus_library_tier != "curate"
+    ]
+    if incompatible:
+        return tuple(incompatible)
     if authority is not None and authority.authority_changes.intersection(
         {"owner", "database", "native", "memory"}
     ):

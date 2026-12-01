@@ -85,7 +85,7 @@ from jarvis.db import (
 )
 from jarvis.delegation import delegation_evidence
 from jarvis.event_tools import EVENT_MUTATION_IDS
-from jarvis.library_curation import LIBRARY_MUTATION_IDS, LibraryFailure, LibraryReceipt
+from jarvis.library_contract import LIBRARY_MUTATION_IDS, LibraryFailure, LibraryReceipt
 from jarvis.messages import (
     append_waking_input,
     causal_component_ids,

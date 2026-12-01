@@ -167,6 +167,7 @@ nexus_library_command = Table(
     "nexus_library_command",
     metadata,
     Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("created_at", DateTime(timezone=True), server_default=FetchedValue()),
     Column("scope", Text),
     Column("account_id", UUID(as_uuid=True)),
     Column("origin", JSONB),

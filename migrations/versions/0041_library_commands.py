@@ -12,6 +12,7 @@ def upgrade() -> None:
     op.execute("""
         CREATE TABLE nexus_library_command (
             id uuid PRIMARY KEY,
+            created_at timestamptz NOT NULL DEFAULT now(),
             scope text NOT NULL,
             account_id uuid NOT NULL,
             origin jsonb NOT NULL,

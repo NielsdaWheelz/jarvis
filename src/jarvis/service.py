@@ -55,6 +55,9 @@ class ActionRecoveryPort(Protocol):
     @property
     def retry_at(self) -> datetime | None: ...
 
+    @property
+    def home_retry_at(self) -> datetime | None: ...
+
 
 class JarvisService:
     """Coordinate owner submissions, background work and notification delivery."""
@@ -300,6 +303,7 @@ class JarvisService:
             inactive = await self._paused.is_paused()
             recovered = await self._recover_actions(allow_queued_execution=not inactive)
             if inactive:
+                self._set_native_wake(self._action_recovery.home_retry_at)
                 await self._memory.publish()
                 return
             if recovered:

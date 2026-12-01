@@ -59,8 +59,8 @@ from jarvis.db import (
     workspace_approval,
 )
 from jarvis.delegation import delegation_evidence
+from jarvis.library_contract import REFERENCE_ONLY
 from jarvis.messages import causal_component_ids
-from jarvis.nexus_library import REFERENCE_ONLY
 from jarvis.ownership import lock_conversation
 from jarvis.read_tools import (
     GOOGLE_MESSAGE_PROJECTION,

@@ -774,6 +774,7 @@ async def _serve(
                     )
                     events.publication_allowed = service.events_publication_allowed
                     events.notify_input = service.request_work
+                    composition.library.notify_home_work = service.request_work
                     if shutdown.is_set():
                         return
                     await actions.require_worker_cutover_drained()

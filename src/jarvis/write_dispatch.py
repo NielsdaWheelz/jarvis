@@ -64,7 +64,7 @@ from jarvis.agent_tools import (
     AgentTargetInput,
 )
 from jarvis.attachments import AttachmentStore
-from jarvis.library_curation import LIBRARY_MUTATION_IDS
+from jarvis.library_contract import LIBRARY_MUTATION_IDS
 from jarvis.mail_files import MailFileFailure, MailFiles
 from jarvis.nexus_library import LibraryPending, LibraryStore
 from jarvis.presence import Presence
@@ -604,7 +604,18 @@ class ActionRecovery:
 
     @property
     def retry_at(self) -> datetime | None:
-        return min(self._nexus_retries.values(), default=None)
+        return min(
+            (
+                v
+                for v in (*self._nexus_retries.values(), self.home_retry_at)
+                if v is not None
+            ),
+            default=None,
+        )
+
+    @property
+    def home_retry_at(self) -> datetime | None:
+        return self._library.home_retry_at
 
     async def recover(self, *, allow_queued_execution: bool = True) -> int:
         if type(allow_queued_execution) is not bool:
@@ -649,7 +660,7 @@ class ActionRecovery:
                     for value, receipt in zip(ordered, published, strict=True)
                     if receipt.inserted
                 )
-        return len(recovered)
+        return len(recovered) + await self._library.recover_home()
 
     async def recover_action(
         self,

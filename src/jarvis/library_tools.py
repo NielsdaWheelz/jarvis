@@ -26,7 +26,7 @@ from pydantic import Field, ValidationError, model_validator
 
 from jarvis._model import ClosedModel
 from jarvis.action_requests import CanonicalUuid, request_binding, request_spec
-from jarvis.library_curation import (
+from jarvis.library_contract import (
     FiledReceipt,
     FilingContext,
     FilingInput,
@@ -41,7 +41,6 @@ from jarvis.library_curation import (
     UndoneReceipt,
 )
 from jarvis.nexus_library import (
-    READ_ROUTES,
     LibraryError,
     LibraryStore,
     library_attempts,
@@ -177,7 +176,6 @@ _READ_INPUTS = {
         "Find visible one-hop relationships from a resource.",
     ),
 }
-LIBRARY_READ_IDS = frozenset(ToolId(t) for t in READ_ROUTES)
 
 
 def library_family(store: LibraryStore) -> ToolFamily:

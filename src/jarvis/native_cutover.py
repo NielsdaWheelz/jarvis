@@ -31,6 +31,7 @@ from jarvis.db import (
     message,
     native_attempt,
     native_invocation,
+    nexus_library_command,
     read_position,
 )
 from jarvis.messages import (
@@ -67,6 +68,7 @@ class MaintenanceWork:
     resumable: tuple[UUID, ...]
     pending: bool
     unsettled: tuple[UUID, ...]
+    home_commands: tuple[tuple[UUID, str, UUID], ...]
 
 
 def _resumable(
@@ -131,11 +133,24 @@ async def maintenance_work(database: Database, *, scope: str) -> MaintenanceWork
             )
             .order_by(attempt.attempt_seq)
         )
+        commands = (
+            await connection.execute(
+                select(
+                    nexus_library_command.c.id,
+                    nexus_library_command.c.scope,
+                    nexus_library_command.c.account_id,
+                ).where(
+                    nexus_library_command.c.origin["kind"].as_string() == "home",
+                    nexus_library_command.c.receipt.is_(None),
+                )
+            )
+        ).tuples()
         return MaintenanceWork(
             control,
             tuple(row.id for row in requests),
             any(row.pending for row in requests),
             tuple(unsettled),
+            tuple(commands),
         )
 
 
@@ -353,6 +368,10 @@ async def cutover_native(
               WHERE m.source_conversation_id=:scope AND m.role IN ('owner','host')
               AND (m.request_state IN ('pending','waiting','stopped')
                 OR m.processing_parked_at IS NOT NULL) ORDER BY m.created_at,m.id""",
+            "pending_library_gestures": """SELECT to_jsonb(c)
+              FROM nexus_library_command c
+              WHERE c.scope=:scope AND c.origin->>'kind'='home' AND c.receipt IS NULL
+              ORDER BY c.created_at,c.id""",
             "pending_notices": """SELECT to_jsonb(n) FROM home_notice n
               WHERE n.provider_id IS NULL ORDER BY n.created_at,n.id""",
             "unsettled_attempts": """SELECT to_jsonb(a) FROM native_attempt a

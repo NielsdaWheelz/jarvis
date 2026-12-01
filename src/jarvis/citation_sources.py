@@ -16,8 +16,8 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.db import native_attempt, native_invocation, read_position
+from jarvis.library_contract import READ_ROUTES
 from jarvis.messages import causal_component_ids
-from jarvis.nexus_library import READ_ROUTES
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_links import workspace_link
 from jarvis.workspace_reads import (

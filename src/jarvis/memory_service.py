@@ -64,13 +64,13 @@ from jarvis.embeddings import (
     MemoryEmbedder,
 )
 from jarvis.input_framing import archive_message_text
+from jarvis.library_contract import REFERENCE_ONLY
 from jarvis.memory_publication import Publication, pending_publications
 from jarvis.memory_rpc import (
     MemoryRequestStopped,
     MemoryRPC,
     MemoryServiceError,
 )
-from jarvis.nexus_library import REFERENCE_ONLY
 from jarvis.ownership import Database, DeploymentOwnershipDefect, memory_is_admitted
 
 LOGGER = logging.getLogger(__name__)

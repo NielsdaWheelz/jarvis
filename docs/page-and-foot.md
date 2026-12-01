@@ -6,6 +6,12 @@ design and acceptance record for the android cut installed on 29 november
 original build plan. §12 records the handset checks and rig retirement.
 [design boards](https://github.com/NielsdaWheelz/jarvis/tree/00efa0d91a7b31358420369d6d65ed1836958428/android/app/src/androidTest/boards) · [paper, copy and fixtures](https://github.com/NielsdaWheelz/jarvis/tree/00efa0d91a7b31358420369d6d65ed1836958428/android/app/src/androidTest/content) · [original board canvas](https://claude.ai/artifact/U9jKtvSDZKuRWgRCUjFEi9)
 
+**header amendment.** to give the page more reading room, the three index
+tabs from §3 now sit at the right of the header. the passive `j`, presence
+mark and single-line legend share the space to their left. the spoken name
+is still “jarvis”. the index hides while typing, viewing a plate, or facing
+a required viewer update.
+
 ## 1. owner rulings (2026-11-28, amended 2026-11-29)
 
 1. conversation is the default leaf.

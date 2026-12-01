@@ -352,7 +352,9 @@ internal fun Shell(
                     val keyboardUp = WindowInsets.isImeVisible || WindowInsets.imeAnimationTarget.getBottom(density) > 0
                     CompositionLocalProvider(LocalOwed provides owed, LocalFootBudget provides budget) {
                         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-                            Head(presence)
+                            Head(presence, page,
+                                showIndex = !keyboardUp && !plateOpen && history.latest.failure !is ViewerUpdateRequired,
+                                onPage = ::leaf, onAdvance = { talk.nextNew++ })
                             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
                                 if (history.latest.authorityLost) {
                                     Column(Modifier.padding(horizontal = Gutter)) {
@@ -391,7 +393,7 @@ internal fun Shell(
                                     }
                                 }
                             }
-                            Foot(drafts, history, presence, api, reload, page, ::leaf, talk,
+                            Foot(drafts, history, presence, api, reload, page, talk,
                                 pendingRef?.let { DiscussionRef.parse(org.json.JSONObject(it)) }, { pendingRef = null },
                                 problem.value, focus, { focus = false }, keyboardUp, plateOpen)
                         }
@@ -436,21 +438,35 @@ internal fun Plate(
 }
 
 @Composable
-private fun Head(presence: Presence) {
+private fun Head(presence: Presence, page: Page, showIndex: Boolean, onPage: (Page) -> Unit, onAdvance: () -> Unit) {
     val opacity by rememberPresenceTransition(presence.stale, "wordmark").animateFloat(
         transitionSpec = { tween(if (ValueAnimator.areAnimatorsEnabled()) 600 else 120) }, label = "ink",
     ) { if (it) .65f else 1f }
     val spoken = presence.description.ifEmpty { "jarvis" }
     val legend = presence.legend.takeUnless { presence.mark == PresenceMark.OWNER }.orEmpty()
     Box {
-        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).semantics(mergeDescendants = true) {
-            heading()
-            contentDescription = spoken
-        }.padding(horizontal = Gutter), verticalAlignment = Alignment.CenterVertically) {
-            BasicText("jarvis", Modifier.alpha(opacity), style = type.wordmark)
-            if (presence.mark != PresenceMark.NONE) PresencePoint(presence.mark, presence.beat)
-            if (legend.isNotEmpty()) BasicText(legend, Modifier.padding(start = 8.dp), style = type.murmur,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = Gutter, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).clearAndSetSemantics {
+                heading()
+                contentDescription = spoken
+            }, verticalAlignment = Alignment.CenterVertically) {
+                BasicText("j", Modifier.alpha(opacity), style = type.wordmark)
+                if (presence.mark != PresenceMark.NONE) PresencePoint(presence.mark, presence.beat)
+                if (legend.isNotEmpty()) BasicText(legend, Modifier.padding(start = 8.dp), style = type.murmur,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (showIndex) {
+                val new = LocalHistory.current.newTotal
+                val onConversation = page == Page.Conversation
+                LeafSort(Sort.Hours, "hours", page == Page.Hours, { if (page != Page.Hours) onPage(Page.Hours) })
+                LeafSort(
+                    Sort.Conversation, if (new > 0) "conversation, $new new" else "conversation", onConversation,
+                    { if (onConversation) onAdvance() else onPage(Page.Conversation) }, new = new,
+                    action = if (!onConversation) null else if (new > 0) "next new reply" else "latest",
+                )
+                LeafSort(Sort.Shelf, "shelf", page == Page.Shelf, { if (page != Page.Shelf) onPage(Page.Shelf) })
+            }
         }
         Box(Modifier.size(1.dp).semantics {
             liveRegion = LiveRegionMode.Polite

@@ -1,5 +1,17 @@
 # nexus deployment-platform image qualification
 
+## installed qualification
+
+on december 1, 2026 utc, nexus `d726e0c5` deployed the exact linux backend
+images published by attempt 1 of workflow run `46572364513` and the matching
+web build. the incumbent postgresql image and schema `0349` were preserved.
+the preflight verified an off-host stopped database backup. production
+checks confirmed the running images, both private credential mounts, and
+the absence of either grant in the other service roles.
+[backend build](https://github.com/NielsdaWheelz/nexus-web/actions/runs/46572364513) · [installed access and capture](nexus-memory-client.md)
+
+## earlier source qualification
+
 status: current anonymous linux/arm64 builds and runtime inspection pass,
 2026-11-14; deployment-platform build and installed access pending.
 

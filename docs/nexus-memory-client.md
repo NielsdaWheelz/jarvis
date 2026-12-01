@@ -14,8 +14,8 @@ checks. the client uses the canonical `/v1/mcp/` endpoint directly over the
 unix socket. the socket remains restricted to the relay group.
 [release](https://github.com/NielsdaWheelz/nexus-web/releases/tag/rollout/nexus-private-memory-canonical)
 
-the installed api and interactive worker use the owner's read/save grant.
-the background worker uses the separate capture grant. the native host,
+the api and interactive worker received the provisioned account's read/save
+grant. the background worker received the separate capture grant. the native host,
 helpers, proxy and database have neither grant. another user was refused
 before the installed handlers made any network request. an operator probe
 using the provisioned account read an existing original and saved and
@@ -28,8 +28,9 @@ which was outside that enrollment.
 
 ## jarvis authority change
 
-on december 1, 2026 utc, jarvis `8a5f9db3` published the owner-approved
-nexus read/save and capture grants at schema `0038`. the stopped operation
+on december 1, 2026 utc, jarvis `8a5f9db3` published nexus read/save and
+capture grants at schema `0038`. the owner had authorized the intended
+account. the published declaration used the wrong account. the stopped operation
 preserved the three service environment files, all 24 existing lane
 identities, and the current owner control. three completed quote requests
 were first reconciled against the recorded sheets write and readback. their
@@ -43,10 +44,10 @@ interface returned `403`. the scope proof made no writes.
 ## earlier integration and activation attempts
 
 on december 1, 2026 utc, the owner authorized nexus read/save and capture for
-past, present and future turns. the confirmed owner's installed timeline contains
-zero messages and zero runs. its next message sequence is 1, so ordinary first
-enrollment can cover every retained turn if the timeline stays empty through
-the cut. both capture registrations were absent at preflight.
+past, present and future turns. the account selected at this preflight had
+zero messages and zero runs, and its next message sequence was 1. the evidence
+did not establish that this was the owner's intended account. this account's
+local and central capture registrations were absent at preflight.
 
 the jarvis private-state gate refused the new sharing declaration while owner
 requests `339d88db-9df7-4613-8074-9ee195ca56ea` and

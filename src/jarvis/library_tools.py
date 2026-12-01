@@ -355,9 +355,10 @@ def library_family(store: LibraryStore) -> ToolFamily:
             ),
             (
                 "nexus.library.place",
-                "File or unfile one media item in a named library. Use a reply and "
-                "slot for a cited work. Take guards from filing context. Shared filing "
-                "can disclose the work and eligible highlights.",
+                "File or unfile one media item in a named library. Use reply_id and "
+                "slot from previous_nexus_reply for a numbered work in the previous "
+                "answer. Clarify an ambiguous reply. Take guards from filing context. "
+                "Shared filing can disclose the work and eligible highlights.",
                 PlaceInput,
                 FiledReceipt,
             ),

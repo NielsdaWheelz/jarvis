@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from uuid import UUID, uuid4
 
 from llm_agent_kernel import (
@@ -1204,6 +1204,49 @@ async def native_receipt_context(
             }
             for row in context.mappings()
         ]
+        if owner.nexus_account_id is not None:
+            inputs = message.alias("selected_inputs")
+            earliest = (
+                select(func.min(inputs.c.created_at))
+                .where(inputs.c.id == _uuid_array(selected_ids).any_())
+                .scalar_subquery()
+            )
+            previous = (
+                await connection.execute(
+                    select(message.c.id, message.c.home["sources_v1"].label("sources"))
+                    .where(
+                        message.c.source_conversation_id == owner.scope_id,
+                        message.c.role == "assistant",
+                        message.c.source == "native_final",
+                        message.c.created_at < earliest,
+                    )
+                    .order_by(message.c.created_at.desc(), message.c.id.desc())
+                    .limit(1)
+                )
+            ).one_or_none()
+            if previous is not None and isinstance(previous.sources, list):
+                slots = [
+                    {
+                        "slot": number,
+                        "title": source["title"],
+                        "location_label": source.get("location_label"),
+                    }
+                    for number, source in enumerate(
+                        cast(list[dict[str, Any]], previous.sources), 1
+                    )
+                    if isinstance(source, dict)
+                    and source.get("kind") == "nexus"
+                    and source.get("state") == "available"
+                    and source.get("account_id") == owner.nexus_account_id
+                ]
+                if slots:
+                    records.append(
+                        {
+                            "kind": "previous_nexus_reply",
+                            "reply_id": str(previous.id),
+                            "slots": slots,
+                        }
+                    )
         records.extend(
             {
                 "kind": "stop_settlement",

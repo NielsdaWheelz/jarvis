@@ -602,7 +602,6 @@ async def _serve(
                         brave_http=brave_http,
                         editor_stamp=editor_stamp,
                     )
-                    clients.push_async_callback(composition.workspace_approvals.close)
                     workspace = WorkspaceHost(
                         owner,
                         enrollment=tokens.enrollment,
@@ -731,6 +730,7 @@ async def _serve(
                         database=database,
                         workspace=workspace,
                         workspace_approvals=composition.workspace_approvals,
+                        dispatch_workspace_approval=composition.dispatch_workspace_approval,
                         paused=paused,
                         delivery=delivery,
                         phone=phone,

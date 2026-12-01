@@ -29,7 +29,6 @@ from pydantic import Field
 from jarvis._model import ClosedModel
 from jarvis.config import decode_config_json
 from jarvis.workspace_mcp import (
-    HUMAN_WAIT_SECONDS,
     Product,
     WorkspaceError,
     WorkspaceMcpClient,
@@ -154,9 +153,7 @@ def catalog_reads(
             success_type=CatalogResult,
             error_type=CatalogFailure,
             effect=ToolEffect.Read,
-            limits=ToolLimits(
-                WIRE_BYTES, 256 * 1024, CATALOG_RPC_LIMIT, 60.0 + HUMAN_WAIT_SECONDS
-            ),
+            limits=ToolLimits(WIRE_BYTES, 256 * 1024, CATALOG_RPC_LIMIT, 60.0),
         )
 
         async def execute(

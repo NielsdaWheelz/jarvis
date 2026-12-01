@@ -24,7 +24,7 @@ class GmailAttachmentFenceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         owner = JarvisOwner(MagicMock(), "owner")
         input_id, invocation_id = uuid4(), uuid4()
-        self.delivery = SimpleNamespace(id=input_id, live=True)
+        self.delivery = SimpleNamespace(id=input_id, live=True, source="web")
         connection = AsyncMock()
         connection.scalar.side_effect = cycle((invocation_id, "resume"))
         result = MagicMock()

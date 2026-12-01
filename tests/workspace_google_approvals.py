@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import unittest
 from collections.abc import Callable, Mapping
@@ -13,6 +12,7 @@ import httpx
 
 from jarvis.workspace_consent import WorkspaceApprovals
 from jarvis.workspace_mcp import (
+    WorkspaceApprovalCall,
     WorkspaceCredential,
     WorkspaceError,
     WorkspaceMcpClient,
@@ -56,14 +56,21 @@ def challenge() -> dict[str, Any]:
     }
 
 
+class Offers(WorkspaceApprovals):
+    def __init__(self) -> None:
+        self.calls: list[WorkspaceApprovalCall] = []
+
+    async def offer(self, call: WorkspaceApprovalCall) -> None:
+        self.calls.append(call)
+
+
 class TransportTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.paths: list[str] = []
         self.debits: list[str] = []
-        self.facts: list[dict[str, object]] = []
         self.grant = uuid4()
-        self.shown = asyncio.Event()
+        self.revoked = False
         self.current = True
         self.reply: Callable[[dict[str, Any]], dict[str, Any]] = (
             lambda p: {"resultType": "complete", "structuredContent": {"threads": []}}
@@ -109,13 +116,10 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                 200, json={"jsonrpc": "2.0", "id": body["id"], "result": result}
             )
 
-        async def audit(fact: dict[str, object]) -> None:
-            self.facts.append(fact)
-            if fact["stage"] == "presented":
-                self.shown.set()
-
         async def credential(grant: UUID, rejected: str | None) -> WorkspaceCredential:
             self.assertEqual(grant, self.grant)
+            if self.revoked:
+                raise WorkspaceError("grant_unavailable")
             return WorkspaceCredential(
                 "fixture-bearer",
                 frozenset(
@@ -132,20 +136,20 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(grant, self.grant)
             self.debits.append(tool)
 
-        self.broker = WorkspaceApprovals(audit=audit)
+        self.offers = Offers()
         self.http = httpx.AsyncClient(transport=httpx.MockTransport(provider))
         self.addAsyncCleanup(self.http.aclose)
         self.client = WorkspaceMcpClient(
-            self.http, credential=credential, debit=debit, approvals=self.broker
+            self.http, credential=credential, debit=debit, approvals=self.offers
         )
+
+    async def fence(self) -> None:
+        if not self.current:
+            raise WorkspaceError("workspace_read_not_authorized")
 
     async def run_call(
         self, name: str = "search_threads", *, write: bool = False
     ) -> dict[str, object]:
-        async def fence() -> None:
-            if not self.current:
-                raise WorkspaceError("workspace_read_not_authorized")
-
         with workspace_attempts(8):
             return await self.client.call_catalogued(
                 "gmail",
@@ -153,41 +157,47 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                 {} if write else QUERY,
                 grant_id=self.grant,
                 invocation_id=str(uuid4()),
-                before_send=fence,
+                before_send=self.fence,
                 write=write,
                 max_response_bytes=8192,
             )
 
-    async def challenge_id(self) -> UUID:
-        await asyncio.wait_for(self.shown.wait(), timeout=2)
-        form = self.broker.pending()
-        assert form is not None
-        self.assertEqual(form["account"], "fixture@example.test")
-        self.assertEqual(form["endpoint"], "v1")
-        self.assertNotIn(STATE, str(form))
-        self.assertNotIn(STATE, str(self.facts))
-        return UUID(str(form["id"]))
+    async def offer(
+        self, name: str = "search_threads", *, write: bool = False
+    ) -> WorkspaceApprovalCall:
+        with self.assertRaises(WorkspaceError) as failure:
+            await self.run_call(name, write=write)
+        self.assertEqual(failure.exception.kind, "approval_pending")
+        self.assertTrue(failure.exception.known_no_effect)
+        (call,) = self.offers.calls
+        self.assertEqual(call.account, "fixture@example.test")
+        self.assertEqual(call.form.state, STATE)
+        self.assertEqual([value for value, _ in call.form.choices], CHOICES)
+        self.assertEqual(self.paths, ["/mcp/v1"] * 2)
+        return call
 
     async def test_selected_scope_and_identical_bound_arguments(self) -> None:
-        reading = asyncio.create_task(self.run_call())
-        round_id = await self.challenge_id()
+        call = await self.offer()
+        with self.assertRaises(ValueError):
+            await self.client.continue_approval(
+                call, "ALLOW_RESOURCE_ALWAYS", self.fence
+            )
+        self.assertEqual(len(self.requests), 2)
         self.assertEqual(
-            await self.broker.respond(round_id, "ALLOW_RESOURCE_ALWAYS", "owner"), 409
+            await self.client.continue_approval(call, "ALLOW_TOOL_ALWAYS", self.fence),
+            {"threads": []},
         )
-        self.assertEqual(
-            await self.broker.respond(round_id, "ALLOW_TOOL_ALWAYS", "owner"), 204
-        )
-        self.assertEqual(
-            await self.broker.respond(round_id, "ALLOW_ONCE", "owner"), 409
-        )
-        self.assertEqual(await reading, {"threads": []})
-        self.assertEqual(self.paths, ["/mcp/v1"] * 3)
-        for call in self.requests:
+        self.assertEqual(self.paths, ["/mcp/v1"] * 4)
+        for request in self.requests:
             self.assertEqual(
-                call["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+                request["params"]["_meta"][
+                    "io.modelcontextprotocol/clientCapabilities"
+                ],
                 {"elicitation": {"form": {}}},
             )
-        initial, continuation = (r["params"] for r in self.requests[1:])
+        initial, continuation = (
+            r["params"] for r in self.requests if r["method"] == "tools/call"
+        )
         self.assertEqual(initial["arguments"], QUERY)
         self.assertEqual(continuation["arguments"], initial["arguments"])
         self.assertEqual(continuation["name"], initial["name"])
@@ -197,29 +207,28 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
             {"action": "accept", "content": {"approval_choice": "ALLOW_TOOL_ALWAYS"}},
         )
         self.assertEqual(self.debits, ["search_threads", "search_threads"])
-        self.assertEqual([f["stage"] for f in self.facts], ["presented", "choice"])
 
     async def test_revoked_grant_cannot_continue(self) -> None:
-        reading = asyncio.create_task(self.run_call())
-        round_id = await self.challenge_id()
+        call = await self.offer()
+        self.revoked = True
         self.client.invalidate(self.grant)
-        self.assertEqual(
-            await self.broker.respond(round_id, "ALLOW_ONCE", "owner"), 409
-        )
         with self.assertRaises(WorkspaceError) as failure:
-            await reading
+            await self.client.continue_approval(call, "ALLOW_ONCE", self.fence)
+        self.assertEqual(failure.exception.kind, "grant_unavailable")
         self.assertTrue(failure.exception.known_no_effect)
         self.assertEqual(self.paths, ["/mcp/v1"] * 2)
 
     async def test_stale_invocation_cannot_continue(self) -> None:
-        reading = asyncio.create_task(self.run_call())
-        round_id = await self.challenge_id()
+        call = await self.offer()
         self.current = False
-        await self.broker.respond(round_id, "ALLOW_ONCE", "owner")
         with self.assertRaises(WorkspaceError) as failure:
-            await reading
+            await self.client.continue_approval(call, "ALLOW_ONCE", self.fence)
+        self.assertEqual(failure.exception.kind, "workspace_read_not_authorized")
         self.assertTrue(failure.exception.known_no_effect)
-        self.assertEqual(self.paths, ["/mcp/v1"] * 2)
+        self.assertEqual(
+            [r["method"] for r in self.requests],
+            ["tools/list", "tools/call", "tools/list"],
+        )
 
     async def test_deny_echoes_google_selected_scope(self) -> None:
         self.reply = (
@@ -239,10 +248,9 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
             if "inputResponses" in p
             else challenge()
         )
-        reading = asyncio.create_task(self.run_call())
-        await self.broker.respond(await self.challenge_id(), "DENY_ONCE", "owner")
+        call = await self.offer()
         with self.assertRaises(WorkspaceError) as failure:
-            await reading
+            await self.client.continue_approval(call, "DENY_ONCE", self.fence)
         self.assertEqual(failure.exception.kind, "denied")
         self.assertEqual(
             self.requests[-1]["params"]["inputResponses"]["approval_choice"]["content"],
@@ -255,17 +263,16 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
             if "inputResponses" in p
             else challenge()
         )
-        writing = asyncio.create_task(self.run_call("label_message", write=True))
-        await self.broker.respond(await self.challenge_id(), "ALLOW_ONCE", "owner")
+        call = await self.offer("label_message", write=True)
         with self.assertRaises(WorkspaceError) as failure:
-            await writing
+            await self.client.continue_approval(call, "ALLOW_ONCE", self.fence)
         self.assertEqual(failure.exception.kind, "uncertain")
         self.assertFalse(failure.exception.known_no_effect)
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.requests), 4)
         with self.assertRaises(WorkspaceError) as blocked:
             await self.run_call("send_message", write=True)
         self.assertEqual(blocked.exception.kind, "owner_action_required")
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.requests), 4)
 
     async def test_google_approval_cannot_authorize_shared_calendar_changes(
         self,
@@ -305,7 +312,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(r["method"] == "tools/call" for r in self.requests))
         self.assertEqual(await call("create_event", {}), {"id": "fixture"})
         self.assertEqual(sum(r["method"] == "tools/call" for r in self.requests), 1)
-        self.assertEqual(self.facts, [])
+        self.assertEqual(self.offers.calls, [])
 
     async def test_granted_search_needs_one_submission_and_preserves_omissions(
         self,
@@ -323,7 +330,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.run_call(), hits)
         self.assertEqual(self.paths, ["/mcp/v1"] * 2)
         self.assertEqual(self.debits, ["search_threads"])
-        self.assertEqual(self.facts, [])
+        self.assertEqual(self.offers.calls, [])
 
     async def test_malformed_provider_form_never_becomes_a_prompt(self) -> None:
         form = challenge()
@@ -334,7 +341,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failure.exception.kind, "unsupported_approval_form")
         self.assertTrue(failure.exception.known_no_effect)
         self.assertEqual(self.debits, ["search_threads"])
-        self.assertEqual(self.facts, [])
+        self.assertEqual(self.offers.calls, [])
 
     async def test_raw_failure_requires_exact_operation_format_and_reported_text(
         self,
@@ -405,7 +412,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
             await self.run_call()
         self.assertEqual(failure.exception.kind, "unattended_unavailable")
         self.assertEqual(self.paths, ["/mcp/v1self"] * 2)
-        self.assertIsNone(self.broker.pending())
+        self.assertEqual(self.offers.calls, [])
         self.assertEqual(
             self.requests[-1]["params"]["_meta"][
                 "io.modelcontextprotocol/clientCapabilities"

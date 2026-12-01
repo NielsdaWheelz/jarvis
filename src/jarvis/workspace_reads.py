@@ -7,7 +7,7 @@ import base64
 import hashlib
 import io
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from itertools import chain, groupby
@@ -61,12 +61,13 @@ from jarvis.read_tools import (
 )
 from jarvis.workspace_links import workspace_link
 from jarvis.workspace_mcp import (
-    HUMAN_WAIT_SECONDS,
     Fence,
     Product,
     WorkspaceError,
     WorkspaceMcpClient,
+    WorkspaceRequest,
     workspace_attempts,
+    workspace_target_key,
 )
 from jarvis.workspace_mime import (
     MailPart,
@@ -730,11 +731,23 @@ class Failure(Closed):
 
 
 @dataclass(frozen=True, slots=True)
+class RetainedWorkspaceRead:
+    response: dict[str, object]
+    binary: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
 class WorkspaceReadAccess:
     invocation_id: str
     before_send: Callable[
         [str, dict[str, object], str, str, dict[str, object]], Awaitable[None]
     ]
+    reopen: (
+        Callable[
+            [Product, str, dict[str, object]], Awaitable[RetainedWorkspaceRead | None]
+        ]
+        | None
+    ) = field(default=None, kw_only=True)
 
 
 def _digest(value: object) -> str:
@@ -1001,6 +1014,16 @@ class WorkspaceReads:
         async def check() -> None:
             await access.before_send(public, selectors, product, tool, args)
 
+        if access.reopen is not None:
+            await check()
+            retained = await access.reopen(product, tool, args)
+            if retained is not None:
+                if download is not None:
+                    binary = retained.binary
+                    if binary is None or len(binary) > download[1]:
+                        raise WorkspaceError("source_changed")
+                    await joined_thread(download[0].write, binary)
+                return retained.response
         return await self.client.call(
             product,
             tool,
@@ -1729,14 +1752,30 @@ class WorkspaceReads:
         direct = file.source == "gmail_attachment_api"
         if not file.part_id.startswith("gmail1." if direct else "mime1.0."):
             raise WorkspaceError("source_changed")
-        get_message = partial(
-            self.client.call,
-            "gmail",
-            "get_message",
-            grant_id=grant,
-            invocation_id=invocation_id,
-            before_send=before_send,
-        )
+
+        async def get_message(
+            args: dict[str, object], *, max_response_bytes: int = 2 * 1024 * 1024
+        ) -> dict[str, object]:
+            if self.client.approvals is not None:
+                retained = await self.client.approvals.reopen_download(
+                    UUID(invocation_id),
+                    WorkspaceRequest(
+                        "gmail", "get_message", grant, workspace_target_key(grant, args)
+                    ),
+                )
+                if retained is not None:
+                    await before_send()
+                    return retained
+            return await self.client.call(
+                "gmail",
+                "get_message",
+                args,
+                grant_id=grant,
+                invocation_id=invocation_id,
+                before_send=before_send,
+                max_response_bytes=max_response_bytes,
+            )
+
         if direct:
             if not self.gmail_attachments:
                 raise WorkspaceError("scope_missing")
@@ -1905,7 +1944,7 @@ def workspace_read_families(
                 GOOGLE_INPUT_BYTES,
                 GOOGLE_OUTPUT_BYTES,
                 WORKSPACE_READ_ATTEMPTS,
-                provider_seconds + HUMAN_WAIT_SECONDS,
+                provider_seconds,
             ),
         )
 

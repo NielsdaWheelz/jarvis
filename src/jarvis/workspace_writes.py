@@ -38,6 +38,7 @@ from jarvis.workspace_catalog import (
 from jarvis.workspace_links import workspace_link
 from jarvis.workspace_mcp import (
     Fence,
+    WorkspaceApprovalCall,
     WorkspaceError,
     WorkspaceMcpClient,
     workspace_attempts,
@@ -88,6 +89,7 @@ class _DraftExchange:
     account: str
     invocation: str
     fence: Fence
+    offer_approval: bool = True
 
     async def call(
         self,
@@ -125,6 +127,7 @@ class _DraftExchange:
                 max_response_bytes=GMAIL_WRITE_POLICY.raw_bytes
                 if raw
                 else GMAIL_WRITE_POLICY.metadata_bytes,
+                offer_approval=self.offer_approval,
             )
         except WorkspaceError as exc:
             if not write and exc.kind == "uncertain":
@@ -331,6 +334,38 @@ class WorkspaceWrites:
         self._files = mail_files
         self._editor_stamp = editor_stamp
 
+    async def recheck_approval(
+        self, frozen: FrozenWorkspaceWrite, call: WorkspaceApprovalCall, fence: Fence
+    ) -> None:
+        effect = frozen.effect
+        request = call.request
+        if (frozen.grant_id, frozen.account) != (request.grant_id, call.account):
+            raise WorkspaceError("grant_unavailable", known_no_effect=True)
+        if isinstance(effect, FrozenCatalogWrite):
+            if (effect.product, effect.name, require_native_route(effect)) == (
+                request.product,
+                request.operation,
+                call.arguments,
+            ):
+                return
+        elif isinstance(effect, FrozenCompose) and (
+            request.product,
+            request.operation,
+        ) == ("gmail", "create_draft"):
+            await self._check_reply_parent(
+                _DraftExchange(
+                    self._client,
+                    frozen.grant_id,
+                    frozen.account,
+                    str(call.invocation),
+                    fence,
+                    offer_approval=False,
+                ),
+                effect,
+            )
+            return
+        raise WorkspaceError("approval_target_changed", known_no_effect=True)
+
     async def prepare(
         self,
         tool: str,
@@ -458,17 +493,63 @@ class WorkspaceWrites:
             receipt = await _record_ack(receipt, record_ack)
             if receipt.reason != "readback_pending":
                 return receipt
-            try:
-                return await self._verify(io, effect, receipt, capture_draft)
-            except (Exception, asyncio.CancelledError) as exc:
-                # The acknowledgement is durable even if readback is unavailable.
-                failure = (
-                    exc
-                    if isinstance(exc, WorkspaceError)
-                    and re.fullmatch(r"[a-z][a-z0-9_]{0,95}", exc.kind)
-                    else WorkspaceError("readback_unavailable")
-                )
-                return receipt.with_readback(failure.kind)
+            return await self._readback(io, effect, receipt, capture_draft)
+
+    async def approval_draft_receipt(
+        self,
+        frozen: FrozenWorkspaceWrite,
+        call: WorkspaceApprovalCall,
+        response: Obj,
+        fence: Fence,
+    ) -> Obj:
+        effect = frozen.effect
+        if not isinstance(effect, FrozenCompose) or (
+            call.request.product,
+            call.request.operation,
+            call.request.grant_id,
+            call.account,
+        ) != ("gmail", "create_draft", frozen.grant_id, frozen.account):
+            raise WorkspaceError("approval_target_changed")
+        receipt = self._create_receipt(frozen, effect, response)
+        fields: Obj = {}
+
+        def capture(snapshot: DraftSnapshot) -> None:
+            fields["draft_revision"] = snapshot.model_dump(mode="json")
+
+        io = _DraftExchange(
+            self._client,
+            frozen.grant_id,
+            frozen.account,
+            str(call.invocation),
+            fence,
+            offer_approval=False,
+        )
+        with workspace_attempts(
+            GMAIL_WRITE_POLICY.max_attempts,
+            seconds=GMAIL_WRITE_POLICY.operation_seconds,
+        ):
+            receipt = await self._readback(io, effect, receipt, capture)
+        fields["draft_receipt"] = receipt.model_dump(mode="json")
+        return fields
+
+    async def _readback(
+        self,
+        io: _DraftExchange,
+        effect: FrozenCompose,
+        receipt: DraftWriteReceipt,
+        capture_draft: Callable[[DraftSnapshot], None] | None,
+    ) -> DraftWriteReceipt:
+        try:
+            return await self._verify(io, effect, receipt, capture_draft)
+        except (Exception, asyncio.CancelledError) as exc:
+            # The acknowledgement is durable even if readback is unavailable.
+            reason = (
+                exc.kind
+                if isinstance(exc, WorkspaceError)
+                and re.fullmatch(r"[a-z][a-z0-9_]{0,95}", exc.kind)
+                else "readback_unavailable"
+            )
+            return receipt.with_readback(reason)
 
     async def _verify(
         self,
@@ -530,21 +611,15 @@ class WorkspaceWrites:
             args["replyToMessageId"] = reply.parent_message_id
 
         async def fresh() -> None:
-            if reply is None:
-                return
-            parent = await _parent(io, reply.thread_id, reply.parent_message_id)
-            if (
-                parent.rfc_id != reply.parent_rfc822_message_id
-                or parent.references != effect.references
-                or not reply_subject_matches(content.subject, parent.subject)
-                or (
-                    _digest(parent.quote.encode()) if parent.quote is not None else None
-                )
-                != effect.quote_digest
-            ):
-                raise WorkspaceError("reply_parent_changed")
+            await self._check_reply_parent(io, effect)
 
         result = await io.call("create_draft", args, preflight=fresh, write=True)
+        return self._create_receipt(frozen, effect, result)
+
+    @staticmethod
+    def _create_receipt(
+        frozen: FrozenWorkspaceWrite, effect: FrozenCompose, result: Obj
+    ) -> DraftWriteReceipt:
         try:
             did = provider_id(result, "id")
             mid = provider_id(result, "messageId") if "messageId" in result else None
@@ -571,10 +646,26 @@ class WorkspaceWrites:
             new_digest=None,
             new_thread_id=thread,
             new_link=workspace_link(
-                result.get("viewUrl"), "gmail", mid, account=io.account
+                result.get("viewUrl"), "gmail", mid, account=frozen.account
             )
             if mid
             else None,
             files=effect.files,
             generated_quote=None,
         )
+
+    async def _check_reply_parent(
+        self, io: _DraftExchange, effect: FrozenCompose
+    ) -> None:
+        reply = effect.content.reply_to
+        if reply is None:
+            return
+        parent = await _parent(io, reply.thread_id, reply.parent_message_id)
+        if (
+            parent.rfc_id != reply.parent_rfc822_message_id
+            or parent.references != effect.references
+            or not reply_subject_matches(effect.content.subject, parent.subject)
+            or (_digest(parent.quote.encode()) if parent.quote is not None else None)
+            != effect.quote_digest
+        ):
+            raise WorkspaceError("reply_parent_changed", known_no_effect=True)

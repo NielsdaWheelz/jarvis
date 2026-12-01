@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import hmac
 import logging
-import secrets
-from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -44,7 +41,7 @@ class SendReview(ClosedModel):
 
 
 class SendChoice(ClosedModel):
-    choice: Literal["approve"]
+    choice: Literal["approve", "cancel"]
 
 
 type FileParts = tuple[tuple[MailFile, bytes], ...]
@@ -188,7 +185,6 @@ class MailEditor:
         self.database = database
         self.google = google
         self.epoch = epoch
-        self._approval_key = secrets.token_bytes(32)
         self._accepting = False
         self._tasks: dict[asyncio.Task[Reply], UUID | None] = {}
 
@@ -252,7 +248,9 @@ class MailEditor:
 
     async def current(self, target: EditableDraft) -> Payload:
         grant = self._grant(target)
-        row = await self._readrow(target)
+        return await self._draft(target, grant, await self._readrow(target))
+
+    async def _draft(self, target: EditableDraft, grant: UUID, row: Payload) -> Payload:
         if row["state"] in ("sent", "send_unknown", "entered"):
             return {**_receipt(row)[1], "account": target.account}
         live = await self._observe(target, grant, row)
@@ -308,17 +306,33 @@ class MailEditor:
             raise EditorFailure(409 if row["generation"] else 404, "operation_expired")
         return _receipt(row)
 
-    def _approval_signature(self, target: EditableDraft, value: str) -> str:
-        return hmac.digest(
-            self._approval_key,
-            canonical_json_bytes(
-                (str(target.epoch), target.google_sub, target.draft_id, value)
-            ),
-            "sha256",
-        ).hex()
+    @staticmethod
+    def _review_card(draft: Payload, identifier: str) -> Payload:
+        return {
+            "draft": draft,
+            "approval": {
+                "id": identifier,
+                "operation_id": identifier,
+                "prompt": "send this email?",
+                "choices": [{"value": "approve", "label": "approve send"}],
+            },
+        }
+
+    async def pending_send(self, target: EditableDraft) -> Payload:
+        grant = self._grant(target)
+        row = await self._readrow(target)
+        review = row.get("send_review")
+        if review is None:
+            return {}
+        draft = await self._draft(target, grant, row)
+        if draft["state"] != "ready" or draft["version"] != review["version"]:
+            return {}
+        return self._review_card(draft, review["id"])
 
     async def review_send(self, target: EditableDraft, review: SendReview) -> Payload:
-        draft = await self.current(target)
+        grant = self._grant(target)
+        row = await self._readrow(target)
+        draft = await self._draft(target, grant, row)
         addressed = any(draft.get(field) for field in ("to", "cc", "bcc"))
         if review.version == "as_drafted":
             if draft["state"] != "ready" or not draft["as_drafted"] or not addressed:
@@ -327,34 +341,46 @@ class MailEditor:
             raise EditorFailure(409, "stale_version")
         if not addressed:
             raise EditorFailure(422, "invalid_envelope")
-        identifier = uuid4()
-        expires = int((datetime.now(UTC) + timedelta(minutes=5)).timestamp())
-        value = f"{identifier}.{draft['version']}.{expires}"
-        return {
-            "draft": draft,
-            "approval": {
-                "id": f"{value}.{self._approval_signature(target, value)}",
-                "operation_id": str(identifier),
-                "prompt": "send this email?",
-                "choices": [{"value": "approve", "label": "approve send"}],
-                "expires_at": datetime.fromtimestamp(expires, UTC).isoformat(),
-            },
-        }
-
-    async def approve_send(self, target: EditableDraft, token: str) -> Reply:
-        value, _, signature = token.rpartition(".")
-        if (
-            len(signature) != 64
-            or not signature.isascii()
-            or not hmac.compare_digest(
-                signature, self._approval_signature(target, value)
+        async with self.database.begin() as conn:
+            await conn.execute(
+                insert(operation)
+                .values(google_sub=target.google_sub, draft_id=target.draft_id)
+                .on_conflict_do_nothing()
             )
-        ):
+            locked = await _row(conn, target, lock=True)
+            if (locked["generation"], locked["state"]) != (
+                row["generation"],
+                row["state"],
+            ):
+                raise EditorFailure(409, "stale_version")
+            pending = locked.get("send_review")
+            if pending is None or pending["version"] != draft["version"]:
+                pending = {"id": str(uuid4()), "version": draft["version"]}
+                await conn.execute(
+                    update(operation).where(_key(target)).values(send_review=pending)
+                )
+        return self._review_card(draft, pending["id"])
+
+    async def cancel_send(self, target: EditableDraft, identifier: UUID) -> None:
+        self._grant(target)
+        async with self.database.begin() as conn:
+            row = await _row(conn, target, lock=True)
+            review = row.get("send_review")
+            if review is None or review["id"] != str(identifier):
+                raise EditorFailure(409, "invalid_approval")
+            await conn.execute(
+                update(operation).where(_key(target)).values(send_review=None)
+            )
+
+    async def approve_send(self, target: EditableDraft, identifier: UUID) -> Reply:
+        self._grant(target)
+        row = await self._readrow(target)
+        if row["operation_id"] == identifier and row["kind"] == "send":
+            return _receipt(row)
+        pending = row.get("send_review")
+        if pending is None or pending["id"] != str(identifier):
             raise EditorFailure(409, "invalid_approval")
-        operation_id, version, expires = value.split(".")
-        if datetime.now(UTC).timestamp() >= int(expires):
-            raise EditorFailure(410, "approval_expired")
-        return await self._run(target, UUID(operation_id), version, None, ())
+        return await self._run(target, identifier, pending["version"], None, ())
 
     async def submit(
         self,
@@ -420,7 +446,15 @@ class MailEditor:
         replay = _prior(row, identifier, digest)
         if replay is not None:
             return replay
-        live = await self.google.read(target, grant)
+        try:
+            live = await self.google.read(target, grant)
+        except MailError:
+            if cmd is None:
+                # A concurrent approval of this review may already have sent the draft.
+                replay = _prior(await self._readrow(target), identifier, digest)
+                if replay is not None:
+                    return replay
+            raise
         if base != _version(target, grant, row["generation"], live):
             raise EditorFailure(409, "stale_version")
         parts: list[tuple[MailFile, bytes]] = []
@@ -452,6 +486,11 @@ class MailEditor:
                 replay = _prior(locked, identifier, digest)
                 if replay is not None:
                     return replay
+                if cmd is None and locked.get("send_review") != {
+                    "id": str(identifier),
+                    "version": base,
+                }:
+                    raise EditorFailure(409, "invalid_approval")
                 self._require_current(target, grant, live)
                 if locked["generation"] != row["generation"]:
                     raise EditorFailure(409, "stale_version")
@@ -461,6 +500,7 @@ class MailEditor:
                     .where(_key(target))
                     .values(
                         generation=generation,
+                        send_review=None,
                         operation_id=identifier,
                         kind=prepared.kind,
                         request_digest=digest,

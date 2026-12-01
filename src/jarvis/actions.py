@@ -80,6 +80,7 @@ from jarvis.db import (
     native_tool_admission_open,
     proven_native_delivery,
     workspace_action_grant,
+    workspace_approval,
     workspace_grant_subject,
 )
 from jarvis.delegation import delegation_evidence
@@ -335,6 +336,50 @@ class ActionStore:
                     raise ActionPersistenceDefect(
                         "workspace action lacks its issuing grant"
                     )
+                approval = workspace_approval.c
+                prior_effect = action.c.execution_contract["workspace"]["effect"]
+                unfinished_approval = (
+                    select(approval.id)
+                    .join(
+                        native_invocation,
+                        native_invocation.c.id == approval.invocation_id,
+                    )
+                    .where(
+                        native_invocation.c.action_id == action.c.id,
+                        approval.scope == scope,
+                        or_(
+                            and_(
+                                action.c.tool_name == "workspace.write",
+                                approval.product == prior_effect["product"].as_string(),
+                                approval.operation == prior_effect["name"].as_string(),
+                            ),
+                            and_(
+                                action.c.tool_name == "gmail.create_draft",
+                                approval.product == "gmail",
+                                approval.operation == "create_draft",
+                            ),
+                        ),
+                        or_(
+                            and_(
+                                approval.state.in_(("offered", "approved")),
+                                approval.grant_id == workspace_grant.grant_id,
+                            ),
+                            approval.state == "sending",
+                            and_(
+                                approval.result["status"].as_string() == "failed",
+                                approval.result["known_no_effect"]
+                                .as_boolean()
+                                .is_not(True),
+                            ),
+                        ),
+                    )
+                    .exists()
+                )
+                unsettled = action.c.status.in_(("queued", "executing", "uncertain"))
+                if route_owner == "main":
+                    unsettled = unsettled & (
+                        message.c.route_owner == "antigravity_personal"
+                    )
                 candidates = (
                     await connection.execute(
                         select(action, workspace_grant_subject.c.subject)
@@ -346,7 +391,7 @@ class ActionStore:
                         )
                         .where(
                             message.c.source_conversation_id == scope,
-                            action.c.status.in_(("queued", "executing", "uncertain")),
+                            or_(unsettled, unfinished_approval),
                             action.c.execution_contract["workspace"]["grant_id"]
                             .as_string()
                             .is_not(None),
@@ -354,11 +399,6 @@ class ActionStore:
                                 workspace_grant_subject.c.subject.is_(None),
                                 workspace_grant_subject.c.subject
                                 == workspace_grant.subject,
-                            ),
-                            *(
-                                (message.c.route_owner == "antigravity_personal",)
-                                if route_owner == "main"
-                                else ()
                             ),
                         )
                     )
@@ -631,6 +671,51 @@ class ActionStore:
                     completed_at=datetime.now(UTC),
                     result={"type": "Success", "value": stored.result["value"]},
                 )
+            frozen = stored.current_execution_contract.workspace
+            assert frozen is not None
+            effect = frozen.effect
+            operation = (
+                (effect.product, effect.name)
+                if isinstance(effect, FrozenCatalogWrite)
+                else ("gmail", "create_draft")
+                if isinstance(effect, FrozenCompose)
+                else None
+            )
+            if operation is not None:
+                product, name = operation
+                approval = workspace_approval.c
+                offer = await connection.scalar(
+                    select(approval.id)
+                    .join(
+                        native_invocation,
+                        native_invocation.c.id == approval.invocation_id,
+                    )
+                    .where(
+                        native_invocation.c.action_id == action_id,
+                        approval.origin_id == stored.origin_message_id,
+                        approval.grant_id == frozen.grant_id,
+                        approval.product == product,
+                        approval.operation == name,
+                    )
+                    .limit(1)
+                )
+                if offer is not None:
+                    failure = GoogleWriteFailure(
+                        code="approval_pending",
+                        known_no_effect=True,
+                        service=product,
+                        operation=name,
+                    )
+                    return await _update_action(
+                        connection,
+                        stored,
+                        status="failed",
+                        completed_at=datetime.now(UTC),
+                        result={
+                            "type": "Failure",
+                            "error": failure.model_dump(mode="json", exclude_none=True),
+                        },
+                    )
             return await _update_action(
                 connection,
                 stored,

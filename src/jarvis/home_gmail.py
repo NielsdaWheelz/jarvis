@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable
 from html import escape
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
@@ -45,6 +45,7 @@ def mount_gmail_files(
         mail, observed = receipt
         if request.method == "GET":
             name = escape(observed.name)
+            download_id = uuid5(invocation_id, f"{grant.grant_id}:{observed.sha256}")
             return HTMLResponse(
                 '<!doctype html><html lang="en"><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -52,7 +53,8 @@ def mount_gmail_files(
                 '<script type="module" src="/static/home/gmail-download.js"></script>'
                 f'<title>{name}</title><body id="gmail-download"><main><h1>{name}</h1>'
                 f"<p>gmail attachment · {observed.size:,} bytes</p>"
-                '<form method="post"><button disabled>download from gmail</button>'
+                f'<form method="post" data-invocation="{download_id}">'
+                "<button disabled>download from gmail</button>"
                 "</form>"
                 "<noscript>enable javascript to download this file.</noscript>"
                 '<section id="workspace-approval" aria-live="polite" hidden></section>'
@@ -86,6 +88,8 @@ def mount_gmail_files(
                 )
             await current()
         except WorkspaceError as exc:
+            if exc.kind == "approval_pending":
+                return Response(status_code=202)
             if exc.kind in {"grant_unavailable", "not_found"}:
                 raise HTTPException(404, "gmail file unavailable") from None
             if exc.kind == "source_changed":
@@ -101,9 +105,7 @@ def mount_gmail_files(
                 "scope_missing": 403,
                 "policy_block": 403,
                 "denied": 403,
-                "approval_busy": 409,
                 "cancelled": 409,
-                "consent_expired": 410,
                 "rate_limited": 429,
                 "temporary": 503,
             }.get(exc.kind, 502)

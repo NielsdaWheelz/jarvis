@@ -104,5 +104,8 @@ def create_engine(database_url: str, *, memory_reads: int = 0) -> AsyncEngine:
             },
         }
     return create_async_engine(
-        normalize_database_url(database_url), pool_pre_ping=True, **options
+        normalize_database_url(database_url),
+        pool_pre_ping=True,
+        hide_parameters=True,
+        **options,
     )

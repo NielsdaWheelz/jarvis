@@ -8,9 +8,11 @@ from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.actions import ActionPersistenceDefect, StoredAction, recorded_action
+from jarvis.db import native_invocation, workspace_approval
 from jarvis.gmail_drafts import (
     VerifiedDraft,
     content_digest,
@@ -78,7 +80,47 @@ async def read_verified_compose(
     stored = await recorded_action(connection, action_id)
     if stored is None:
         raise ActionPersistenceDefect("saved draft action disappeared")
-    return verified_compose(stored)
+    if (
+        stored.tool_name != "gmail.create_draft"
+        or stored.status != "failed"
+        or stored.execution_contract.implementation_revision
+        not in WORKSPACE_MAIL_SNAPSHOT_REVISIONS
+    ):
+        return verified_compose(stored)
+    match stored.result:
+        case {"type": "Failure", "error": {"code": "approval_pending"}}:
+            pass
+        case _:
+            return None
+    frozen = stored.workspace_effect
+    if frozen is None:
+        return None
+    approval = workspace_approval.c
+    invocation = native_invocation.c
+    result = (
+        await connection.execute(
+            select(approval.result["draft_receipt"], approval.result["draft_revision"])
+            .join(native_invocation, invocation.id == approval.invocation_id)
+            .where(
+                invocation.action_id == stored.id,
+                invocation.tool_id == stored.tool_name,
+                invocation.validation == "accepted",
+                invocation.request_message_id == stored.origin_message_id,
+                approval.origin_id == stored.origin_message_id,
+                approval.grant_id == frozen.grant_id,
+                approval.account == frozen.account,
+                approval.product == "gmail",
+                approval.operation == "create_draft",
+                approval.state == "finished",
+                approval.result["status"].as_string() == "complete",
+                approval.result["draft_receipt"]["verification"].as_string()
+                == "verified",
+            )
+        )
+    ).one_or_none()
+    if result is None:
+        return None
+    return _workspace_compose(stored, result[0], result[1])
 
 
 def verified_compose(stored: StoredAction) -> VerifiedCompose | None:
@@ -92,6 +134,14 @@ def verified_compose(stored: StoredAction) -> VerifiedCompose | None:
     }:
         return None
     result = stored.result or {}
+    if result.get("type") != "Success":
+        raise ActionPersistenceDefect("invalid successful compose evidence")
+    return _workspace_compose(stored, result.get("value"), result.get("draft_revision"))
+
+
+def _workspace_compose(
+    stored: StoredAction, value: object, draft_revision: object
+) -> VerifiedWorkspaceDraft | None:
     try:
         frozen = stored.workspace_effect
         if frozen is None:
@@ -101,19 +151,21 @@ def verified_compose(stored: StoredAction) -> VerifiedCompose | None:
         compose = frozen.effect
         if not isinstance(compose, FrozenCompose) or compose.tool != stored.tool_name:
             raise ValueError("wrong compose effect")
-        receipt = DraftWriteReceipt.model_validate(result.get("value"))
+        receipt = DraftWriteReceipt.model_validate(value)
         if receipt.verification != "verified":
             return None
-        if (
-            result.get("type") != "Success"
-            or (receipt.action_id, frozen.action_id) != (stored.id, stored.id)
-            or (receipt.account, receipt.grant_id, receipt.files)
-            != (frozen.account, frozen.grant_id, compose.files)
-        ):
+        if (receipt.action_id, frozen.action_id) != (stored.id, stored.id) or (
+            receipt.account,
+            receipt.grant_id,
+            receipt.files,
+        ) != (frozen.account, frozen.grant_id, compose.files):
             raise ValueError("receipt differs from frozen compose")
         snapshot = None
-        if revision in WORKSPACE_MAIL_SNAPSHOT_REVISIONS:
-            snapshot = DraftSnapshot.model_validate(result.get("draft_revision"))
+        if (
+            stored.execution_contract.implementation_revision
+            in WORKSPACE_MAIL_SNAPSHOT_REVISIONS
+        ):
+            snapshot = DraftSnapshot.model_validate(draft_revision)
             if not compose.matches_snapshot(snapshot, receipt):
                 raise ValueError("snapshot differs from verified compose")
         return VerifiedWorkspaceDraft(receipt, compose, snapshot)
@@ -137,12 +189,15 @@ def unavailable_revision() -> Record:
     }
 
 
-def inspect_revision(stored: StoredAction, *, saved: bool) -> Record:
+def inspect_revision(
+    stored: StoredAction, *, saved: bool, verified: VerifiedCompose | None = None
+) -> Record:
     observed_at: datetime | None = None
     omission = None
     quote = None
     if saved:
-        verified = verified_compose(stored)
+        if verified is None:
+            verified = verified_compose(stored)
         if verified is None:
             raise ActionPersistenceDefect(
                 "linked saved draft lacks its verified receipt"

@@ -157,18 +157,17 @@ internal data class NativePermission(
 
 internal data class WorkspaceApproval(
     val id: String, val product: String, val account: String, val operation: String, val prompt: String,
-    val choices: List<Pair<String, String>>, val expires: Instant,
+    val choices: List<Pair<String, String>>,
 ) {
     constructor(value: JSONObject) : this(
         value.getString("id"), value.getString("product"), value.getString("account"), value.getString("operation"), value.getString("prompt"),
         value.getJSONArray("choices").objects().map { it.getString("value") to it.getString("label") },
-        Instant.parse(value.getString("expires_at")),
     )
 }
 
 internal class ChatPage(page: JSONObject) {
     val permission = page.optJSONObject("permission")?.let(::NativePermission)
-    val workspaceApproval = page.optJSONObject("workspace_approval")?.let(::WorkspaceApproval)
+    val workspaceApprovals = page.objects("workspace_approvals").map(::WorkspaceApproval)
     val agyQueued = page.optBoolean("agy_queued")
     val projectsVisible = page.optBoolean("visible_message_projection")
     val messages = page.objects("items").map(::ChatMessage)
@@ -228,10 +227,13 @@ internal class ChatHistory(
         private set
     var answering by mutableStateOf<NativePermission?>(null)
         private set
-    var workspaceApproval by mutableStateOf<WorkspaceApproval?>(null)
+    var workspaceApprovals by mutableStateOf(emptyList<WorkspaceApproval>())
         private set
-    var answeringWorkspace by mutableStateOf<WorkspaceApproval?>(null)
+    private val answeringWorkspace = mutableStateMapOf<String, Unit>()
+    var workspaceApprovalStatus by mutableStateOf<String?>(null)
         private set
+
+    fun isAnsweringWorkspace(id: String) = id in answeringWorkspace
     var agyQueued by mutableStateOf(false)
         private set
     var earlierRead by mutableStateOf(ReadState<ChatRead>())
@@ -344,7 +346,7 @@ internal class ChatHistory(
             val previous = rows
             val retainedEdge = previous.firstOrNull()?.stamp
             val head = page(null)
-            workspaceApproval = head.workspaceApproval
+            workspaceApprovals = head.workspaceApprovals
             val headIds = head.messages.map { it.id }
             val reloadRetained = revisit ||
                 head.newTotal < (newIds - headIds.toSet() + head.new).size
@@ -452,18 +454,36 @@ internal class ChatHistory(
         }
     }
 
-    suspend fun chooseWorkspaceApproval(request: WorkspaceApproval, choice: String?) {
-        if (workspaceApproval != request || answeringWorkspace == request) return
+    suspend fun chooseWorkspaceApproval(
+        request: WorkspaceApproval, choice: String?, page: suspend (String?) -> ChatPage,
+    ) {
+        if (request !in workspaceApprovals || request.id in answeringWorkspace) return
         val epoch = authorizationEpoch
-        answeringWorkspace = request
+        answeringWorkspace[request.id] = Unit
         try {
-            api.chooseWorkspaceApproval(request.id, choice)
-            reads.withLock { if (workspaceApproval == request && authorizationEpoch == epoch) workspaceApproval = null }
-        } catch (error: IOException) {
-            if (error !is SignInRequired && error !is ViewerUpdateRequired) throw error
-            reads.withLock { if (authorizationEpoch == epoch) loseAuthority(error) }
+            val queued = try {
+                api.chooseWorkspaceApproval(request.id, choice)
+            } catch (error: IOException) {
+                if (error is SignInRequired || error is ViewerUpdateRequired) {
+                    reads.withLock { if (authorizationEpoch == epoch) loseAuthority(error) }
+                    return
+                }
+                null
+            }
+            val current = reads.withLock {
+                if (authorizationEpoch != epoch) return@withLock false
+                if (queued != null) workspaceApprovals = workspaceApprovals.filterNot { it.id == request.id }
+                val status = when (queued) {
+                    true -> "choice queued."
+                    false -> "this request has closed. checking approvals."
+                    null -> "couldn’t confirm your choice. checking whether the request is still open."
+                }
+                workspaceApprovalStatus = "${request.product} · ${request.operation} · $status"
+                true
+            }
+            if (current) refresh(revisit = false, page = page)
         } finally {
-            if (answeringWorkspace == request) answeringWorkspace = null
+            if (authorizationEpoch == epoch) answeringWorkspace.remove(request.id)
         }
     }
 
@@ -503,7 +523,9 @@ internal class ChatHistory(
         val newLoss = !latest.authorityLost || received || rows.isNotEmpty()
         latest.reject(error)
         permission = null
-        workspaceApproval = null
+        workspaceApprovals = emptyList()
+        answeringWorkspace.clear()
+        workspaceApprovalStatus = null
         agyQueued = false
         authorizationEpoch++
         reports.reset()

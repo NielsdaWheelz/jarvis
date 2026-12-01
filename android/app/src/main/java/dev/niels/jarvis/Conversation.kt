@@ -38,6 +38,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -390,15 +391,15 @@ internal fun Conversation(
                 problem?.let { BasicText(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, type.murmur) }
             }
         }
-        if (uncovered) history.workspaceApproval?.let { request ->
-            var problem by remember(request.id) { mutableStateOf<String?>(null) }
-            WorkspaceApprovalForm(request, history.answeringWorkspace != request, problem) { choice ->
-                scope.launch {
-                    problem = null
-                    try {
-                        history.chooseWorkspaceApproval(request, choice)
-                    } catch (_: IOException) {
-                        problem = "couldn’t confirm your choice."
+        if (uncovered && (history.workspaceApprovals.isNotEmpty() || history.workspaceApprovalStatus != null)) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)) {
+                history.workspaceApprovalStatus?.let {
+                    BasicText(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, type.murmur)
+                }
+                for (request in history.workspaceApprovals) key(request.id) {
+                    WorkspaceApprovalForm(request, !history.isAnsweringWorkspace(request.id)) { choice ->
+                        scope.launch { history.chooseWorkspaceApproval(request, choice, readPage) }
                     }
                 }
             }
@@ -470,14 +471,12 @@ internal fun Conversation(
 }
 
 @Composable
-internal fun WorkspaceApprovalForm(request: WorkspaceApproval, enabled: Boolean, problem: String?, choose: (String?) -> Unit) {
-    Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState())
-        .padding(horizontal = 24.dp, vertical = 8.dp)) {
+private fun WorkspaceApprovalForm(request: WorkspaceApproval, enabled: Boolean, choose: (String?) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         BasicText(request.prompt, style = type.body)
-        BasicText("google · ${request.product} · ${request.account} · ${request.operation} · respond by ${at(request.expires)}", style = type.murmur)
+        BasicText("google · ${request.product} · ${request.account} · ${request.operation}", style = type.murmur)
         for ((value, label) in request.choices) WordButton(label, { choose(value) }, enabled = enabled)
         WordButton("cancel", { choose(null) }, enabled = enabled)
-        problem?.let { BasicText(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, type.murmur) }
     }
 }
 

@@ -13,7 +13,7 @@ from uuid import UUID, uuid4, uuid5
 from llm_agent_kernel import NativeDefect
 from llm_tools import canonical_json_bytes
 from pydantic import ValidationError
-from sqlalchemy import RowMapping, bindparam, func, select, update
+from sqlalchemy import RowMapping, String, bindparam, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.selectable import CTE
@@ -27,6 +27,7 @@ from jarvis.db import (
     native_invocation,
     proven_native_delivery,
     work,
+    workspace_approval,
 )
 from jarvis.home_notices import enqueue_notice
 from jarvis.home_pages import DEFAULT_EXPORT, HomePages
@@ -274,6 +275,31 @@ async def _draft_result_home(
     if not named:
         return None
     ancestors = _request_ancestors(scope, attempt_id, stopping)
+    approved = workspace_approval.c
+    wake = message.alias("approval_wake")
+    verified_wake = (
+        select(approved.id)
+        .select_from(workspace_approval)
+        .join(wake, wake.c.source_message_id == approved.id.cast(String))
+        .join(ancestors, ancestors.c.id == wake.c.id)
+        .where(
+            ancestors.c.input_id.in_(named),
+            wake.c.role == "host",
+            wake.c.source == "workspace_approval",
+            wake.c.source_conversation_id == scope,
+            wake.c.parent_request_id == action.c.origin_message_id,
+            approved.scope == scope,
+            approved.origin_id == action.c.origin_message_id,
+            approved.invocation_id == native_invocation.c.id,
+            approved.product == "gmail",
+            approved.operation == "create_draft",
+            approved.state == "finished",
+            approved.result["status"].as_string() == "complete",
+            approved.result["draft_receipt"]["verification"].as_string() == "verified",
+        )
+        .correlate(action, native_invocation)
+        .exists()
+    )
     rows = (
         await connection.execute(
             select(
@@ -283,13 +309,24 @@ async def _draft_result_home(
             .join(native_invocation, native_invocation.c.action_id == action.c.id)
             .join(message, message.c.id == native_invocation.c.request_message_id)
             .where(
-                native_invocation.c.attempt_id == attempt_id,
                 native_invocation.c.validation == "accepted",
                 native_invocation.c.tool_id == "gmail.create_draft",
                 action.c.origin_message_id == message.c.id,
-                action.c.execution_contract["claim_id"].as_string() == str(attempt_id),
+                action.c.execution_contract["claim_id"].as_string()
+                == native_invocation.c.attempt_id.cast(String),
                 action.c.tool_name == "gmail.create_draft",
-                action.c.status == "succeeded",
+                (
+                    (action.c.status == "succeeded")
+                    & (native_invocation.c.attempt_id == attempt_id)
+                )
+                | (
+                    (action.c.status == "failed")
+                    & (
+                        action.c.result["error"]["code"].as_string()
+                        == "approval_pending"
+                    )
+                    & verified_wake
+                ),
                 action.c.execution_contract["implementation_revision"].as_string()
                 == WORKSPACE_MAIL_IMPLEMENTATION,
                 native_invocation.c.ordinal

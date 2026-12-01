@@ -28,7 +28,7 @@ from llm_tools import (
     canonical_json_bytes,
 )
 from llm_tools.content import fit_text_chunk, projection_digest, utf8_slice
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Select, String, func, select, tuple_
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import array
@@ -46,6 +46,7 @@ from jarvis.actions import (
     recorded_action,
     recorded_actions,
     stored_action_result,
+    validate_workspace_receipt,
 )
 from jarvis.admission import JarvisOwner
 from jarvis.agent_tools import AGENT_DELEGATE_ID
@@ -55,6 +56,7 @@ from jarvis.db import (
     native_invocation,
     native_tool_admission_open,
     read_position,
+    workspace_approval,
 )
 from jarvis.delegation import delegation_evidence
 from jarvis.messages import causal_component_ids
@@ -67,13 +69,21 @@ from jarvis.read_tools import (
     text_preview,
 )
 from jarvis.work_tools import NotFound
-from jarvis.workspace_write_models import CatalogWriteReceipt
+from jarvis.workspace_catalog import CatalogRead, NativeCall, require_native_route
+from jarvis.workspace_mcp import WorkspaceError, workspace_target_key
+from jarvis.workspace_write_models import (
+    CatalogWriteReceipt,
+    FrozenCatalogWrite,
+    FrozenCompose,
+)
 
 RECEIPT_READ_ID = ToolId("receipt.read")
 RESULT_BYTES = 65_536
 type Offset = Annotated[int, Field(ge=0, le=2**53 - 1)]
 type Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-type Part = Literal["arguments", "result", "reply", "google_response"]
+type Part = Literal[
+    "arguments", "result", "reply", "google_response", "workspace_approval_result"
+]
 type Cursor = Annotated[str, Field(min_length=1, max_length=100)]
 
 
@@ -168,7 +178,9 @@ SPEC = ToolSpec[ReceiptInput, ReceiptResult, Failure](
     documentation=PromptDocument(
         "list up to 50 at a time. previews locate originals. open arguments, result "
         "or reply by byte range. google_response opens a Google write's complete "
-        "provider acknowledgement. select worker_answer by the exact job id. "
+        "provider acknowledgement. workspace_approval_result opens the latest terminal "
+        "outcome of a deferred Google approval on its original invocation. "
+        "select worker_answer by the exact job id. "
         "use the digest on continuation. counts alone "
         "establish no coverage."
     ),
@@ -494,6 +506,108 @@ def _chunk(
     )
 
 
+async def _approval_result(
+    connection: AsyncConnection,
+    scope: str,
+    component: tuple[UUID, ...],
+    row: RowMapping,
+) -> bytes | None:
+    if row["validation"] != "accepted":
+        return None
+    approval = workspace_approval.c
+    query = select(
+        approval.result["status"].as_string().label("status"),
+        approval.result["code"].as_string().label("code"),
+        approval.grant_id,
+        approval.target_key,
+    ).where(
+        approval.scope == scope,
+        approval.origin_id.in_(component),
+        approval.invocation_id == row["id"],
+        approval.state == "finished",
+        approval.result["status"].as_string() != "replaced",
+    )
+    call: NativeCall | None = None
+    stored = None
+    if row["tool_id"] == "workspace.read":
+        try:
+            call = CatalogRead.model_validate(row["arguments"])
+        except ValidationError:
+            return None
+    elif row["tool_id"] in {"workspace.write", "gmail.create_draft"}:
+        if row["action_id"] is None:
+            return None
+        stored = await recorded_action(
+            connection, row["action_id"], source_conversation_id=scope
+        )
+        frozen = stored.workspace_effect if stored is not None else None
+        if stored is None or frozen is None or frozen.action_id != stored.id:
+            return None
+        query = query.where(
+            approval.origin_id == stored.origin_message_id,
+            approval.grant_id == frozen.grant_id,
+        )
+        if (
+            isinstance(frozen.effect, FrozenCatalogWrite)
+            and row["tool_id"] == "workspace.write"
+        ):
+            call = frozen.effect
+        elif (
+            isinstance(frozen.effect, FrozenCompose)
+            and row["tool_id"] == "gmail.create_draft"
+        ):
+            query = query.where(
+                approval.product == "gmail", approval.operation == "create_draft"
+            )
+            query = query.add_columns(
+                approval.result["draft_receipt"].label("draft_receipt")
+            )
+        else:
+            return None
+    if call is not None:
+        query = query.where(
+            approval.product == call.product, approval.operation == call.name
+        )
+        query = query.add_columns(
+            approval.result["response_json"].as_string().label("response_json")
+        )
+    receipt = (
+        (
+            await connection.execute(
+                query.order_by(
+                    approval.finished_at.desc(),
+                    approval.created_at.desc(),
+                    approval.id.desc(),
+                ).limit(1)
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if receipt is None:
+        return None
+    if call is not None:
+        try:
+            target_key = workspace_target_key(
+                receipt["grant_id"], require_native_route(call)
+            )
+        except WorkspaceError:
+            return None
+        if receipt["target_key"] != target_key:
+            return None
+    result: dict[str, object] = {"status": receipt["status"]}
+    if receipt["code"] is not None:
+        result["code"] = receipt["code"]
+    if receipt["status"] == "complete":
+        if call is not None:
+            result["response"] = json.loads(receipt["response_json"])
+        elif stored is not None and receipt["draft_receipt"] is not None:
+            result["response"] = validate_workspace_receipt(
+                stored, receipt["draft_receipt"]
+            ).model_dump(mode="json")
+    return canonical_json_bytes(result)
+
+
 async def _read(
     owner: JarvisOwner, value: ReceiptInput, context: ExecutionContext
 ) -> HandlerSuccess[ReceiptResult]:
@@ -566,7 +680,9 @@ async def _read(
         )
         if row is None:
             raise DeclaredToolFailure(NotFound(), actual_attempts=0)
-        if target.part == "google_response":
+        if target.part == "workspace_approval_result":
+            content = await _approval_result(connection, owner.scope_id, component, row)
+        elif target.part == "google_response":
             content = None
             if row["tool_id"] == "workspace.write" and row["action_id"] is not None:
                 stored = await recorded_action(connection, row["action_id"])

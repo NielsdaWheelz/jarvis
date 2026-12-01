@@ -44,6 +44,7 @@ from jarvis.db import (
     native_attempt,
     native_invocation,
     read_position,
+    workspace_approval,
 )
 from jarvis.event_tools import EVENT_READ_IDS
 from jarvis.messages import causal_component_ids
@@ -330,6 +331,21 @@ class PostgresReadRecorder:
             if workspace_read:
                 access = native_read_at(lineage.position)
                 assert access is not None
+                approval = workspace_approval.c
+                recovered_approval = (
+                    select(approval.id)
+                    .where(
+                        approval.id.in_(access.approval_ids),
+                        approval.scope == lineage.permit.scope_id,
+                        approval.invocation_id == native_invocation.c.id,
+                        approval.state == "finished",
+                        approval.result["status"].as_string() == "complete",
+                        native_invocation.c.tool_id == str(binding.spec.id),
+                        native_invocation.c.proposal["arguments"]
+                        == current["proposal"]["arguments"],
+                    )
+                    .exists()
+                )
                 outstanding = await connection.scalar(
                     select(read_position.c.position)
                     .select_from(native_invocation)
@@ -345,6 +361,7 @@ class PostgresReadRecorder:
                         read_position.c.state.in_(("dispatched", "uncertain")),
                         read_position.c.contract["workspace_source_digest"].as_string()
                         == access.source_digest,
+                        ~recovered_approval,
                     )
                     .limit(1)
                 )

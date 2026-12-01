@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
 from uuid import UUID
@@ -45,9 +45,11 @@ from jarvis.workspace_catalog import catalog_reads
 from jarvis.workspace_consent import WorkspaceApprovals
 from jarvis.workspace_mcp import (
     GMAIL_ATTACHMENT_READ_SCOPE,
+    WorkspaceApprovalCall,
     WorkspaceError,
     WorkspaceMcpClient,
 )
+from jarvis.workspace_permissions import agent_read_only
 from jarvis.workspace_quota import GmailQuota
 from jarvis.workspace_reads import (
     WorkspaceReadAccess,
@@ -67,6 +69,7 @@ from jarvis.write_tools import (
 class ToolComposition:
     catalog: ToolCatalog
     workspace_approvals: WorkspaceApprovals
+    dispatch_workspace_approval: Callable[[], Awaitable[bool]]
     workspace_writes: WorkspaceWrites
     event_poller: EventPoller
     attachments: AttachmentStore
@@ -110,7 +113,14 @@ def build_tool_composition(
         spool_directory=settings.runtime_state_directory / "uploads",
         scratch_directory=settings.file_scratch_directory,
     )
-    workspace_approvals = WorkspaceApprovals.for_owner(owner.database, owner.scope_id)
+
+    def current_grant() -> UUID | None:
+        current = tokens.enrollment()
+        return None if current is None else current.grant_id
+
+    workspace_approvals = WorkspaceApprovals(
+        owner.database, owner.scope_id, current_grant
+    )
     workspace = WorkspaceMcpClient(
         google_api_http,
         credential=tokens.credential,
@@ -161,6 +171,44 @@ def build_tool_composition(
         mail_files,
         editor_stamp=draft_stamp,
     )
+
+    async def require_approval_grant(call: WorkspaceApprovalCall) -> None:
+        current = tokens.enrollment()
+        if current is None or (current.grant_id, current.account) != (
+            call.request.grant_id,
+            call.account,
+        ):
+            raise WorkspaceError("grant_unavailable", known_no_effect=True)
+
+    async def recheck_approval(
+        call: WorkspaceApprovalCall, origin: UUID | None
+    ) -> None:
+        await require_approval_grant(call)
+        if agent_read_only(call.request.product, call.request.operation) is False:
+            action = await actions.action_for_invocation(call.invocation)
+            if (
+                action is None
+                or origin != action.origin_message_id
+                or action.workspace_effect is None
+            ):
+                raise WorkspaceError("invocation_unavailable", known_no_effect=True)
+            await workspace_writes.recheck_approval(
+                action.workspace_effect, call, partial(require_approval_grant, call)
+            )
+
+    async def observe_draft(
+        call: WorkspaceApprovalCall, response: dict[str, object]
+    ) -> dict[str, object]:
+        action = await actions.action_for_invocation(call.invocation)
+        if action is None or action.workspace_effect is None:
+            return {}
+        return await workspace_writes.approval_draft_receipt(
+            action.workspace_effect,
+            call,
+            response,
+            partial(require_approval_grant, call),
+        )
+
     gmail_reads, calendar_reads, drive_reads = workspace_read_families(google_read)
     native_reads = catalog_reads(workspace, google_read.grant_id, workspace_access)
     maps = MapsReadConnector(
@@ -220,6 +268,9 @@ def build_tool_composition(
     return ToolComposition(
         catalog,
         workspace_approvals,
+        partial(
+            workspace_approvals.run_one, workspace, recheck_approval, observe_draft
+        ),
         workspace_writes,
         event_poller,
         attachments,

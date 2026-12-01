@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import mmap
 import re
 import tempfile
@@ -55,7 +56,6 @@ Product = Literal["gmail", "calendar", "drive", "docs", "sheets"]
 Obj = dict[str, object]
 Fence = Callable[[], Awaitable[None]]
 DriveScratch = Callable[[int], AbstractAsyncContextManager[Path]]
-HUMAN_WAIT_SECONDS = 300
 PROTOCOL_VERSION = "2026-07-28"
 _ORIGINS: dict[Product, str] = {
     "gmail": "https://gmailmcp.googleapis.com/mcp/v1",
@@ -371,13 +371,13 @@ def _safe_prompt(value: object, *, limit: int) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class _Form:
+class WorkspaceApprovalForm:
     prompt: str
     choices: tuple[tuple[str, str], ...]
-    state: str = field(repr=False)
+    state: str | None = field(repr=False)
 
     @classmethod
-    def parse(cls, result: Obj, token: str) -> _Form:
+    def parse(cls, result: Obj, token: str) -> WorkspaceApprovalForm:
         requests = _obj(result["inputRequests"])
         if requests.keys() != {"approval_choice"}:
             raise ValueError("unsupported requests")
@@ -414,7 +414,11 @@ class _Form:
             for value, label in zip(values, labels, strict=True)
         )
         state = result.get("requestState")
-        if not isinstance(state, str) or not 0 < len(state.encode()) <= 32768:
+        if (
+            not isinstance(state, str)
+            or not 0 < len(state.encode()) <= 32768
+            or token in state
+        ):
             raise ValueError("invalid request state")
         prompt = f"{prompt}\n\n{question}"
         if any(
@@ -423,6 +427,25 @@ class _Form:
         ):
             raise ValueError("unsafe approval prompt")
         return cls(prompt, choices, state)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceApprovalCall:
+    request: WorkspaceRequest
+    invocation: UUID
+    account: str
+    schema_pin: str
+    arguments: Obj = field(repr=False)
+    form: WorkspaceApprovalForm = field(repr=False)
+    max_response_bytes: int
+    download_limit: int | None
+    pinned: bool
+
+
+class WorkspaceApprovalRequired(Exception):
+    def __init__(self, call: WorkspaceApprovalCall):
+        super().__init__("google requires another approval")
+        self.call = call
 
 
 def _decode(data: bytes | bytearray | str) -> Obj:
@@ -434,7 +457,17 @@ def _decode(data: bytes | bytearray | str) -> Obj:
             result[key] = value
         return result
 
-    return _obj(json.loads(data, object_pairs_hook=distinct))
+    def finite(value: str) -> float:
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("non-finite json number")
+        return number
+
+    return _obj(
+        json.loads(
+            data, object_pairs_hook=distinct, parse_float=finite, parse_constant=finite
+        )
+    )
 
 
 def _wire_result(body: bytearray, mime: str, id: str) -> Obj:
@@ -951,8 +984,6 @@ class WorkspaceMcpClient:
     def _invalidate_products(
         self, grant_id: UUID, products: frozenset[Product]
     ) -> None:
-        if self.approvals is not None:
-            self.approvals.invalidate(grant_id, products)
         for product in products:
             key = (product, grant_id)
             for task in self._reading.get(key, ()):
@@ -1570,6 +1601,7 @@ class WorkspaceMcpClient:
         before_send: Fence | None = None,
         max_response_bytes: int = _METADATA_BYTES,
         download: tuple[BinaryIO, int] | None = None,
+        offer_approval: bool = True,
     ) -> Obj:
         """Typed readers and effects require their qualified wire contract."""
         return await self._call(
@@ -1584,6 +1616,7 @@ class WorkspaceMcpClient:
             arrival=arrival,
             download=download,
             pinned=True,
+            offer_approval=offer_approval,
         )
 
     async def _call(
@@ -1600,6 +1633,8 @@ class WorkspaceMcpClient:
         arrival: bool,
         download: tuple[BinaryIO, int] | None,
         pinned: bool,
+        continuation: tuple[WorkspaceApprovalCall, str] | None = None,
+        offer_approval: bool = True,
     ) -> Obj:
         request = WorkspaceRequest(
             product,
@@ -1640,7 +1675,9 @@ class WorkspaceMcpClient:
             if len(encoded) > _MAX_REQUEST_BYTES or max_response_bytes <= 0:
                 raise WorkspaceError("unsupported", known_no_effect=True)
             args = _decode(encoded)
-            interactive = self.approvals is not None and not arrival
+            interactive = (
+                self.approvals is not None or continuation is not None
+            ) and not arrival
             try:
                 spec = (await self._tools(product, grant_id, interactive)).get(tool)
             except WorkspaceError as error:
@@ -1664,12 +1701,31 @@ class WorkspaceMcpClient:
             params: Obj = {"name": tool, "arguments": args}
             rejected = None
             refreshed = False
-            declined = False
-            consent_rounds = 0
-            human_remaining = float(HUMAN_WAIT_SECONDS)
+            if continuation is not None:
+                approved, choice = continuation
+                if (
+                    request != approved.request
+                    or _schema_pin(spec) != approved.schema_pin
+                ):
+                    raise WorkspaceError(
+                        "approval_target_changed", known_no_effect=True
+                    )
+                if approved.form.state is not None:
+                    params["requestState"] = approved.form.state
+                    params["inputResponses"] = {
+                        "approval_choice": {
+                            "action": "accept",
+                            "content": {"approval_choice": choice},
+                        }
+                    }
             while True:
                 self._check(grant_id, generation)
                 credential = await self._credential(grant_id, rejected)
+                if (
+                    continuation is not None
+                    and credential.account != continuation[0].account
+                ):
+                    raise WorkspaceError("grant_unavailable", known_no_effect=True)
                 scope = _TOOL_SCOPES[product].get(tool)
                 if (scope and _SCOPE_PREFIX + scope not in credential.scopes) or (
                     not _service_scope(product, credential.scopes, write=write)
@@ -1728,7 +1784,7 @@ class WorkspaceMcpClient:
                             await self._credential(grant_id, rejected)
                         except WorkspaceError:
                             pass
-                    if write or refreshed:
+                    if write or refreshed or continuation is not None:
                         error = WorkspaceError(
                             "grant_unavailable", known_no_effect=True
                         )
@@ -1736,50 +1792,43 @@ class WorkspaceMcpClient:
                         raise error from None
                     refreshed = True
                     continue
-                rejected = None
-                if declined:
+                if continuation is not None and continuation[1] == "DENY_ONCE":
                     if result.get("resultType") == "input_required":
                         raise WorkspaceError("denied", known_no_effect=True)
-                    # A successful result contradicts the negative bound response.
                     raise WorkspaceError("uncertain" if write else "denied")
                 if result.get("resultType") == "input_required":
                     # Google deferred this request before applying its effect.
                     entered = False
-                    if self.approvals is None or not interactive:
-                        raise WorkspaceError("unattended_unavailable")
                     self._check(grant_id, generation)
                     try:
-                        form = _Form.parse(result, credential.access_token)
+                        form = WorkspaceApprovalForm.parse(
+                            result, credential.access_token
+                        )
                     except (ValueError, KeyError, TypeError):
                         raise WorkspaceError("unsupported_approval_form") from None
-                    consent_rounds += 1
-                    started = asyncio.get_running_loop().time()
+                    call = WorkspaceApprovalCall(
+                        request=request,
+                        invocation=UUID(invocation_id),
+                        account=credential.account,
+                        schema_pin=_schema_pin(spec),
+                        arguments=args,
+                        form=form,
+                        max_response_bytes=max_response_bytes,
+                        download_limit=None if download is None else download[1],
+                        pinned=pinned,
+                    )
+                    if continuation is not None:
+                        raise WorkspaceApprovalRequired(call)
+                    if self.approvals is None:
+                        raise WorkspaceError("unattended_unavailable")
+                    if not offer_approval:
+                        raise WorkspaceError("approval_preflight_required")
                     with _before_submission():
                         if before_send is not None:
                             await before_send()
                         self._check(grant_id, generation)
-                        choice = await self.approvals.ask(
-                            prompt=form.prompt,
-                            choices=form.choices,
-                            account=credential.account,
-                            request=request,
-                            invocation=invocation_id,
-                            number=consent_rounds,
-                            remaining=human_remaining,
-                        )
-                    human_remaining -= asyncio.get_running_loop().time() - started
-                    declined = choice is None or choice == "DENY_ONCE"
-                    answer: Obj = (
-                        {"action": "cancel"}
-                        if choice is None
-                        else {
-                            "action": "accept",
-                            "content": {"approval_choice": choice},
-                        }
-                    )
-                    params["requestState"] = form.state
-                    params["inputResponses"] = {"approval_choice": answer}
-                    continue
+                        await self.approvals.offer(call)
+                    raise WorkspaceError("approval_pending")
                 if not write:
                     self._check(grant_id, generation)
                 if "structuredContent" in result:
@@ -1815,3 +1864,35 @@ class WorkspaceMcpClient:
             )
             error.request = request
             raise error from None
+
+    async def continue_approval(
+        self,
+        call: WorkspaceApprovalCall,
+        choice: str,
+        before_send: Fence,
+        *,
+        output: BinaryIO | None = None,
+    ) -> Obj:
+        """Submit only the exact Google continuation bound to the owner's answer."""
+        if choice not in dict(call.form.choices) or (output is None) != (
+            call.download_limit is None
+        ):
+            raise ValueError("invalid google continuation")
+        request = call.request
+        with workspace_attempts(4, seconds=120):
+            return await self._call(
+                request.product,
+                request.operation,
+                call.arguments,
+                grant_id=request.grant_id,
+                invocation_id=str(call.invocation),
+                before_send=before_send,
+                write=agent_read_only(request.product, request.operation) is False,
+                max_response_bytes=call.max_response_bytes,
+                arrival=False,
+                download=(output, call.download_limit)
+                if output is not None and call.download_limit is not None
+                else None,
+                pinned=call.pinned,
+                continuation=(call, choice),
+            )

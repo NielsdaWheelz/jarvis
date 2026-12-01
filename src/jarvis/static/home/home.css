@@ -510,6 +510,8 @@ a {
   padding-inline: var(--gutter) var(--end);
 }
 #workspace-approval .approval-form > p:first-child { white-space: pre-wrap; }
+.workspace-approval-status { margin-block: .3rem; font-size: .875rem; }
+.workspace-approval-status:empty { display: none; }
 .approval-form > small { color: var(--muted); font: italic 1.06rem/1.25 var(--display); }
 .approval-actions { display: flex; flex-wrap: wrap; gap: .3rem .75rem; }
 .approval-form > .mail-review { font-size: 1rem; }

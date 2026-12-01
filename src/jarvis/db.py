@@ -18,6 +18,7 @@ from sqlalchemy import (
     Dialect,
     FetchedValue,
     Integer,
+    LargeBinary,
     MetaData,
     Sequence,
     Table,
@@ -39,7 +40,7 @@ from jarvis.database_config import (
 ASSISTANT_MEMORY_READS = 1
 SERVICE_MEMORY_READS = READ_POOL_SIZE - ASSISTANT_MEMORY_READS
 
-APPLICATION_SCHEMA_REVISION = "0037"
+APPLICATION_SCHEMA_REVISION = "0038"
 
 metadata = MetaData()
 
@@ -239,6 +240,27 @@ native_invocation = Table(
     Column("reply_recorded_at", DateTime(timezone=True)),
 )
 
+workspace_approval = Table(
+    "workspace_approval",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("scope", Text, nullable=False),
+    Column("invocation_id", UUID(as_uuid=True), nullable=False),
+    Column("origin_id", UUID(as_uuid=True)),
+    Column("grant_id", UUID(as_uuid=True), nullable=False),
+    Column("product", Text, nullable=False),
+    Column("operation", Text, nullable=False),
+    Column("account", Text, nullable=False),
+    Column("target_key", Text, nullable=False),
+    Column("request", JSONB(none_as_null=True)),
+    Column("choice", Text),
+    Column("state", Text, nullable=False),
+    Column("result", JSONB(none_as_null=True)),
+    Column("binary", LargeBinary),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+)
+
 native_input_delivery = Table(
     "native_input_delivery",
     metadata,
@@ -319,6 +341,7 @@ mail_editor_operation = Table(
     Column("desired_digest", Text),
     Column("state", Text),
     Column("provider_result", JSONB(none_as_null=True)),
+    Column("send_review", JSONB(none_as_null=True)),
     Column("updated_at", DateTime(timezone=True), server_default=FetchedValue()),
 )
 

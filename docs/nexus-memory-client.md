@@ -2,6 +2,12 @@
 
 ## installed nexus
 
+the nexus relay is disabled pending confirmation of the intended signed-in
+account. the authenticated follow-up ran on a different account from the
+one provisioned and had neither memory tools nor capture. the infrastructure
+checks below used the provisioned identity in operator probes.
+[owner binding incident](issues/nexus-owner-capture-verification.md)
+
 the december 1, 2026 utc rollout installed nexus `d726e0c5` at schema
 `0349`. the paired web release and backend passed local and public health
 checks. the client uses the canonical `/v1/mcp/` endpoint directly over the
@@ -11,13 +17,14 @@ unix socket. the socket remains restricted to the relay group.
 the installed api and interactive worker use the owner's read/save grant.
 the background worker uses the separate capture grant. the native host,
 helpers, proxy and database have neither grant. another user was refused
-before the installed handlers made any network request. the owner read an
-existing original and saved and reopened one handoff note.
+before the installed handlers made any network request. an operator probe
+using the provisioned account read an existing original and saved and
+reopened one handoff note.
 
-the owner had zero retained messages or runs at the stopped cut. the local
-and central publisher agreed on capture admission starting at sequence 1.
-there was no retained history to import.
-[first owner turn check](issues/nexus-owner-capture-verification.md)
+the provisioned account had zero retained messages or runs at the stopped
+cut. the local and central publisher agreed on capture admission starting
+at sequence 1. the authenticated follow-up account has retained history,
+which was outside that enrollment.
 
 ## jarvis authority change
 

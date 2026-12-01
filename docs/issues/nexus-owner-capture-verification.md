@@ -1,12 +1,22 @@
-# verify the first installed nexus owner turn
+# bind nexus memory to the intended signed-in account
 
-nexus `d726e0c5` has live owner read/save and separate capture authority.
-on december 1, 2026 utc, the installed worker registered capture from owner
-sequence 1 and agreed with jarvis that the empty retained timeline was
-caught up. the installed owner tools reopened a retained record and saved
-and reopened one handoff note. [rollout evidence](../nexus-memory-client.md)
+the initial rollout selected the older nexus account from a historical
+media-ownership record. an operator probe used that account directly, so
+the probe established transport and role separation without establishing
+which account the owner was signed into. the owner's december 1, 2026 utc
+smoke turn `9371b9bf-86c3-446b-9551-931aadafab2d` completed under a distinct
+account with no memory tools or capture id. that account had 16 earlier
+retained turns at the audit. [rollout evidence](../nexus-memory-client.md)
 
-the terminal-turn check is awaiting a private turn from the owner's signed-in
-nexus session. resolve when that turn reaches a terminal state, its retained
-event is visible in jarvis exactly once with nexus provenance, and the worker
-clears the acknowledged outbox entry.
+the nexus relay socket is stopped and disabled. jarvis and its memory
+service remain active. the previously provisioned account had no nexus
+tool calls or captured turns. jarvis retains one operator-written handoff
+note and the empty capture registration from the rollout.
+
+confirm the intended account before publishing credentials. use the subject
+of an ordinary authenticated nexus turn and the owner's explicit account
+choice as the deployment evidence. resolve after the former credentials are
+revoked, the chosen account reads the handoff through a real librarian turn,
+and jarvis retains that turn once with nexus provenance and acknowledges the
+outbox. account for the chosen account's retained history explicitly. the
+ordinary publisher covers turns admitted after enrollment.

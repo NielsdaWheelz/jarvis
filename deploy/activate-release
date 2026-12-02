@@ -500,6 +500,30 @@ stopped_native_check() (
   deployment_runtime_check "$@"
 )
 
+# The candidate checks the unchanged action ledger before replacing the worker
+# host. The stopped source release still owns any required disposition.
+stopped_native_check "$release" 0 "$release/.venv/bin/python" - <<'PYCODE'
+import asyncio
+
+from jarvis.actions import ActionPersistenceDefect, ActionStore
+from jarvis.database_config import DatabaseSettings
+from jarvis.ownership import deployment_ownership
+
+
+async def check():
+    try:
+        async with (
+            DatabaseSettings.from_env().open_engine() as engine,
+            deployment_ownership(engine) as database,
+        ):
+            await ActionStore(database).require_worker_cutover_drained()
+    except ActionPersistenceDefect as exc:
+        raise SystemExit(str(exc)) from None
+
+
+asyncio.run(check())
+PYCODE
+
 source_native_contract="$(native_contract_of "$source_release")"
 target_native_contract="$(native_contract_of "$release")"
 read -r _ source_output source_digest <<<"$source_native_contract"

@@ -33,6 +33,7 @@ from llm_tools import (
     ToolBinding,
     ToolEffect,
     ToolExecutor,
+    ToolId,
     ToolResult,
     raw_input_digest,
 )
@@ -60,8 +61,14 @@ from jarvis.agent_tools import (
     AGENT_WRITE_IDS,
     AgentDelegateInput,
     AgentError,
+    AgentFeedbackInput,
+    AgentPlacement,
+    AgentSendInput,
     AgentStartInput,
     AgentTargetInput,
+    AgentTrustGrantInput,
+    AgentWorktreeRemoveInput,
+    AgentWriteTarget,
 )
 from jarvis.attachments import AttachmentStore
 from jarvis.library_contract import LIBRARY_MUTATION_IDS
@@ -99,7 +106,7 @@ LOGGER = logging.getLogger(__name__)
 class WriteAuthority(Protocol):
     async def require_live_request(
         self, lineage: NativeDispatchLineage, request_ref: UUID
-    ) -> None: ...
+    ) -> bool: ...
 
 
 class WriteToolDispatcher:
@@ -224,10 +231,22 @@ class WriteToolDispatcher:
         lineage: NativeDispatchLineage,
     ) -> DispatchResult:
         request_id = UUID(request.request_ref)
-        await self._checkpoint.require_live_request(lineage, request_id)
+        owner_request = await self._checkpoint.require_live_request(lineage, request_id)
         await self._read.recover_budget(lineage=lineage, budgets=budgets)
         tool_id = binding.spec.id
         payload = request.arguments
+        if (
+            isinstance(payload, AgentFeedbackInput)
+            and request.existing_action_ref is None
+            and not owner_request
+        ):
+            return host_rejected("feedback_requires_owner_request")
+        if (
+            isinstance(payload, AgentWorktreeRemoveInput)
+            and request.existing_action_ref is None
+            and not owner_request
+        ):
+            return host_rejected("worktree_removal_requires_owner_request")
         arguments = request.model_dump(mode="json")
         if request.existing_action_ref is None:
             linked = await self._actions.action_for_invocation(
@@ -331,28 +350,58 @@ class WriteToolDispatcher:
             raise ToolDispatchDefect("write replay policy has no action contract")
         if contains_secret(arguments, self._host_secrets):
             return completed_tool_result(dict(_INVALID_INPUT))
-        target = None
-        placement = None
-        if tool_id in AGENT_WRITE_IDS and isinstance(payload, AgentTargetInput):
-            target = await self._agents.locate(tool_id, payload)
-        elif isinstance(payload, AgentDelegateInput | AgentStartInput):
+        capture: AgentWriteTarget | AgentPlacement | AgentError | None = None
+        placement: AgentPlacement | None = None
+        if isinstance(payload, AgentDelegateInput) and payload.target is not None:
+            capture = await self._agents.locate(
+                ToolId("agent.send"),
+                AgentSendInput(
+                    target=payload.target,
+                    text=payload.brief,
+                    mode=payload.mode,
+                    thread_references=payload.thread_references,
+                ),
+            )
+            if isinstance(capture, AgentWriteTarget):
+                assert capture.managed_actor is not None
+                placement = AgentPlacement(
+                    machine=payload.target.machine,
+                    machine_id=capture.managed_actor.session.machine,
+                )
+        elif tool_id in AGENT_WRITE_IDS and isinstance(payload, AgentTargetInput):
+            capture = await self._agents.locate(tool_id, payload)
+        elif isinstance(
+            payload,
+            AgentDelegateInput
+            | AgentStartInput
+            | AgentTrustGrantInput
+            | AgentWorktreeRemoveInput,
+        ):
             if isinstance(payload, AgentDelegateInput) and payload.after is not None:
                 prior = await self._actions.action_in_component(
                     request_id, payload.after
                 )
-                placement = None if prior is None else followup_placement(prior)
-                if placement is None:
-                    placement = AgentError(code="job_not_found", dispatch="not_sent")
+                capture = None if prior is None else followup_placement(prior)
+                if capture is None:
+                    capture = AgentError(code="job_not_found", dispatch="not_sent")
             else:
                 assert payload.machine is not None
-                placement = await self._agents.resolve_machine(payload.machine)
-            if isinstance(placement, AgentError):
-                return completed_tool_result(
-                    {
-                        "type": "Failure",
-                        "error": placement.model_dump(mode="json", exclude_none=True),
-                    }
-                )
+                capture = await self._agents.resolve_machine(payload.machine)
+        if (
+            isinstance(payload, AgentTrustGrantInput | AgentWorktreeRemoveInput)
+            and isinstance(capture, AgentPlacement)
+            and capture.machine_id != payload.machineId
+        ):
+            capture = AgentError(
+                code="machine_changed", dispatch="not_sent", machine=payload.machine
+            )
+        if isinstance(capture, AgentError):
+            return completed_tool_result(
+                {
+                    "type": "Failure",
+                    "error": capture.model_dump(mode="json", exclude_none=True),
+                }
+            )
 
         async def check_admitted(connection: AsyncConnection) -> None:
             if authorize is not None:
@@ -432,8 +481,10 @@ class WriteToolDispatcher:
             through_checkpoint=str(lineage.through_checkpoint),
             model_step_ordinal=lineage.ordinal,
             input_message_ids=tuple(map(str, lineage.input_ids)),
-            agent_target=target,
-            agent_placement=placement,
+            agent_target=capture if isinstance(capture, AgentWriteTarget) else None,
+            agent_placement=capture
+            if isinstance(capture, AgentPlacement)
+            else placement,
             workspace=frozen,
             workspace_prepare_attempts=prepare_attempts,
             workspace_prepare_seconds=prepare_seconds,

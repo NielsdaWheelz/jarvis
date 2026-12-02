@@ -65,7 +65,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.actions import published_workspace_uncertainty, recorded_action_result
-from jarvis.agent_tools import AGENT_DELEGATE_ID
+from jarvis.agent_tools import AGENT_WRITE_IDS
 from jarvis.codex_config import NATIVE_ROUTES
 from jarvis.db import (
     active_native_attempt,
@@ -915,8 +915,9 @@ class PostgresNativeJournal:
                 and (
                     row["tool_id"] in WRITE_TOOL_IDS
                     or (
-                        row["tool_id"] in {"agent.start", AGENT_DELEGATE_ID}
+                        row["tool_id"] in AGENT_WRITE_IDS
                         and result.result["error"].get("type") == "AgentFailure"
+                        and result.result["error"].get("dispatch") == "not_sent"
                     )
                 )
             ):

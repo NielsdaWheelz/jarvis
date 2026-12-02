@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Never, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from llm_tools import (
     DeclaredToolFailure,
@@ -19,22 +20,48 @@ from jarvis._json import decode_json
 from jarvis.agent_tools import (
     AGENT_CALL_SECONDS,
     AGENT_CONTROL_LIMIT_BYTES,
+    AGENT_FEEDBACK_SECONDS,
+    AGENT_INFO_LIMIT_BYTES,
     AGENT_INVENTORY_LIMIT_BYTES,
+    AGENT_MANAGED_REVISION,
+    AGENT_MANAGED_WRITES,
+    AGENT_REVIEW_LIMIT_BYTES,
+    JOB_ANSWER_BYTES,
+    SIDE_CHAT_CAPABILITY,
+    SIDE_CHAT_OPERATION,
+    TASK_REFERENCES_CAPABILITY,
+    THREAD_REFERENCES_CAPABILITY,
+    AccountAttention,
     AgentActionEvidence,
+    AgentActionInput,
+    AgentAnswerInput,
     AgentCloseInput,
     AgentCloseReceipt,
     AgentCloseResult,
     AgentControlResult,
+    AgentConversationInput,
+    AgentConversationsInput,
+    AgentConversationsResult,
     AgentDelegateInput,
     AgentDelegateReceipt,
+    AgentDraftEditInput,
+    AgentDraftEditResult,
     AgentError,
+    AgentFeedbackInput,
+    AgentFeedbackResult,
     AgentInfoInput,
     AgentInfoResult,
+    AgentInputHistoryInput,
+    AgentInputHistoryResult,
     AgentKeysInput,
     AgentLabel,
     AgentListInput,
     AgentListResult,
     AgentMachineId,
+    AgentManagedResult,
+    AgentManagedView,
+    AgentObservation,
+    AgentObserveInput,
     AgentPeerResult,
     AgentPlacement,
     AgentReadInput,
@@ -46,20 +73,48 @@ from jarvis.agent_tools import (
     AgentStopInput,
     AgentTarget,
     AgentTargetInput,
+    AgentTextInput,
+    AgentTrustGrantInput,
+    AgentTrustInspectInput,
+    AgentTrustInspection,
+    AgentTrustResult,
+    AgentWorkInspectInput,
+    AgentWorkInspectResult,
+    AgentWorkspaceReferenceInput,
+    AgentWorkspaceReferenceResult,
+    AgentWorktreeRemovalInput,
+    AgentWorktreeRemovalReceipt,
+    AgentWorktreeRemoveInput,
+    AgentWorktreesResult,
     AgentWriteResult,
     AgentWriteTarget,
     ObservedSession,
+    TerminalStatus,
+    WireAnswerReceipt,
+    WireConversationSearch,
+    WireDraftEditResult,
     WireFailure,
+    WireFeedbackResult,
     WireFleetStatus,
+    WireInputHistory,
     WireInventory,
+    WireManagedLaunch,
+    WireManagedReceipt,
     WireReadResult,
+    WireSideChatReceipt,
     WireStartResult,
     WireTerminalClose,
+    WireTrustInspection,
+    WireTrustReceipt,
+    WireWorkInspectionPage,
+    WireWorkspaceReference,
+    WireWorktrees,
+    validate_stored_agent_evidence,
 )
 from jarvis.delegation import Delegations
 
 if TYPE_CHECKING:
-    from jarvis.actions import ActionStore
+    from jarvis.actions import ActionStore, StoredAction
 
 
 class AgentOutcomeUnknown(RuntimeError):
@@ -68,20 +123,44 @@ class AgentOutcomeUnknown(RuntimeError):
 
 def classify_agent_receipt(
     operation: str,
-    value: AgentStartInput | AgentTargetInput,
-    observed: WireFailure
-    | WireStartResult
-    | AgentWriteResult
-    | AgentCloseReceipt
-    | None,
+    value: AgentStartInput
+    | AgentTargetInput
+    | AgentTrustGrantInput
+    | AgentWorktreeRemoveInput,
+    observed: AgentObservation | None,
     *,
     machine_id: AgentMachineId | None = None,
-) -> AgentStartResult | AgentControlResult | AgentCloseResult | AgentError | None:
+    capture: AgentWriteTarget | None = None,
+    action_id: UUID | None = None,
+) -> (
+    AgentStartResult
+    | AgentControlResult
+    | AgentCloseResult
+    | AgentManagedResult
+    | AgentTrustResult
+    | AgentWorktreeRemovalReceipt
+    | AgentDraftEditResult
+    | AgentFeedbackResult
+    | AgentError
+    | None
+):
     """Project owned evidence; None is unresolved, invalid owned data is a defect."""
     if operation == "start":
         if not isinstance(value, AgentStartInput):
             raise ValueError("foreign launch input")
-    elif operation in {"send", "text", "keys", "stop", "close"}:
+    elif operation == "trust_grant":
+        if not isinstance(value, AgentTrustGrantInput):
+            raise ValueError("foreign workspace grant input")
+    elif operation == "worktree_remove":
+        if not isinstance(value, AgentWorktreeRemoveInput):
+            raise ValueError("foreign worktree removal input")
+    elif operation == "draft_edit":
+        if not isinstance(value, AgentDraftEditInput):
+            raise ValueError("foreign draft edit input")
+    elif operation == "feedback":
+        if not isinstance(value, AgentFeedbackInput):
+            raise ValueError("foreign feedback input")
+    elif operation in AGENT_MANAGED_WRITES | {"text", "keys", "stop", "close"}:
         if not isinstance(value, AgentTargetInput) or (
             operation == "close" and not isinstance(value, AgentCloseInput)
         ):
@@ -91,12 +170,162 @@ def classify_agent_receipt(
     if observed is None:
         return None
     if isinstance(observed, WireFailure):
+        if action_id is not None and observed.actionId not in {None, action_id}:
+            raise ValueError("failure changed its action id")
         if observed.dispatch == "unknown":
             return None
         return AgentError(
             code=observed.code,
             dispatch="not_sent",
-            target=None if isinstance(value, AgentStartInput) else value.target,
+            target=value.target if isinstance(value, AgentTargetInput) else None,
+            machine=value.machine if isinstance(value, AgentTrustGrantInput) else None,
+        )
+    if isinstance(observed, AgentDraftEditResult):
+        if (
+            operation != "draft_edit"
+            or not isinstance(value, AgentDraftEditInput)
+            or capture is None
+            or capture.target != value.target
+            or not value.matches_session(capture.managed_actor, capture.managed_epoch)
+            or observed.actionId != action_id
+            or not observed.matches(value)
+        ):
+            raise ValueError("draft edit receipt differs from its capture")
+        return observed
+    if isinstance(observed, WireFeedbackResult):
+        if (
+            operation != "feedback"
+            or not isinstance(value, AgentFeedbackInput)
+            or capture is None
+            or capture.target != value.target
+            or not value.matches_session(capture.managed_actor, capture.managed_epoch)
+            or not observed.matches(value)
+        ):
+            raise ValueError("feedback receipt differs from its capture")
+        return AgentFeedbackResult(
+            target=value.target,
+            output=value.output,
+            conversation=observed.conversation,
+            epoch=observed.epoch,
+            includeProviderLogs=observed.includeProviderLogs,
+        )
+    if isinstance(observed, WireTrustReceipt):
+        if (
+            operation != "trust_grant"
+            or not isinstance(value, AgentTrustGrantInput)
+            or action_id is None
+            or not observed.matches(value, action_id)
+        ):
+            raise ValueError(
+                "workspace grant receipt differs from the original decision"
+            )
+        return AgentTrustResult(
+            actionId=action_id,
+            decisionId=observed.id,
+            machine=value.machine,
+            machineId=value.machineId,
+            target=value.target,
+            state=observed.state,
+            reason=observed.reason,
+            trustedBy=observed.trustedBy,
+        )
+    if isinstance(observed, AgentWorktreeRemovalReceipt):
+        if operation != "worktree_remove" or observed.actionId != action_id:
+            raise ValueError("worktree removal receipt differs from its action")
+        return observed
+    if isinstance(observed, WireSideChatReceipt):
+        source = observed.sideChatFrom
+        if (
+            operation != "action"
+            or not isinstance(value, AgentActionInput)
+            or value.operation != SIDE_CHAT_OPERATION
+            or action_id is None
+            or observed.asideId != action_id
+            or capture is None
+            or value.target != capture.target
+            or source.target != capture.managed_actor
+            or source.epoch != capture.managed_epoch
+            or source.epoch != value.epoch
+            or source.environmentId != capture.managed_environment_id
+        ):
+            raise ValueError("side chat receipt differs from its capture")
+        return AgentManagedResult(
+            actionId=action_id,
+            target=value.target,
+            state=(
+                "applied"
+                if observed.handle is not None
+                else "refused"
+                if observed.state == "refused"
+                else "unknown"
+            ),
+            child=None
+            if observed.handle is None
+            else AgentTarget(machine=value.target.machine, handle=observed.handle),
+            childEpoch=observed.readyEpoch,
+            reason=observed.reason,
+        )
+    if isinstance(observed, WireManagedReceipt | WireAnswerReceipt):
+        if (
+            capture is None
+            or capture.managed_actor is None
+            or action_id is None
+            or not isinstance(value, AgentTargetInput)
+        ):
+            raise ValueError("managed receipt lacks captured authority")
+        if observed.epoch != capture.managed_epoch or value.target != capture.target:
+            raise ValueError("managed receipt differs from its capture")
+        if isinstance(observed, WireAnswerReceipt):
+            if (
+                operation != "answer"
+                or not isinstance(value, AgentAnswerInput)
+                or observed.interactionId != value.interactionId
+            ):
+                raise ValueError("foreign interaction receipt")
+            if observed.actionId != action_id:
+                raise ValueError("interaction receipt changed its action id")
+            if (
+                observed.state in {"recorded", "submitted", "closed", "refused"}
+                and capture.managed_request_id is not None
+                and observed.nativeId != capture.managed_request_id
+            ):
+                raise ValueError("interaction receipt changed native request id")
+            return AgentManagedResult(
+                actionId=action_id,
+                target=value.target,
+                state=observed.state,
+                interactionId=observed.interactionId,
+                nativeId=observed.nativeId,
+                reason=observed.reason,
+            )
+        if observed.actionId != action_id or observed.target != capture.managed_actor:
+            raise ValueError("managed receipt changed action id or actor")
+        if observed.state in {"accepted", "steered", "queued"}:
+            if (
+                operation != "send"
+                or not isinstance(value, AgentSendInput)
+                or (observed.state == "steered" and value.mode != "direct")
+                or (observed.state == "queued" and value.mode != "queue")
+            ):
+                raise ValueError("receipt differs from requested delivery mode")
+        elif (
+            operation not in {"action", "send"}
+            or (observed.state == "applied" and operation != "action")
+            or (
+                isinstance(value, AgentActionInput)
+                and value.operation == SIDE_CHAT_OPERATION
+            )
+        ):
+            raise ValueError("foreign typed action receipt")
+        return AgentManagedResult(
+            actionId=action_id,
+            target=value.target,
+            state=observed.state,
+            actualRoot=observed.actualRoot,
+            acceptedItem=observed.acceptedItem,
+            nativeId=observed.nativeId,
+            savedForkRoot=observed.savedForkRoot,
+            reason=observed.reason,
         )
     if isinstance(observed, WireStartResult):
         if operation != "start" or not isinstance(value, AgentStartInput):
@@ -111,6 +340,9 @@ def classify_agent_receipt(
             captured=observed.target is not None,
             creation=observed.creation,
             failure=None if observed.failure is None else observed.failure.code,
+            attention=None
+            if observed.attention is None
+            else AccountAttention.model_validate(observed.attention.model_dump()),
         )
         if observed.creation == "unknown":
             return None
@@ -199,7 +431,7 @@ def _session(machine: AgentLabel, value: object) -> AgentSessionResult:
         profile=None if row.agent is None else row.agent.profile,
         group=row.group,
         cwd=row.cwd,
-        status=row.terminalStatus,
+        status=TerminalStatus.model_validate(row.terminalStatus.model_dump()),
     )
 
 
@@ -242,7 +474,7 @@ class AgentController:
     ) -> T | WireFailure:
         state = ["--config", str(self.state_directory)]
         fleet_status = argv == ["status"]
-        arguments = [*argv, *state] if argv[0] in {"job", "status"} else [*state, *argv]
+        arguments = [*argv, *state] if fleet_status else [*state, *argv]
         try:
             process = await asyncio.create_subprocess_exec(
                 str(self.cli_path),
@@ -264,7 +496,19 @@ class AgentController:
                 stdout_task = asyncio.create_task(
                     _read(
                         process.stdout,
-                        AGENT_INVENTORY_LIMIT_BYTES
+                        6 * JOB_ANSWER_BYTES + 4096
+                        if argv[0] == "result"
+                        else AGENT_INFO_LIMIT_BYTES
+                        if argv[0] == "info"
+                        else AGENT_REVIEW_LIMIT_BYTES
+                        if argv[0]
+                        in {
+                            "conversations",
+                            "draft-edit",
+                            "workspace-reference",
+                            "worktrees",
+                        }
+                        else AGENT_INVENTORY_LIMIT_BYTES
                         if inventory
                         else AGENT_CONTROL_LIMIT_BYTES,
                     )
@@ -319,7 +563,7 @@ class AgentController:
     async def _stage(
         self,
         context: ExecutionContext,
-        observed: WireFailure | WireStartResult | AgentWriteResult | AgentCloseReceipt,
+        observed: AgentObservation,
     ) -> None:
         task = asyncio.create_task(
             self._actions.stage_agent_control(
@@ -335,17 +579,97 @@ class AgentController:
 
     async def locate(
         self, tool_id: ToolId, value: AgentTargetInput
-    ) -> AgentWriteTarget:
+    ) -> AgentWriteTarget | AgentError:
         target = value.target
+
+        def refused(code: str) -> AgentError:
+            return AgentError(code=code, dispatch="not_sent", target=target)
+
         observed = await self.call(
             ["info", target.handle, "--machine", target.machine], ObservedSession
         )
+        if isinstance(observed, WireFailure):
+            return refused(observed.code)
         if (
-            isinstance(observed, WireFailure)
-            or observed.label != target.machine
+            observed.label != target.machine
             or observed.session.terminalHandle != target.handle
         ):
-            raise ValueError("terminal capture unavailable")
+            return refused("SessionIdentityMismatch")
+        view = observed.managed
+        if view is not None and not observed.matches_managed_actor():
+            return refused("ReviewStale")
+        managed = view is not None and "managed-session/2" in view.capabilities
+        native_request_id = None
+        if tool_id.removeprefix("agent.") in AGENT_MANAGED_WRITES | {
+            "draft_edit",
+            "feedback",
+        }:
+            if not managed or view is None:
+                return refused(
+                    "ManagedSessionProtocolMismatch"
+                    if observed.managedError is None
+                    else observed.managedError.code
+                )
+            if (
+                isinstance(value, AgentActionInput | AgentAnswerInput)
+                and value.epoch != view.epoch
+            ):
+                return refused("ReviewStale")
+            if isinstance(value, AgentConversationInput) and not value.matches_session(
+                view.target, view.epoch
+            ):
+                return refused("ReviewStale")
+            if isinstance(value, AgentSendInput) and value.task_references:
+                if (
+                    view.target.foreground.provider != "Codex"
+                    or TASK_REFERENCES_CAPABILITY not in view.capabilities
+                ):
+                    return refused("ReviewTaskReferencesUnavailable")
+                if view.target.thread in value.task_references:
+                    return refused("invalid_input")
+            if isinstance(value, AgentSendInput) and value.thread_references:
+                if (
+                    view.environmentId is None
+                    or THREAD_REFERENCES_CAPABILITY not in view.capabilities
+                ):
+                    return refused("ReviewThreadReferencesUnavailable")
+            if isinstance(value, AgentActionInput):
+                if value.operation == SIDE_CHAT_OPERATION:
+                    if (
+                        view.environmentId is None
+                        or SIDE_CHAT_CAPABILITY not in view.capabilities
+                    ):
+                        return refused("managed_action_unavailable")
+                elif value.operation == "request.answer" or not any(
+                    offer.operation == value.operation
+                    and offer.target == value.targetId
+                    and offer.reason is None
+                    for offer in view.availableActions
+                ):
+                    return refused("managed_action_unavailable")
+            if isinstance(value, AgentAnswerInput):
+                interaction = next(
+                    (
+                        item
+                        for item in view.pendingInteractions
+                        if item.id == value.interactionId
+                    ),
+                    None,
+                )
+                if (
+                    interaction is None
+                    or interaction.workId != value.workId
+                    or interaction.answerUnavailableReason is not None
+                ):
+                    return refused("managed_interaction_unavailable")
+                choice = value.answer in interaction.choices
+                if (
+                    (not value.answer and not interaction.allowsSkip)
+                    or (value.answer and not choice and not interaction.allowsText)
+                    or (value.note and (not choice or not interaction.allowsNote))
+                ):
+                    return refused("managed_answer_unavailable")
+                native_request_id = interaction.requestId
         return AgentWriteTarget(
             target=target,
             ref=observed.session.ref,
@@ -353,6 +677,11 @@ class AgentController:
             profile=None
             if observed.session.agent is None
             else observed.session.agent.profile,
+            managed=True if managed else None,
+            managed_epoch=None if view is None else view.epoch,
+            managed_actor=None if view is None else view.target,
+            managed_request_id=native_request_id,
+            managed_environment_id=None if view is None else view.environmentId,
         )
 
     async def resolve_machine(self, machine: AgentLabel) -> AgentPlacement | AgentError:
@@ -419,6 +748,14 @@ class AgentController:
             )
         if isinstance(projected, AgentError):
             raise DeclaredToolFailure(projected, actual_attempts=1)
+        assert not isinstance(
+            projected,
+            AgentManagedResult
+            | AgentTrustResult
+            | AgentWorktreeRemovalReceipt
+            | AgentDraftEditResult
+            | AgentFeedbackResult,
+        )
         return projected
 
     async def list(
@@ -461,7 +798,113 @@ class AgentController:
         row = _session(result.label, result.session)
         if row.target != target:
             raise ValueError("inspection substituted target")
-        projected = AgentInfoResult(target=target, terminal=row)
+        view = result.managed
+        if view is not None and not result.matches_managed_actor():
+            raise ValueError("managed inspection substituted actor")
+        projected = AgentInfoResult(
+            target=target,
+            terminal=row,
+            conversation=None if view is None else view.target.conversation,
+            managed=None
+            if view is None
+            else AgentManagedView.model_validate(
+                view.model_dump(exclude={"target"}, exclude_unset=True)
+            ),
+            managedError=None
+            if result.managedError is None
+            else result.managedError.code,
+        )
+        return HandlerSuccess(projected, actual_attempts=1)
+
+    async def work_inspect(
+        self, value: AgentWorkInspectInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[AgentWorkInspectResult]:
+        target = value.target
+        result = await self.call(
+            [
+                "info",
+                target.handle,
+                "--machine",
+                target.machine,
+                "--work-id",
+                value.workId,
+                "--conversation",
+                value.conversation.model_dump_json(),
+                "--epoch",
+                str(value.epoch),
+            ],
+            WireWorkInspectionPage,
+        )
+        if isinstance(result, WireFailure):
+            self._failure(result, target=target)
+        inspection = result.workInspection
+        if (
+            result.session.handle() != target.handle
+            or result.conversation != value.conversation
+            or result.epoch != value.epoch
+            or result.workId != value.workId
+            or (inspection is not None and inspection.id != value.workId)
+        ):
+            self._failure(
+                WireFailure(code="ReviewStale", dispatch="not_sent"), target=target
+            )
+        if inspection is None:
+            self._failure(
+                WireFailure(code="ReviewWorkScopeUnavailable", dispatch="not_sent"),
+                target=target,
+            )
+        return HandlerSuccess(
+            AgentWorkInspectResult(
+                target=target,
+                conversation=result.conversation,
+                epoch=result.epoch,
+                workInspection=inspection,
+            ),
+            actual_attempts=1,
+        )
+
+    async def feedback(
+        self, value: AgentFeedbackInput, context: ExecutionContext
+    ) -> HandlerSuccess[AgentFeedbackResult]:
+        captured = await self._target(value, context)
+        argv = [
+            "feedback",
+            "--ref",
+            captured.ref,
+            "--conversation",
+            value.conversation.model_dump_json(),
+            "--epoch",
+            str(value.epoch),
+            "--output",
+            value.output,
+        ]
+        if value.report is not None:
+            argv.append("--stdin")
+        if value.includeProviderLogs:
+            argv.append("--include-provider-logs")
+        observed = await self.call(
+            argv,
+            WireFeedbackResult,
+            text=value.report,
+            write=True,
+            deadline_seconds=AGENT_FEEDBACK_SECONDS,
+        )
+        try:
+            projected = classify_agent_receipt(
+                "feedback",
+                value,
+                observed,
+                capture=captured,
+                action_id=self._effect_id(context),
+            )
+        except ValueError as exc:
+            raise AgentOutcomeUnknown("invalid feedback save receipt") from exc
+        await self._stage(context, observed)
+        if projected is None:
+            raise AgentOutcomeUnknown("feedback save outcome unknown")
+        if isinstance(projected, AgentError):
+            raise DeclaredToolFailure(projected, actual_attempts=1)
+        assert isinstance(projected, AgentFeedbackResult)
         return HandlerSuccess(projected, actual_attempts=1)
 
     async def read(
@@ -482,6 +925,237 @@ class AgentController:
         if isinstance(result, WireFailure):
             self._failure(result, target=target)
         return HandlerSuccess(_output(target, result), actual_attempts=1)
+
+    async def input_history(
+        self, value: AgentInputHistoryInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[AgentInputHistoryResult]:
+        target = value.target
+        argv = ["input-history", target.handle, "--machine", target.machine, "--stdin"]
+        if value.scope is not None:
+            argv.extend(["--history-scope", value.scope])
+        result = await self.call(argv, WireInputHistory, text=value.query)
+        if isinstance(result, WireFailure):
+            self._failure(result, target=target)
+        return HandlerSuccess(
+            AgentInputHistoryResult(
+                target=target,
+                conversation=result.conversation,
+                epoch=result.epoch,
+                editor=result.editor,
+                entries=result.entries,
+                more=result.more,
+            ),
+            actual_attempts=1,
+        )
+
+    async def draft_edit(
+        self, value: AgentDraftEditInput, context: ExecutionContext
+    ) -> HandlerSuccess[AgentDraftEditResult]:
+        captured = await self._target(value, context)
+        action_id = self._effect_id(context)
+        try:
+            response = await self.call(
+                [
+                    "draft-edit",
+                    "--ref",
+                    captured.ref,
+                    "--id",
+                    str(action_id),
+                    "--stdin",
+                ],
+                WireDraftEditResult,
+                text=value.model_dump_json(exclude={"target"}, exclude_none=True),
+                write=True,
+            )
+        except AgentOutcomeUnknown:
+            response = WireFailure(
+                code="unavailable", dispatch="unknown", actionId=action_id
+            )
+        observed: WireFailure | AgentDraftEditResult
+        if isinstance(response, WireFailure):
+            observed = response
+        else:
+            if (
+                value.start is None
+                and response.state == "applied"
+                and response.editor.revision == response.appliedRevision
+            ):
+                expected = ({"text": value.text},) if value.text else ()
+                if response.editor.segments != expected:
+                    raise AgentOutcomeUnknown("receipt contains different draft text")
+            observed = AgentDraftEditResult(
+                actionId=action_id,
+                target=value.target,
+                state=response.state,
+                editor=response.editor.stamp(),
+                caret=response.caret,
+                appliedRevision=response.appliedRevision,
+            )
+        try:
+            projected = classify_agent_receipt(
+                "draft_edit", value, observed, capture=captured, action_id=action_id
+            )
+        except ValueError as exc:
+            raise AgentOutcomeUnknown("invalid draft edit receipt") from exc
+        await self._stage(context, observed)
+        if projected is None:
+            raise AgentOutcomeUnknown("draft edit outcome unknown")
+        if isinstance(projected, AgentError):
+            raise DeclaredToolFailure(projected, actual_attempts=1)
+        assert isinstance(projected, AgentDraftEditResult)
+        return HandlerSuccess(projected, actual_attempts=1)
+
+    async def conversations(
+        self, value: AgentConversationsInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[AgentConversationsResult]:
+        target = value.target
+        argv = ["conversations", target.handle, "--machine", target.machine]
+        if value.query:
+            argv.append(f"--query={value.query}")
+        result = await self.call(argv, WireConversationSearch)
+        if isinstance(result, WireFailure):
+            self._failure(result, target=target)
+        return HandlerSuccess(
+            AgentConversationsResult.model_validate(
+                {"target": target, **result.root.model_dump()}
+            ),
+            actual_attempts=1,
+        )
+
+    async def worktrees(
+        self, value: AgentTargetInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[AgentWorktreesResult]:
+        target = value.target
+        result = await self.call(
+            ["worktrees", target.handle, "--machine", target.machine],
+            WireWorktrees,
+        )
+        if isinstance(result, WireFailure):
+            self._failure(result, target=target)
+        return HandlerSuccess(
+            AgentWorktreesResult(target=target, **result.model_dump(exclude_none=True)),
+            actual_attempts=1,
+        )
+
+    async def worktree_remove(
+        self, value: AgentWorktreeRemoveInput, context: ExecutionContext
+    ) -> HandlerSuccess[AgentWorktreeRemovalReceipt]:
+        action_id = self._effect_id(context)
+        stored = await self._actions.get(action_id)
+        if stored is None or stored.agent_placement != AgentPlacement(
+            machine=value.machine, machine_id=value.machineId
+        ):
+            raise RuntimeError("worktree removal lacks its captured machine")
+        if (prior_id := value.selection.confirmHoldersOf) is not None:
+            prior = await self._actions.get(
+                UUID(prior_id), source_conversation_id=self.source_conversation_id
+            )
+            invalid = WireFailure(
+                code="holder_confirmation_invalid", dispatch="not_sent"
+            )
+            if (
+                prior is None
+                or prior.tool_name != "agent.worktree_remove"
+                or not prior.attempts
+                or prior.origin_message_id == stored.origin_message_id
+                or prior.agent_placement != stored.agent_placement
+            ):
+                self._failure(invalid)
+            original = AgentWorktreeRemoveInput.model_validate(prior.payload).selection
+            if original.model_copy(
+                update={"confirmHoldersOf": None}
+            ) != value.selection.model_copy(update={"confirmHoldersOf": None}):
+                self._failure(invalid)
+        try:
+            observed = await self.call(
+                [
+                    "worktree-remove",
+                    "--machine-id",
+                    value.machineId,
+                    "--id",
+                    str(action_id),
+                    "--stdin",
+                ],
+                AgentWorktreeRemovalReceipt,
+                text=value.selection.model_dump_json(exclude_none=True),
+                write=True,
+                deadline_seconds=35,
+            )
+        except AgentOutcomeUnknown:
+            observed = WireFailure(code="unavailable", dispatch="unknown")
+        try:
+            projected = classify_agent_receipt(
+                "worktree_remove", value, observed, action_id=action_id
+            )
+        except ValueError as exc:
+            raise AgentOutcomeUnknown("invalid worktree removal receipt") from exc
+        await self._stage(context, observed)
+        if projected is None or (
+            isinstance(projected, AgentWorktreeRemovalReceipt)
+            and projected.state == "unknown"
+        ):
+            raise AgentOutcomeUnknown("worktree removal outcome unknown")
+        if isinstance(projected, AgentError):
+            raise DeclaredToolFailure(projected, actual_attempts=1)
+        assert isinstance(projected, AgentWorktreeRemovalReceipt)
+        return HandlerSuccess(projected, actual_attempts=1)
+
+    async def worktree_removal(
+        self, value: AgentWorktreeRemovalInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[AgentWorktreeRemovalReceipt]:
+        stored = await self._actions.get(
+            value.actionId, source_conversation_id=self.source_conversation_id
+        )
+        if (
+            stored is None
+            or stored.tool_name != "agent.worktree_remove"
+            or not stored.attempts
+        ):
+            self._failure(WireFailure(code="action_not_found", dispatch="not_sent"))
+        argv = [
+            "worktree-remove",
+            "--machine-id",
+            stored.agent_placement.machine_id,
+            "--id",
+            str(value.actionId),
+            "--observe",
+        ]
+        if value.waitSeconds:
+            argv += ["--timeout", f"{value.waitSeconds}s"]
+        observed = await self.call(argv, AgentWorktreeRemovalReceipt)
+        if isinstance(observed, WireFailure):
+            self._failure(observed)
+        if observed.actionId != value.actionId:
+            self._failure(WireFailure(code="invalid_response", dispatch="not_sent"))
+        return HandlerSuccess(observed, actual_attempts=1)
+
+    async def workspace_reference(
+        self,
+        value: AgentWorkspaceReferenceInput,
+        context: ExecutionContext | None = None,
+    ) -> HandlerSuccess[AgentWorkspaceReferenceResult]:
+        target = value.target
+        result = await self.call(
+            [
+                "workspace-reference",
+                target.handle,
+                "--machine",
+                target.machine,
+                "--stdin",
+            ],
+            WireWorkspaceReference,
+            text=value.model_dump_json(exclude={"target"}, exclude_none=True),
+        )
+        if isinstance(result, WireFailure):
+            self._failure(result, target=target)
+        if not result.matches(value):
+            self._failure(
+                WireFailure(code="protocol_error", dispatch="not_sent"), target=target
+            )
+        return HandlerSuccess(
+            AgentWorkspaceReferenceResult(target=target, **result.model_dump()),
+            actual_attempts=1,
+        )
 
     async def start(
         self, value: AgentStartInput, context: ExecutionContext
@@ -506,12 +1180,249 @@ class AgentController:
         ):
             if item is not None:
                 argv += ["--" + flag, item]
-        result = await self.call(argv, WireStartResult, write=True)
+        result: WireStartResult | WireFailure
+        launch_id = self._effect_id(context)
+        if value.trustActionId is not None:
+            grant = await self._actions.get(
+                value.trustActionId, source_conversation_id=self.source_conversation_id
+            )
+            consent = (
+                await self._trust_observation(grant)
+                if grant is not None
+                and grant.tool_name == "agent.trust_grant"
+                and grant.attempts
+                and grant.agent_placement == stored.agent_placement
+                else None
+            )
+            if (
+                consent is None
+                or consent.state != "applied"
+                or consent.target.scope != "session"
+                or consent.target.profile != value.profile
+                or (value.cwd is not None and value.cwd != consent.target.cwd)
+            ):
+                refusal = WireFailure(
+                    code="workspace_consent_unconfirmed", dispatch="not_sent"
+                )
+                await self._stage(context, refusal)
+                self._failure(refusal)
+            if value.cwd is None:
+                argv += ["--cwd", consent.target.cwd]
+            argv += ["--expected-account", consent.target.account]
+            launch_id = consent.decisionId
+        try:
+            observed = await self.call(
+                [*argv, "--id", str(launch_id)], WireManagedLaunch, write=True
+            )
+        except AgentOutcomeUnknown:
+            observed = WireFailure(code="unavailable", dispatch="unknown")
+        if (isinstance(observed, WireFailure) and observed.dispatch == "unknown") or (
+            isinstance(observed, WireManagedLaunch)
+            and observed.state in {"claimed", "unknown"}
+        ):
+            recovered = await self.call(
+                [
+                    "start",
+                    "--machine-id",
+                    machine_id,
+                    "--id",
+                    str(launch_id),
+                    "--observe",
+                ],
+                WireManagedLaunch,
+            )
+            if (
+                isinstance(recovered, WireManagedLaunch)
+                and recovered.launchId == launch_id
+                and recovered.machine == machine_id
+            ):
+                observed = recovered
+        if isinstance(observed, WireFailure):
+            result = observed
+        elif observed.launchId != launch_id or observed.machine != machine_id:
+            raise AgentOutcomeUnknown(
+                "launch receipt changed its action id or destination"
+            )
+        else:
+            projection: dict[str, object] = {
+                "label": value.machine,
+                "machine": machine_id,
+                "creation": "unknown",
+                "prompt": "not_requested",
+            }
+            if observed.ref is not None and observed.handle is not None:
+                projection.update(
+                    creation="created", target=observed.ref, handle=observed.handle
+                )
+            elif observed.state == "refused":
+                projection.update(
+                    creation="not_sent",
+                    failure=WireFailure(code="launch_refused", dispatch="not_sent"),
+                )
+                if observed.attention is not None:
+                    projection["attention"] = observed.attention
+            result = WireStartResult.model_validate(projection)
         projected = await self._receipt(
             "start", value, result, context, machine_id=machine_id
         )
         assert isinstance(projected, AgentStartResult)
         return HandlerSuccess(projected, actual_attempts=1)
+
+    async def trust_inspect(
+        self, value: AgentTrustInspectInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[AgentTrustInspection]:
+        placement = await self.resolve_machine(value.machine)
+        if isinstance(placement, AgentError):
+            raise DeclaredToolFailure(placement, actual_attempts=1)
+        launch_id = value.launchId or uuid4()
+        result = await self.call(
+            [
+                "workspace-trust",
+                "inspect",
+                "--machine-id",
+                placement.machine_id,
+                "--profile",
+                value.profile,
+                "--cwd",
+                value.cwd,
+                "--launch-id",
+                str(launch_id),
+            ],
+            WireTrustInspection,
+        )
+        if isinstance(result, WireFailure):
+            self._failure(result)
+        if result.profile != value.profile or (
+            result.scope == "session" and result.launchId != launch_id
+        ):
+            self._failure(WireFailure(code="protocol_error", dispatch="not_sent"))
+        return HandlerSuccess(
+            AgentTrustInspection(
+                machine=value.machine,
+                machineId=placement.machine_id,
+                target=result.target(),
+                state=result.state,
+                trustedBy=result.trustedBy,
+            ),
+            actual_attempts=1,
+        )
+
+    async def trust_grant(
+        self, value: AgentTrustGrantInput, context: ExecutionContext
+    ) -> HandlerSuccess[AgentTrustResult]:
+        action_id = self._effect_id(context)
+        stored = await self._actions.get(action_id)
+        if stored is None or stored.agent_placement != AgentPlacement(
+            machine=value.machine, machine_id=value.machineId
+        ):
+            raise RuntimeError("workspace grant lacks its captured machine")
+        try:
+            observed = await self.call(
+                [
+                    "workspace-trust",
+                    "grant",
+                    "--machine-id",
+                    stored.agent_placement.machine_id,
+                    "--id",
+                    str(value.decision_id(action_id)),
+                    "--stdin",
+                ],
+                WireTrustReceipt,
+                text=value.target.model_dump_json(exclude_none=True),
+                write=True,
+                deadline_seconds=40,
+            )
+        except AgentOutcomeUnknown:
+            observed = WireFailure(code="unavailable", dispatch="unknown")
+        if isinstance(observed, WireFailure) and observed.actionId in {
+            None,
+            value.decision_id(action_id),
+        }:
+            observed = observed.model_copy(update={"actionId": action_id})
+        try:
+            projected = classify_agent_receipt(
+                "trust_grant", value, observed, action_id=action_id
+            )
+        except ValueError as exc:
+            raise AgentOutcomeUnknown("invalid workspace grant receipt") from exc
+        await self._stage(context, observed)
+        if projected is None or (
+            isinstance(projected, AgentTrustResult) and projected.state == "unknown"
+        ):
+            raise AgentOutcomeUnknown("workspace grant outcome unknown")
+        if isinstance(projected, AgentError):
+            raise DeclaredToolFailure(projected, actual_attempts=1)
+        assert isinstance(projected, AgentTrustResult)
+        return HandlerSuccess(projected, actual_attempts=1)
+
+    async def _trust_observation(self, stored: StoredAction) -> AgentTrustResult:
+        original = AgentTrustGrantInput.model_validate(stored.payload)
+        decision_id = original.decision_id(stored.id)
+        observed = await self.call(
+            [
+                "workspace-trust",
+                "observe",
+                "--machine-id",
+                stored.agent_placement.machine_id,
+                "--id",
+                str(decision_id),
+            ],
+            WireTrustReceipt,
+        )
+        if isinstance(observed, WireTrustReceipt) and observed.matches(
+            original, stored.id
+        ):
+            return AgentTrustResult(
+                actionId=stored.id,
+                decisionId=decision_id,
+                machine=original.machine,
+                machineId=original.machineId,
+                target=original.target,
+                state=observed.state,
+                reason=observed.reason,
+                trustedBy=observed.trustedBy,
+            )
+        reason = (
+            observed.code
+            if isinstance(observed, WireFailure)
+            else "workspace_receipt_mismatch"
+        )
+        state = "unknown"
+        if (
+            isinstance(observed, WireFailure)
+            and stored.status == "failed"
+            and stored.result is not None
+            and (control := stored.result.get("control")) is not None
+        ):
+            evidence = validate_stored_agent_evidence("trust_grant", control)
+            if (
+                isinstance(failure := evidence.observed, WireFailure)
+                and failure.dispatch == "not_sent"
+            ):
+                state, reason = "not_sent", failure.code
+        return AgentTrustResult(
+            actionId=stored.id,
+            decisionId=decision_id,
+            machine=original.machine,
+            machineId=original.machineId,
+            target=original.target,
+            state=state,
+            reason=reason,
+        )
+
+    async def trust_observe(
+        self, value: AgentObserveInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[AgentTrustResult]:
+        stored = await self._actions.get(
+            value.actionId, source_conversation_id=self.source_conversation_id
+        )
+        if (
+            stored is None
+            or stored.tool_name != "agent.trust_grant"
+            or not stored.attempts
+        ):
+            self._failure(WireFailure(code="action_not_found", dispatch="not_sent"))
+        return HandlerSuccess(await self._trust_observation(stored), actual_attempts=1)
 
     async def _write(
         self,
@@ -532,13 +1443,276 @@ class AgentController:
         assert isinstance(projected, AgentControlResult)
         return HandlerSuccess(projected, actual_attempts=1)
 
+    async def _managed_call(
+        self,
+        value: AgentSendInput | AgentActionInput | AgentAnswerInput,
+        captured: AgentWriteTarget,
+        action_id: UUID,
+        *,
+        observe: bool,
+    ) -> WireManagedReceipt | WireAnswerReceipt | WireSideChatReceipt | WireFailure:
+        actor, epoch = captured.managed_actor, captured.managed_epoch
+        if actor is None or epoch is None:
+            raise RuntimeError("managed operation lacks its exact actor")
+        address = [
+            "--ref",
+            captured.ref,
+            "--epoch",
+            str(epoch),
+            "--conversation",
+            actor.conversation.model_dump_json(),
+        ]
+        if isinstance(value, AgentAnswerInput):
+            return await self.call(
+                [
+                    "answer",
+                    *address,
+                    "--id",
+                    str(value.interactionId),
+                    "--action-id",
+                    str(action_id),
+                    "--stdin",
+                    *(["--observe"] if observe else []),
+                ],
+                WireAnswerReceipt,
+                text=json.dumps(
+                    {"answer": value.answer, "note": value.note}, ensure_ascii=False
+                ),
+                write=not observe,
+            )
+        if isinstance(value, AgentActionInput):
+            if value.operation == SIDE_CHAT_OPERATION:
+                environment = captured.managed_environment_id
+                if environment is None:
+                    raise RuntimeError("side chat lacks its captured environment")
+                return await self.call(
+                    [
+                        "side-chat",
+                        "--ref",
+                        captured.ref,
+                        "--id",
+                        str(action_id),
+                        "--epoch",
+                        str(epoch),
+                        "--review-target",
+                        actor.model_dump_json(),
+                        "--environment-id",
+                        environment,
+                        *(["--observe"] if observe else []),
+                    ],
+                    WireSideChatReceipt,
+                    write=not observe,
+                )
+            argv = ["action", *address, "--id", str(action_id)]
+            text = value.body()
+        else:
+            argv = [
+                "send",
+                *address,
+                "--review-target",
+                actor.model_dump_json(),
+                "--id",
+                str(action_id),
+                "--mode",
+                value.mode,
+            ]
+            if not observe:
+                if value.wantResult:
+                    argv.append("--want-result")
+                for thread in value.task_references:
+                    argv.extend(["--task-reference", thread])
+                for thread in value.thread_references:
+                    argv.extend(["--thread-reference", thread.model_dump_json()])
+            text = value.text
+        return await self.call(
+            [*argv, "--observe" if observe else "--stdin"],
+            WireManagedReceipt,
+            text=None if observe else text,
+            write=not observe,
+        )
+
+    async def _managed_write(
+        self,
+        operation: str,
+        value: AgentSendInput | AgentActionInput | AgentAnswerInput,
+        context: ExecutionContext,
+    ) -> HandlerSuccess[AgentManagedResult]:
+        captured = await self._target(value, context)
+        action_id = self._effect_id(context)
+        try:
+            observed = await self._managed_call(
+                value, captured, action_id, observe=False
+            )
+        except AgentOutcomeUnknown:
+            observed = WireFailure(
+                code="unavailable", dispatch="unknown", actionId=action_id
+            )
+        try:
+            projected = classify_agent_receipt(
+                operation, value, observed, capture=captured, action_id=action_id
+            )
+        except ValueError as exc:
+            raise AgentOutcomeUnknown("invalid managed receipt") from exc
+        await self._stage(context, observed)
+        if projected is None or (
+            isinstance(projected, AgentManagedResult)
+            and projected.state in {"claimed", "unknown"}
+        ):
+            raise AgentOutcomeUnknown("managed effect outcome unknown")
+        if isinstance(projected, AgentError):
+            raise DeclaredToolFailure(projected, actual_attempts=1)
+        assert isinstance(projected, AgentManagedResult)
+        return HandlerSuccess(projected, actual_attempts=1)
+
     async def send(
         self, value: AgentSendInput, context: ExecutionContext
-    ) -> HandlerSuccess[AgentControlResult]:
-        return await self._write("send", value, context, text=value.text)
+    ) -> HandlerSuccess[AgentManagedResult]:
+        return await self._managed_write("send", value, context)
+
+    async def action(
+        self, value: AgentActionInput, context: ExecutionContext
+    ) -> HandlerSuccess[AgentManagedResult]:
+        return await self._managed_write("action", value, context)
+
+    async def answer(
+        self, value: AgentAnswerInput, context: ExecutionContext
+    ) -> HandlerSuccess[AgentManagedResult]:
+        return await self._managed_write("answer", value, context)
+
+    async def observe(
+        self, value: AgentObserveInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[AgentManagedResult]:
+        from jarvis.agent_tools import AGENT_INPUT_TYPES
+
+        stored = await self._actions.get(
+            value.actionId, source_conversation_id=self.source_conversation_id
+        )
+        if (
+            stored is None
+            or not stored.attempts
+            or stored.tool_name.removeprefix("agent.") not in AGENT_MANAGED_WRITES
+            or stored.execution_contract.implementation_revision
+            != AGENT_MANAGED_REVISION
+            or (captured := stored.agent_target) is None
+            or captured.managed_actor is None
+        ):
+            self._failure(WireFailure(code="action_not_found", dispatch="not_sent"))
+        operation = stored.tool_name.removeprefix("agent.")
+        original = AGENT_INPUT_TYPES[operation].model_validate(stored.payload)
+        assert isinstance(
+            original, AgentSendInput | AgentActionInput | AgentAnswerInput
+        )
+        recorded: AgentManagedResult | None = None
+        interaction_id = (
+            original.interactionId if isinstance(original, AgentAnswerInput) else None
+        )
+        if stored.result is not None and isinstance(
+            saved := stored.result.get("tool_result", stored.result), dict
+        ):
+            result = cast(dict[str, object], saved)
+            if stored.status == "succeeded" and result.get("type") == "Success":
+                try:
+                    prior = AgentManagedResult.model_validate(result.get("value"))
+                    if isinstance(original, AgentAnswerInput) or (
+                        isinstance(original, AgentActionInput)
+                        and original.operation == SIDE_CHAT_OPERATION
+                    ):
+                        evidence = validate_stored_agent_evidence(
+                            operation, stored.result.get("control")
+                        )
+                        if prior != classify_agent_receipt(
+                            operation,
+                            original,
+                            evidence.observed,
+                            capture=captured,
+                            action_id=value.actionId,
+                        ):
+                            raise ValueError("saved result lacks its bound receipt")
+                except ValueError:
+                    pass
+                else:
+                    if (
+                        prior.actionId == value.actionId
+                        and prior.target == captured.target
+                        and prior.interactionId == interaction_id
+                        and prior.state not in {"queued", "claimed", "unknown"}
+                    ):
+                        if prior.state == "recorded":
+                            recorded = prior
+                        else:
+                            return HandlerSuccess(prior, actual_attempts=0)
+            elif (
+                stored.status == "failed"
+                and isinstance(failed := result.get("error"), dict)
+                and cast(dict[str, object], failed).get("type") == "AgentFailure"
+            ):
+                error = AgentError.model_validate(failed)
+                if error.dispatch == "not_sent":
+                    return HandlerSuccess(
+                        AgentManagedResult(
+                            actionId=value.actionId,
+                            target=captured.target,
+                            state="not_sent",
+                            interactionId=interaction_id,
+                            reason=error.code,
+                        ),
+                        actual_attempts=0,
+                    )
+        try:
+            observed = await self._managed_call(
+                original, captured, value.actionId, observe=True
+            )
+            result = classify_agent_receipt(
+                operation,
+                original,
+                observed,
+                capture=captured,
+                action_id=value.actionId,
+            )
+        except ValueError:
+            reason = "managed_receipt_mismatch"
+        else:
+            if isinstance(result, AgentManagedResult):
+                # Only the same native request can settle the recorded form.
+                if recorded is None or (
+                    result.state in {"submitted", "closed"}
+                    and result.nativeId == recorded.nativeId
+                ):
+                    return HandlerSuccess(result, actual_attempts=1)
+                if result.state == "recorded" and result.nativeId == recorded.nativeId:
+                    # The exact receipt can survive the worker that held the form.
+                    live = await self.locate(ToolId("agent.info"), original)
+                    if (
+                        isinstance(live, AgentWriteTarget)
+                        and live.ref == captured.ref
+                        and live.managed is True
+                        and live.managed_actor is not None
+                        and live.managed_actor.conversation
+                        == captured.managed_actor.conversation
+                        and live.managed_epoch is not None
+                        and live.managed_epoch != captured.managed_epoch
+                    ):
+                        recorded = recorded.model_copy(
+                            update={"reason": "recorded_form_unconfirmed"}
+                        )
+                return HandlerSuccess(recorded, actual_attempts=1)
+            # A failed lookup says nothing about whether the original write ran.
+            reason = observed.code if isinstance(observed, WireFailure) else None
+        if recorded is not None:
+            return HandlerSuccess(recorded, actual_attempts=1)
+        return HandlerSuccess(
+            AgentManagedResult(
+                actionId=value.actionId,
+                target=captured.target,
+                state="unknown",
+                interactionId=interaction_id,
+                reason=reason,
+            ),
+            actual_attempts=1,
+        )
 
     async def text(
-        self, value: AgentSendInput, context: ExecutionContext
+        self, value: AgentTextInput, context: ExecutionContext
     ) -> HandlerSuccess[AgentControlResult]:
         return await self._write("text", value, context, text=value.text)
 

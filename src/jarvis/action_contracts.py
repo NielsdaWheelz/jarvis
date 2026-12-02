@@ -41,6 +41,8 @@ RETIRED_WORKER_REVISIONS = MappingProxyType(
         "codex": ("jarvis-codex-control-v1", "jarvis-codex-control-v2"),
     }
 )
+RETIRED_DELEGATION_REVISION = "jarvis-agent-control-v14"
+RETIRED_SEND_REVISION = "jarvis-agent-control-v14"
 _RETIRED_ATTACHMENT_WRITES = {"attachment.retain", "attachment.delete"}
 _RETIRED_WORKSPACE_REVISIONS = {
     tool: {f"jarvis-{tool.replace('.', '-')}-v{i}" for i in range(1, last + 1)}
@@ -239,6 +241,11 @@ type ActionContract = ExecutionContract | _ArchivedExecutionContract
 
 
 def retired_worker_revision(tool: str, revision: str) -> bool:
+    if (tool, revision) in {
+        (AGENT_DELEGATE_ID, RETIRED_DELEGATION_REVISION),
+        ("agent.send", RETIRED_SEND_REVISION),
+    }:
+        return True
     family, separator, _ = tool.partition(".")
     return bool(separator) and revision in RETIRED_WORKER_REVISIONS.get(family, ())
 

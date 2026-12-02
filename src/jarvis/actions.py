@@ -46,26 +46,38 @@ from jarvis.admission import AdmissionClosed, lock_tool_attempt
 from jarvis.agent_control import classify_agent_receipt
 from jarvis.agent_tools import (
     AGENT_DELEGATE_ID,
-    AGENT_IMPLEMENTATION_REVISION,
+    AGENT_DELEGATION_REVISION,
     AGENT_INPUT_TYPES,
     AGENT_WRITE_IDS,
     AgentActionEvidence,
-    AgentCloseReceipt,
+    AgentConversationInput,
+    AgentDelegateInput,
     AgentDelegateReceipt,
+    AgentDraftEditResult,
     AgentError,
-    AgentMachineId,
+    AgentManagedResult,
+    AgentObservation,
     AgentPlacement,
     AgentStartInput,
+    AgentTarget,
     AgentTargetInput,
-    AgentWriteResult,
+    AgentTrustGrantInput,
+    AgentTrustResult,
+    AgentWorktreeRemovalReceipt,
+    AgentWorktreeRemoveInput,
     AgentWriteTarget,
     DelegationState,
     JobDisposition,
     JobOutcome,
     JobTerminal,
-    WireFailure,
-    WireJobSubmission,
+    ManagedConversation,
+    ManagedDelegation,
+    ManagedResultSeal,
+    WireManagedReceipt,
+    WireSideChatReceipt,
     WireStartResult,
+    WireTrustReceipt,
+    agent_implementation,
     validate_agent_failure,
     validate_agent_success,
     validate_stored_agent_evidence,
@@ -149,7 +161,6 @@ LOCAL_RETRY_ACTION_IDS = EVENT_MUTATION_IDS.union(
     {AGENT_DELEGATE_ID, SUBMISSION_ABANDON_SPEC.id}
 )
 _MAX_RESOLUTION_TEXT_BYTES = 262_144
-_LEGACY_DELEGATION_REVISIONS = ("jarvis-agent-control-v12", "jarvis-agent-control-v13")
 
 
 GMAIL_WRITE_NAMES = ("gmail.create_draft", "gmail.update_draft", "gmail.send_draft")
@@ -807,18 +818,23 @@ class ActionStore:
         return tuple(results)
 
     async def require_worker_cutover_drained(self) -> None:
+        """Fence the stopped release before any retired action loses its runner."""
+        revision = action.c.execution_contract["implementation_revision"].as_string()
         async with self.engine.connect() as connection:
+            await connection.execute(text("SET TRANSACTION READ ONLY"))
             unfinished = await connection.scalar(
                 select(action.c.id)
                 .where(
                     unfinished_action_or_worker_ack(),
-                    retired_worker_predicate(
-                        action.c.tool_name,
-                        action.c.execution_contract[
-                            "implementation_revision"
-                        ].as_string(),
+                    or_(
+                        and_(
+                            action.c.tool_name == AGENT_DELEGATE_ID,
+                            revision.is_distinct_from(AGENT_DELEGATION_REVISION),
+                        ),
+                        retired_worker_predicate(action.c.tool_name, revision),
                     ),
                 )
+                .order_by(action.c.created_at, action.c.id)
                 .limit(1)
             )
         if unfinished is not None:
@@ -834,12 +850,20 @@ class ActionStore:
                     "delegation requires entered registration"
                 )
             receipt = AgentDelegateReceipt(job_id=job_id)
+            request = AgentDelegateInput.model_validate(stored.payload)
+            managed = ManagedDelegation(
+                launch_id=uuid5(job_id, "skid managed launch")
+                if request.after is None and request.target is None
+                else None
+            )
             await _update_action(
                 connection,
                 stored,
                 status="queued",
                 result=DelegationState(
-                    registration_receipt=receipt, machine=stored.agent_placement.machine
+                    registration_receipt=receipt,
+                    machine=stored.agent_placement.machine,
+                    managed=managed,
                 ).model_dump(mode="json"),
             )
             return receipt
@@ -864,7 +888,7 @@ class ActionStore:
         return tuple(map(stored_action, rows))
 
     async def enter_delegation_submission(
-        self, job_id: UUID, *, source_conversation_id: str
+        self, job_id: UUID, *, source_conversation_id: str, only_unentered: bool = False
     ) -> bool:
         async with self.engine.begin() as connection:
             await lock_conversation(connection, source_conversation_id)
@@ -875,6 +899,8 @@ class ActionStore:
                 return False
             stored = await require_locked_action(connection, job_id)
             state = delegation_state(stored)
+            if only_unentered and state.submission != "unentered":
+                return False
             if state.outcome is not None or state.submission == "confirmed":
                 raise ActionPersistenceDefect(
                     "delegation cannot enter submission on this machine"
@@ -886,21 +912,97 @@ class ActionStore:
                 )
             return True
 
-    async def confirm_delegation_submission(
-        self, receipt: WireJobSubmission
-    ) -> DelegationState:
+    async def prepare_managed_input(
+        self,
+        action_id: UUID,
+        terminal: JobTerminal,
+        conversation: ManagedConversation,
+        *,
+        source_conversation_id: str,
+        epoch: UUID | None = None,
+        original_launch_id: UUID | None = None,
+    ) -> bool:
         async with self.engine.begin() as connection:
-            stored = await require_locked_action(connection, receipt.job_id)
+            await lock_conversation(connection, source_conversation_id)
+            if (
+                await connection.scalar(latest_control(source_conversation_id))
+                == "pause"
+            ):
+                return False
+            stored = await require_locked_action(connection, action_id)
             state = delegation_state(stored)
-            if state.outcome is not None or state.submission != "entered":
-                raise ActionPersistenceDefect("delegation submission was not entered")
+            if (
+                state.submission != "entered"
+                or state.outcome is not None
+                or state.terminal is not None
+            ):
+                return False
             state = state.model_copy(
-                update={"submission": "confirmed", "terminal": receipt.job_terminal}
+                update={
+                    "terminal": terminal,
+                    "managed": state.managed.model_copy(
+                        update={
+                            "conversation": conversation,
+                            "input_epoch": epoch,
+                            "launch_id": state.managed.launch_id or original_launch_id,
+                        }
+                    ),
+                }
             )
             await _update_action(
                 connection, stored, result=state.model_dump(mode="json")
             )
-            return state
+            return True
+
+    async def confirm_managed_input(self, receipt: WireManagedReceipt) -> None:
+        async with self.engine.begin() as connection:
+            stored = await require_locked_action(connection, receipt.actionId)
+            state = delegation_state(stored)
+            if (
+                state.managed.conversation != receipt.target.conversation
+                or state.terminal is None
+                or state.terminal.terminal != receipt.target.ref
+                or (
+                    stored.agent_target is not None
+                    and stored.agent_target.managed_actor != receipt.target
+                )
+                or (
+                    state.managed.input_epoch is not None
+                    and state.managed.input_epoch != receipt.epoch
+                )
+                or state.submission not in {"entered", "confirmed"}
+                or state.outcome is not None
+                or receipt.state not in {"accepted", "steered"}
+                or not receipt.actualRoot
+                or not receipt.acceptedItem
+            ):
+                raise ActionPersistenceDefect(
+                    "managed input lacks a matching native binding"
+                )
+            if state.submission == "confirmed":
+                if (
+                    state.managed.actual_root,
+                    state.managed.accepted_item,
+                    state.managed.input_digest,
+                ) != (receipt.actualRoot, receipt.acceptedItem, receipt.digest):
+                    raise ActionPersistenceDefect("managed input binding changed")
+                return
+            state = state.model_copy(
+                update={
+                    "submission": "confirmed",
+                    "managed": state.managed.model_copy(
+                        update={
+                            "actual_root": receipt.actualRoot,
+                            "accepted_item": receipt.acceptedItem,
+                            "input_digest": receipt.digest,
+                            "input_epoch": receipt.epoch,
+                        }
+                    ),
+                }
+            )
+            await _update_action(
+                connection, stored, result=state.model_dump(mode="json")
+            )
 
     async def finish_delegation(
         self,
@@ -910,6 +1012,7 @@ class ActionStore:
         terminal: JobTerminal | None,
         acknowledge: bool,
         source_conversation_id: str,
+        managed_result: ManagedResultSeal | None = None,
     ) -> None:
         async with self.engine.begin() as connection:
             await lock_conversation(connection, source_conversation_id)
@@ -920,7 +1023,7 @@ class ActionStore:
                 or state.submission == "unentered"
                 or (
                     state.submission == "entered"
-                    and (acknowledge or outcome.state != "failed")
+                    and (acknowledge or outcome.state not in {"failed", "interrupted"})
                 )
             ):
                 raise ActionPersistenceDefect("delegation cannot accept an outcome")
@@ -928,9 +1031,27 @@ class ActionStore:
                 raise ActionPersistenceDefect(
                     "delegation result substituted its terminal"
                 )
+            managed = state.managed
+            if managed_result is not None:
+                if (
+                    not acknowledge
+                    or managed_result.actionId != job_id
+                    or managed_result.actualRoot != managed.actual_root
+                    or managed_result.state != outcome.state
+                    or not managed_result.matches(outcome.answer or "")
+                ):
+                    raise ActionPersistenceDefect(
+                        "managed result substituted its binding"
+                    )
+                managed = managed.model_copy(update={"result": managed_result})
+            elif acknowledge:
+                raise ActionPersistenceDefect(
+                    "managed acknowledgement needs its result seal"
+                )
             state = state.model_copy(
                 update={
                     "terminal": terminal or state.terminal,
+                    "managed": managed,
                     "outcome": outcome,
                     "ack_pending": acknowledge,
                 }
@@ -1863,7 +1984,7 @@ def _check_action_original(stored: StoredAction) -> None:
     if worker and (
         stored.tool_name not in AGENT_WRITE_IDS
         or stored.execution_contract.implementation_revision
-        != AGENT_IMPLEMENTATION_REVISION
+        != agent_implementation(stored.tool_name)
         or not stored.has_action_request
     ):
         raise ValueError("current worker contract is invalid")
@@ -1879,9 +2000,15 @@ def _check_action_original(stored: StoredAction) -> None:
             stored.origin_message_id
         ):
             raise ValueError("workspace action identity changed")
-    if (stored.tool_name in ("agent.start", AGENT_DELEGATE_ID)) != (
-        stored.current_execution_contract.agent_placement is not None
-    ):
+    if (
+        stored.tool_name
+        in (
+            "agent.start",
+            "agent.trust_grant",
+            "agent.worktree_remove",
+            AGENT_DELEGATE_ID,
+        )
+    ) != (stored.current_execution_contract.agent_placement is not None):
         raise ValueError("worker placement capture differs from its operation")
     if worker:
         verb = stored.tool_name.removeprefix("agent.")
@@ -1890,10 +2017,40 @@ def _check_action_original(stored: StoredAction) -> None:
             stored.agent_placement.machine != stored.payload["machine"]
         ):
             raise ValueError("worker placement label differs from its request")
+        if (
+            isinstance(request, AgentTrustGrantInput | AgentWorktreeRemoveInput)
+            and request.machineId != stored.agent_placement.machine_id
+        ):
+            raise ValueError("worker request differs from its inspected machine")
         captured = stored.agent_target
-        requested = request.target if isinstance(request, AgentTargetInput) else None
+        requested = (
+            request.target
+            if isinstance(request, AgentTargetInput | AgentDelegateInput)
+            else None
+        )
         if requested != (captured.target if captured is not None else None):
             raise ValueError("worker target differs from its immutable capture")
+        if (
+            isinstance(request, AgentDelegateInput)
+            and captured is not None
+            and (
+                captured.managed is not True
+                or captured.managed_epoch is None
+                or captured.managed_actor is None
+                or captured.managed_actor.ref != captured.ref
+                or captured.managed_actor.session.machine
+                != stored.agent_placement.machine_id
+                or captured.target.machine != stored.agent_placement.machine
+            )
+        ):
+            raise ValueError("delegation lacks its exact managed session")
+        if isinstance(request, AgentConversationInput) and (
+            captured is None
+            or not request.matches_session(
+                captured.managed_actor, captured.managed_epoch
+            )
+        ):
+            raise ValueError("worker request differs from its captured conversation")
 
 
 def _check_action_progress(stored: StoredAction) -> None:
@@ -1954,9 +2111,17 @@ def _check_action_progress(stored: StoredAction) -> None:
             if stored.tool_name in AGENT_WRITE_IDS:
                 verb = str(stored.tool_name).removeprefix("agent.")
                 if stored.status == "succeeded":
-                    validate_agent_success(
+                    worker_receipt = validate_agent_success(
                         verb, stored.payload, result["value"], require_confirmed=True
                     )
+                    if isinstance(
+                        worker_receipt,
+                        AgentManagedResult
+                        | AgentTrustResult
+                        | AgentDraftEditResult
+                        | AgentWorktreeRemovalReceipt,
+                    ) and (worker_receipt.actionId != stored.id):
+                        raise ValueError("managed receipt differs from its action")
                 elif isinstance(result["error"], dict):
                     error = cast(dict[str, object], result["error"])
                     if error.get("type") == "AgentFailure":
@@ -2030,8 +2195,7 @@ def _stored_result_fields(stored: StoredAction) -> dict[str, object]:
         return value
     if set(value) != {"tool_result", "control"}:
         raise ActionPersistenceDefect("invalid private worker receipt")
-    if not legacy_managed_worker(stored):
-        _agent_evidence(stored, value["control"])
+    _agent_evidence(stored, value["control"])
     result = value["tool_result"]
     if not isinstance(result, dict):
         raise ActionPersistenceDefect("invalid private worker receipt")
@@ -2090,10 +2254,17 @@ def stored_action_result(stored: StoredAction | None) -> ToolResult | None:
     if stored is None:
         return None
     if not isinstance(stored.execution_contract, action_contracts.ExecutionContract):
-        if is_registered_delegation(stored):
-            return _registration_result(stored)
-        if legacy_managed_worker(stored) and stored.status in {"succeeded", "failed"}:
-            return _stored_tool_result(stored)
+        if (receipt := recorded_delegation_receipt(stored)) is not None:
+            registration, _, _ = receipt
+            return {"type": "Success", "value": registration.model_dump(mode="json")}
+        if archived_worker_action(stored) and stored.status in {"succeeded", "failed"}:
+            result = stored.result or {}
+            if set(result) == {"tool_result", "control"}:
+                result = _json_object(
+                    cast(dict[str, object], result["tool_result"]), "public tool result"
+                )
+            if result.get("type") in {"Success", "Failure"}:
+                return _tool_result(result)
         if (
             stored.tool_name in action_contracts.ARCHIVED_RESULT_TOOLS
             and stored.status in {"succeeded", "failed"}
@@ -2222,7 +2393,13 @@ def _agent_receipt_resolution(
 ) -> tuple[Literal["succeeded", "failed", "uncertain"], dict[str, object]]:
     operation = str(stored.tool_name).removeprefix("agent.")
     value = AGENT_INPUT_TYPES[operation].model_validate(stored.payload)
-    if not isinstance(value, AgentStartInput | AgentTargetInput):
+    if not isinstance(
+        value,
+        AgentStartInput
+        | AgentTargetInput
+        | AgentTrustGrantInput
+        | AgentWorktreeRemoveInput,
+    ):
         raise ActionPersistenceDefect("worker receipt has foreign input")
     observed = (
         None
@@ -2234,8 +2411,21 @@ def _agent_receipt_resolution(
         value,
         observed,
         machine_id=stored.agent_placement.machine_id if operation == "start" else None,
+        capture=stored.agent_target,
+        action_id=stored.id,
     )
-    if result is None:
+    if (
+        result is None
+        or (
+            isinstance(result, AgentManagedResult)
+            and result.state in {"claimed", "unknown"}
+        )
+        or (isinstance(result, AgentTrustResult) and result.state == "unknown")
+        or (
+            isinstance(result, AgentWorktreeRemovalReceipt)
+            and result.state == "unknown"
+        )
+    ):
         return "uncertain", agent_uncertainty_result(stored)
     failed = isinstance(result, AgentError)
     return (
@@ -2375,10 +2565,15 @@ def retired_worker_predicate(
     tool: ColumnElement[str], revision: ColumnElement[str]
 ) -> ColumnElement[bool]:
     return or_(
+        and_(
+            tool == AGENT_DELEGATE_ID,
+            revision == action_contracts.RETIRED_DELEGATION_REVISION,
+        ),
+        and_(tool == "agent.send", revision == action_contracts.RETIRED_SEND_REVISION),
         *(
             and_(tool.like(f"{family}.%"), revision.in_(revisions))
             for family, revisions in action_contracts.RETIRED_WORKER_REVISIONS.items()
-        )
+        ),
     )
 
 
@@ -2408,6 +2603,10 @@ def _agent_evidence(stored: StoredAction, value: object) -> None:
 def registered_delegation() -> ColumnElement[bool]:
     return (
         (action.c.tool_name == AGENT_DELEGATE_ID)
+        & (
+            action.c.execution_contract["implementation_revision"].as_string()
+            == AGENT_DELEGATION_REVISION
+        )
         & action.c.result.is_not(None)
         & action.c.result.op("?")("registration_receipt")
     )
@@ -2424,57 +2623,28 @@ def scoped_delegation(scope: str) -> ColumnElement[bool]:
     )
 
 
-class _LegacyDelegationState(DelegationState):
-    machine_id: AgentMachineId | None
-
-
-def legacy_managed_worker(stored: StoredAction) -> bool:
-    return (
-        stored.execution_contract.implementation_revision
-        in _LEGACY_DELEGATION_REVISIONS
-    )
-
-
 def is_registered_delegation(stored: StoredAction) -> bool:
     return (
         stored.tool_name == AGENT_DELEGATE_ID
-        and (
-            legacy_managed_worker(stored)
-            or stored.execution_contract.implementation_revision
-            == AGENT_IMPLEMENTATION_REVISION
-        )
+        and isinstance(stored.execution_contract, action_contracts.ExecutionContract)
+        and stored.execution_contract.implementation_revision
+        == AGENT_DELEGATION_REVISION
         and stored.result is not None
         and "registration_receipt" in stored.result
     )
 
 
 def followup_placement(prior: StoredAction) -> AgentPlacement | None:
-    if not is_registered_delegation(prior):
-        return None
-    state = delegation_state(prior)
-    if isinstance(state, _LegacyDelegationState):
-        if state.machine_id is None:
-            return None
-        return AgentPlacement(machine=state.machine, machine_id=state.machine_id)
-    return prior.agent_placement
+    return prior.agent_placement if is_registered_delegation(prior) else None
 
 
 def delegation_state(stored: StoredAction) -> DelegationState:
-    if legacy_managed_worker(stored):
-        state = _LegacyDelegationState.model_validate(stored.result)
-    elif (
-        stored.execution_contract.implementation_revision
-        == AGENT_IMPLEMENTATION_REVISION
-    ):
-        state = DelegationState.model_validate(stored.result)
-        if state.machine != stored.agent_placement.machine:
-            raise ActionPersistenceDefect("delegation label differs from its placement")
-    else:
+    if not is_registered_delegation(stored):
         raise ActionPersistenceDefect("unknown registered delegation revision")
-    if (
-        stored.tool_name != AGENT_DELEGATE_ID
-        or state.registration_receipt.job_id != stored.id
-    ):
+    state = DelegationState.model_validate(stored.result)
+    if state.machine != stored.agent_placement.machine:
+        raise ActionPersistenceDefect("delegation label differs from its placement")
+    if state.registration_receipt.job_id != stored.id:
         raise ActionPersistenceDefect("recorded delegation differs from its action")
     expected = (
         "queued" if state.outcome is None else _JOB_TERMINAL_STATUS[state.outcome.state]
@@ -2484,18 +2654,60 @@ def delegation_state(stored: StoredAction) -> DelegationState:
         or (state.outcome is None and state.ack_pending)
         or (state.outcome is not None and state.submission == "unentered")
         or (state.terminal is not None and state.submission == "unentered")
-        or (
-            isinstance(state, _LegacyDelegationState)
-            and state.submission != "unentered"
-            and state.machine_id is None
-        )
     ):
         raise ActionPersistenceDefect("delegation lifecycle disagrees with its state")
     return state
 
 
+def recorded_delegation_receipt(
+    stored: StoredAction,
+) -> tuple[AgentDelegateReceipt, AgentTarget | None, JobOutcome | None] | None:
+    """Select the public fields without loading any execution state."""
+    result = stored.result
+    if (
+        stored.tool_name != AGENT_DELEGATE_ID
+        or result is None
+        or "registration_receipt" not in result
+        or not (is_registered_delegation(stored) or archived_worker_action(stored))
+    ):
+        return None
+    receipt = AgentDelegateReceipt.model_validate(result["registration_receipt"])
+    terminal = result.get("terminal")
+    target = None
+    if terminal is not None:
+        if not isinstance(terminal, dict):
+            raise ActionPersistenceDefect("recorded delegation terminal is invalid")
+        target = AgentTarget.model_validate(
+            {
+                "machine": result.get("machine"),
+                "handle": cast(dict[str, object], terminal).get("handle"),
+            }
+        )
+    outcome = (
+        None
+        if result.get("outcome") is None
+        else JobOutcome.model_validate(result["outcome"])
+    )
+    expected = "queued" if outcome is None else _JOB_TERMINAL_STATUS[outcome.state]
+    if receipt.job_id != stored.id or stored.status != expected:
+        raise ActionPersistenceDefect(
+            "recorded delegation receipt differs from its action"
+        )
+    return receipt, target, outcome
+
+
 def action_resolution_text(stored: StoredAction) -> str:
     """Frame the immutable outcome as host evidence, never owner speech."""
+    if (receipt := recorded_delegation_receipt(stored)) is not None:
+        return json.dumps(
+            {
+                "type": "agent_delegation_result",
+                "request_ref": str(stored.origin_message_id),
+                **delegation_evidence(*receipt),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
     if not isinstance(stored.execution_contract, action_contracts.ExecutionContract):
         return (
             f"historical action {stored.id}; tool: {stored.tool_name}; "
@@ -2508,20 +2720,6 @@ def action_resolution_text(stored: StoredAction) -> str:
         "arguments": stored.arguments,
         "status": stored.status,
     }
-    if (
-        stored.tool_name == AGENT_DELEGATE_ID
-        and stored.result is not None
-        and "registration_receipt" in stored.result
-    ):
-        return json.dumps(
-            {
-                "type": "agent_delegation_result",
-                "request_ref": str(stored.origin_message_id),
-                **delegation_evidence(delegation_state(stored)),
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
     context["result"] = public_resolution_result(stored)
     return json.dumps(
         context, ensure_ascii=False, separators=(",", ":"), sort_keys=True
@@ -2583,6 +2781,7 @@ def public_resolution_result(stored: StoredAction) -> dict[str, object]:
             "type": "Failure",
             "error": {
                 "type": "Unknown",
+                "actionId": str(stored.id),
                 "observed": _compact_agent_observation(control.observed),
             },
         }
@@ -2638,7 +2837,7 @@ def public_resolution_result(stored: StoredAction) -> dict[str, object]:
 
 
 def _compact_agent_observation(
-    value: WireFailure | WireStartResult | AgentWriteResult | AgentCloseReceipt | None,
+    value: AgentObservation | None,
 ) -> dict[str, object] | None:
     if value is None:
         return None
@@ -2656,10 +2855,25 @@ def _compact_agent_observation(
             "creation": launch.creation,
             "failure": None if launch.failure is None else launch.failure.code,
         }
+    if isinstance(value, WireTrustReceipt):
+        return {"decisionId": str(value.id), "state": value.state}
+    if isinstance(value, WireSideChatReceipt):
+        return {"asideId": str(value.asideId), "state": value.state}
     fields = value.model_dump(mode="json", exclude_none=True)
     return {
         key: fields[key]
-        for key in ("code", "dispatch", "method", "outcome", "interrupt", "terminal")
+        for key in (
+            "code",
+            "dispatch",
+            "method",
+            "outcome",
+            "interrupt",
+            "terminal",
+            "actionId",
+            "interactionId",
+            "state",
+            "nativeId",
+        )
         if key in fields
     }
 

@@ -848,7 +848,7 @@ class AgentController:
             self._failure(
                 WireFailure(code="ReviewStale", dispatch="not_sent"), target=target
             )
-        if inspection is None:
+        if (inspection is None) == (result.queuedMessage is None):
             self._failure(
                 WireFailure(code="ReviewWorkScopeUnavailable", dispatch="not_sent"),
                 target=target,
@@ -859,6 +859,7 @@ class AgentController:
                 conversation=result.conversation,
                 epoch=result.epoch,
                 workInspection=inspection,
+                queuedMessage=result.queuedMessage,
             ),
             actual_attempts=1,
         )
@@ -1498,6 +1499,7 @@ class AgentController:
                         actor.model_dump_json(),
                         "--environment-id",
                         environment,
+                        *(["--turn", value.targetId] if value.targetId else []),
                         *(["--observe"] if observe else []),
                     ],
                     WireSideChatReceipt,

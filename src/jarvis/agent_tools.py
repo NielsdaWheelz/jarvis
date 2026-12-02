@@ -371,8 +371,13 @@ class AgentActionInput(AgentTargetInput):
 
     @model_validator(mode="after")
     def bounded_body(self) -> AgentActionInput:
-        if self.operation == SIDE_CHAT_OPERATION and (self.targetId or self.arguments):
-            raise ValueError("side chat accepts the selected target and epoch")
+        if self.operation == SIDE_CHAT_OPERATION:
+            if self.arguments:
+                raise ValueError(
+                    "side chat accepts an optional source turn in targetId"
+                )
+            if self.targetId is not None:
+                _review_work_id(self.targetId)
         _literal_text(self.body())
         return self
 
@@ -1248,6 +1253,11 @@ class ReviewWorkInspection(ClosedModel):
         return self
 
 
+class QueuedMessage(ClosedModel):
+    text: str = Field(max_length=AGENT_RAW_LIMIT_BYTES)
+    digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class WireWorkInspectionPage(ClosedModel):
     # Only these fields from the generic ReviewPage can reach this tool.
     model_config = ConfigDict(extra="ignore")
@@ -1256,6 +1266,7 @@ class WireWorkInspectionPage(ClosedModel):
     epoch: UUID
     workId: ReviewWorkID
     workInspection: ReviewWorkInspection | None = None
+    queuedMessage: QueuedMessage | None = None
 
 
 class ReviewConditionalChoices(ClosedModel):
@@ -1444,12 +1455,15 @@ class WireManagedReceipt(_Wire):
 
 
 class _SideChatSource(_Wire):
+    throughTurn: ReviewWorkID | None = None
     target: ManagedTarget
     epoch: UUID
     environmentId: ScopedThreadId
 
 
 class _SideChatDestination(_Wire):
+    forkTurn: ReviewWorkID | None = None
+    emptyFork: bool = False
     machine: AgentMachineId
     provider: Literal["Claude", "Codex"]
     account: str
@@ -1700,7 +1714,8 @@ class AgentWorkInspectResult(ClosedModel):
     target: AgentTarget
     conversation: ManagedConversation
     epoch: UUID
-    workInspection: ReviewWorkInspection
+    workInspection: ReviewWorkInspection | None = None
+    queuedMessage: QueuedMessage | None = None
 
 
 class AgentReadResult(ClosedModel):

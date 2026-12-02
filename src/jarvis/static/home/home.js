@@ -3,7 +3,8 @@ import { renderWorkspaceApprovals } from "./approval-form.js";
 import { el, button, link } from "./home-dom.js";
 import { draftPreview, openEditor } from "./mail-editor.js";
 import { bindFiles, drivePath, driveRoute, originStatus } from "./drive.js";
-import { chatAttention, instant, precedingArticle, tracked } from "./chat-attention.js";
+import { chatPage } from "./chat-page.js";
+import { chatAttention, instant, tracked } from "./chat-attention.js";
 
 import { address } from "./home-address.js";
 import { linkedText, parseMessage, renderMarkdown, showTableControls, updateCitations } from "./chat-reader.js";
@@ -41,7 +42,7 @@ const presence = bindPresence({
   openOwed(href) {
     if (address(href)?.kind === "message") navigate(href);
   },
-  keepBottom: preservePage,
+  keep: (change, quiet) => page.keep(change, quiet),
 });
 const draftKey = "jarvis.home.draft";
 let reloadReading = null;
@@ -77,12 +78,21 @@ const time = (at, zone) =>
   });
 const chat = $("chat");
 const transcript = $("messages");
-let pinned = true, scrollTarget = null, heldPosition = null, pendingOpening = null;
-let advance = null, receiptSequence = 0;
-let fontLoad = "waiting", fontOpening = null;
-let reread = true, visitOpening = true, placeVisit = true, earlierRead = null;
+let receiptSequence = 0;
+let reread = true, hasRead = false, earlierRead = null;
 const fine = matchMedia("(pointer: fine)");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const page = chatPage({
+  chat,
+  sheet: $("chat-page"),
+  list: transcript,
+  tail: $("presence-tail"),
+  reduced: () => reducedMotion.matches,
+  held: () => Boolean(isDetail(location.pathname) || chatReturn),
+  clamp: () => attention.head(),
+  changing: () => attention.beforeLayoutChange(),
+  changed: () => attention.update(),
+});
 const attention = chatAttention({
   chat,
   list: transcript,
@@ -91,18 +101,14 @@ const attention = chatAttention({
   icon: $("chat-icon"),
   live: $("chat-live"),
   formatTime: stampTime,
-  advancing: () => Boolean(advance),
-  stopAttending() { placeVisit = pinned; },
+  port: page.port,
+  keep: page.keep,
+  go: page.go,
+  disarm: page.disarm,
+  moving: page.moving,
   newVisit() {
-    reread = visitOpening = true;
+    reread = true;
     refresh();
-  },
-  preservePosition: preserveChatPosition,
-  place(node) {
-    finishAdvance();
-    fontOpening = null;
-    pinned = false;
-    scrollChat(insetPosition(node));
   },
   jump(id) { navigate("/m/" + id); },
   earlier: earlierMessages,
@@ -142,17 +148,13 @@ function changeState(values, path = location.href) {
   replaceEntry({ ...history.state, ...values }, path);
 }
 function setPanel() {
-  finishAdvance();
   const open = Boolean(history.state?.panel);
-  if (!open && mobile.matches && chat.clientHeight) heldPosition = chatAnchor();
+  if (!open && mobile.matches) page.hold();
   document.body.dataset.panel = open ? "open" : "closed";
   $("sidebar-open").setAttribute("aria-expanded", String(open));
   $("chat-bar").hidden = !open || (!mobile.matches && !isDetail(location.pathname));
   presence.place(open && mobile.matches);
-  if (chat.clientHeight) {
-    if (!applyOpening()) restoreChatAnchor(heldPosition);
-    heldPosition = null;
-  }
+  if (chat.clientHeight && page.release()) page.open(attention.first());
   attention.update();
 }
 mobile.addEventListener("change", setPanel);
@@ -187,7 +189,7 @@ document.addEventListener("keydown", (e) => {
   if (dragDepth) clearDrag();
   else if (!$("discard-choice").hidden) $("keep").click();
   else if (!$("draft-choice").hidden) {
-    preservePage(() => { $("draft-choice").hidden = true; });
+    $("draft-choice").hidden = true;
     $("message").focus({ preventScroll: true });
   } else if (mobile.matches && history.state?.panel) closeSidebar();
 });
@@ -195,39 +197,38 @@ function canStage() {
   return !activeSend && (!draft.uncertain || receiptMissing) && $("discard-choice").hidden;
 }
 function fitMessage() {
-  const field = $("message");
-  const scroll = field.scrollTop;
-  field.style.height = "auto";
-  field.style.height = field.scrollHeight + "px";
-  field.scrollTop = scroll;
+  page.keep(() => {
+    const field = $("message");
+    const scroll = field.scrollTop;
+    field.style.height = "auto";
+    field.style.height = field.scrollHeight + "px";
+    field.scrollTop = scroll;
+  });
 }
 function updateComposer(rows) {
-  preservePage(() => {
-    if (rows) $("file-list").replaceChildren(...rows);
-    const field = $("message");
-    if (field.value !== draft.text) field.value = draft.text;
-    const editable = !activeSend && !draft.uncertain;
-    field.readOnly = !editable;
-    $("composer").toggleAttribute("data-sending", Boolean(activeSend));
-    $("composer").toggleAttribute("data-held", draft.uncertain && !activeSend);
-    $("files").disabled = !canStage();
-    $("context").hidden = !draft.ref;
-    $("ref-label").textContent = draft.ref ? "about · " + (draft.refLabel || label(draft.ref)) : "";
-    $("remove-ref").hidden = !editable;
-    for (const control of $("file-list").querySelectorAll("button")) {
-      const restore = control.dataset.reselect !== undefined;
-      control.hidden = !editable && !(restore && canStage());
-      control.disabled = selections.length > 0;
-    }
-    const missing = draft.files.some((entry) => !entry.file);
-    $("attach").hidden = $("send").hidden = !editable;
-    $("retry-send").hidden = Boolean(activeSend) || !draft.uncertain;
-    $("send").disabled = !editable || selections.length > 0 || missing || (!draft.text.trim() && !draft.files.length);
-    $("retry-send").disabled = selections.length > 0 || missing;
-    $("discard").hidden = $("retry-send").hidden;
-    $("discard").disabled = selections.length > 0;
-    fitMessage();
-  });
+  if (rows) $("file-list").replaceChildren(...rows);
+  const field = $("message");
+  if (field.value !== draft.text) field.value = draft.text;
+  const editable = !activeSend && !draft.uncertain;
+  field.readOnly = !editable;
+  $("composer").toggleAttribute("data-sending", Boolean(activeSend));
+  $("composer").toggleAttribute("data-held", draft.uncertain && !activeSend);
+  $("files").disabled = !canStage();
+  $("context").hidden = !draft.ref;
+  $("ref-label").textContent = draft.ref ? "about · " + (draft.refLabel || label(draft.ref)) : "";
+  $("remove-ref").hidden = !editable;
+  for (const control of $("file-list").querySelectorAll("button")) {
+    const restore = control.dataset.reselect !== undefined;
+    control.hidden = !editable && !(restore && canStage());
+    control.disabled = selections.length > 0;
+  }
+  const missing = draft.files.some((entry) => !entry.file);
+  $("retry-send").hidden = Boolean(activeSend) || !draft.uncertain;
+  $("send").disabled = !editable || selections.length > 0 || missing || (!draft.text.trim() && !draft.files.length);
+  $("retry-send").disabled = selections.length > 0 || missing;
+  $("discard").hidden = $("retry-send").hidden;
+  $("discard").disabled = selections.length > 0;
+  fitMessage();
 }
 $("remove-ref").onclick = () => {
   draft.ref = null;
@@ -426,7 +427,7 @@ function discuss(ref, title, origin) {
   const blocked = activeSend || draft.uncertain;
   openSidebar(origin, blocked);
   if (blocked) {
-    preservePage(() => { $("file-problem").textContent = "settle the earlier message first."; });
+    $("file-problem").textContent = "settle the earlier message first.";
     return;
   }
   const choice = $("draft-choice");
@@ -445,7 +446,7 @@ function discuss(ref, title, origin) {
   )
     return use();
   const keep = button("keep draft", () => {
-    preservePage(() => { choice.hidden = true; });
+    choice.hidden = true;
     $("message").focus({ preventScroll: true });
   });
   choice.replaceChildren(
@@ -453,7 +454,7 @@ function discuss(ref, title, origin) {
     keep,
     button("use this item", use),
   );
-  preservePage(() => { choice.hidden = false; });
+  choice.hidden = false;
   keep.focus({ preventScroll: true });
 }
 async function request(path, { allowServerError = false, ...options } = {}) {
@@ -473,10 +474,14 @@ async function request(path, { allowServerError = false, ...options } = {}) {
       files.close();
       artifacts.leave();
       showWorkspaceApprovals(null);
-      for (const id of ["object", "object-tools", "location", "todo-list", "messages"])
+      page.disarm();
+      page.keep(() => {
+        transcript.replaceChildren();
+        attention.clearProjection();
+      });
+      for (const id of ["object", "object-tools", "location", "todo-list"])
         $(id).replaceChildren();
       $("todo-empty").hidden = true;
-      attention.clearProjection();
       knownTerminals.clear();
       failure({ login: true }, "sign in");
     }
@@ -516,8 +521,7 @@ function showConnection() {
   );
 }
 function caption(text) {
-  const node = $("receipt");
-  if (node.textContent !== text) preservePage(() => { node.textContent = text; });
+  if ($("receipt").textContent !== text) $("receipt").textContent = text;
 }
 function resetDraft() {
   draft = newDraft();
@@ -540,61 +544,41 @@ function resetDraft() {
   showFiles();
 }
 $("discard").onclick = () => {
-  preservePage(() => {
-    $("compose-actions").hidden = true;
-    $("discard-choice").hidden = false;
-  });
+  $("compose-actions").hidden = true;
+  $("discard-choice").hidden = false;
   $("keep").focus({ preventScroll: true });
 };
 $("keep").onclick = () => {
-  preservePage(() => {
-    $("discard-choice").hidden = true;
-    $("compose-actions").hidden = false;
-  });
+  $("discard-choice").hidden = true;
+  $("compose-actions").hidden = false;
   $("discard").focus({ preventScroll: true });
 };
 $("confirm-discard").onclick = () => {
   if (activeSend || !draft.uncertain) return;
   if (armed?.submission === draft.id) armed = null;
-  preservePage(resetDraft);
+  page.disarm();
+  resetDraft();
   $("message").focus({ preventScroll: true });
   refresh();
 };
-function finishAdvance() {
-  advance?.cancel();
-  advance = null;
-}
 function accepted(receipt, submission) {
   if (loginRequired) return;
   if (draft.id !== submission && $("msg-" + receipt.id)) return;
   receiptSequence++;
-  finishAdvance();
   if (draft.id !== submission) {
-    merge([receipt.message]);
+    page.keep(() => merge([receipt.message]));
     return;
   }
   const focused = $("composer").contains(document.activeElement);
-  const follow = pinned && chat.clientHeight && chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 2;
-  const anchor = chatAnchor();
-  const last = transcript.querySelector(":scope > article:last-child");
-  const offset = last && chatOffset(last);
-  const scroll = chat.scrollTop;
   if (armed?.submission === submission) armed.request = receipt.id;
-  resetDraft();
-  merge([receipt.message]);
-  presence.accepted();
-  if (follow) scrollChat(chat.scrollHeight);
-  else restoreChatAnchor(anchor);
+  page.keep(() => {
+    resetDraft();
+    merge([receipt.message]);
+    attention.crossed();
+    page.cross(submission, $("msg-" + receipt.id));
+    presence.accepted();
+  });
   if (focused) $("message").focus({ preventScroll: true });
-  if (follow && last && scroll !== chat.scrollTop && !document.hidden && !reducedMotion.matches) {
-    const dy = offset - chatOffset(last);
-    if (dy) {
-      attention.beforeLayoutChange();
-      advance = $("chat-page").animate([{ transform: "translateY(" + dy + "px)" }, { transform: "none" }],
-        { duration: Math.min(420, 140 + .5 * Math.abs(dy)), easing: "cubic-bezier(.2,0,0,1)" });
-      advance.onfinish = () => { advance = null; };
-    }
-  }
   present();
 }
 function validReceipt(receipt) {
@@ -630,6 +614,7 @@ function reconcile() {
   return checking;
 }
 function releaseSubmission() {
+  page.disarm();
   draft.uncertain = false;
   draft.id = null;
   armed = null;
@@ -661,12 +646,10 @@ $("composer").onsubmit = async (event) => {
   updateComposer();
   $("message").focus({ preventScroll: true });
   attention.sent();
-  fontOpening = pendingOpening = null;
-  pinned = true;
-  scrollChat(chat.scrollHeight);
-  const sending = setTimeout(() => caption("sending…"), 400);
+  page.arm(id);
+  const sending = setTimeout(() => page.keep(() => caption("sending…"), true), 400);
   const waiting = setTimeout(() => {
-    preservePage(() => { $("stop-waiting").hidden = false; });
+    page.keep(() => { $("stop-waiting").hidden = false; }, true);
   }, 10000);
   let receipt;
   try {
@@ -791,7 +774,7 @@ function renderMessage(m, existing) {
     Object.assign(node.dataset, { role: m.role, source: m.source, day: localDay });
   }
   if (node.messageText !== m.text) {
-    const reader = renderMarkdown(m, parseMessage(m.text));
+    const reader = renderMarkdown(m, parseMessage(m.text), null, page.keep);
     node.messageText = m.text;
     if (node.reader) node.reader.replaceWith(reader);
     else node.append(reader);
@@ -880,89 +863,14 @@ function renderMessage(m, existing) {
   return node;
 }
 function chatOffset(node) {
-  return node.getBoundingClientRect().top - chat.getBoundingClientRect().top;
+  return node.getBoundingClientRect().top - page.port().top;
 }
-function insetPosition(node) {
-  const preceding = precedingArticle(node);
-  const line = parseFloat(getComputedStyle(preceding?.reader || node).lineHeight);
-  return chat.scrollTop + chatOffset(node) - 4.5 * line;
-}
-function scrollChat(top) {
-  if (!chat.clientHeight) return;
-  const target = Math.min(Math.max(0, top), chat.scrollHeight - chat.clientHeight);
-  const before = chat.scrollTop;
-  if (fontOpening && fontOpening.scrollTop !== before) fontOpening = null;
-  if (Math.abs(before - target) < .02) return;
-  finishAdvance();
-  chat.scrollTop = target;
-  if (chat.scrollTop !== before) {
-    scrollTarget = chat.scrollTop;
-    if (fontOpening) fontOpening.scrollTop = scrollTarget;
-  }
-}
-function chatAnchor() {
-  if (!chat.clientHeight) return null;
-  const top = chat.getBoundingClientRect().top;
-  const node = [...transcript.children].find((child) =>
-    child.matches("article") && child.getBoundingClientRect().bottom > top);
-  return node ? { id:node.id, offset:chatOffset(node) } : null;
-}
-function preserveChatPosition(change) {
-  const anchor = chatAnchor();
-  change();
-  restoreChatAnchor(anchor);
-}
-function preservePage(change) {
-  finishAdvance();
-  const anchor = chatAnchor();
-  const bottom = pinned && !pendingOpening && chat.clientHeight &&
-    chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 2;
-  attention.beforeLayoutChange();
-  change();
-  if (bottom) scrollChat(chat.scrollHeight);
-  else restoreChatAnchor(anchor);
-  attention.update();
-}
-function restoreChatAnchor(anchor) {
-  const node = anchor && $(anchor.id);
-  if (node) scrollChat(chat.scrollTop + chatOffset(node) - anchor.offset);
-}
-function applyOpening() {
-  if (fontLoad === "waiting" || !pendingOpening || !chat.clientHeight) return;
-  const opening = pendingOpening;
-  const { node, capped, exactOffset } = opening;
-  pendingOpening = null;
-  if (chatReturn) return;
-  if (exactOffset !== undefined) {
-    if (location.pathname !== "/m/" + selectedMessage || node.id !== "msg-" + selectedMessage) return;
-    scrollChat(chat.scrollTop + chatOffset(node) - exactOffset);
-  } else {
-    if (selectedMessage || isDetail(location.pathname)) return;
-    scrollChat(capped ? 0 : node ? insetPosition(node) : chat.scrollHeight);
-  }
-  if (fontLoad === "fallback") fontOpening = { ...opening, scrollTop: chat.scrollTop };
-  return true;
-}
-chat.addEventListener("scroll", () => {
-  const programmatic = chat.scrollTop === scrollTarget;
-  scrollTarget = null;
-  if (programmatic) return;
-  finishAdvance();
-  fontOpening = pendingOpening = null;
-  const remaining = chat.scrollHeight - chat.scrollTop - chat.clientHeight;
-  pinned = draft.uncertain ? remaining <= 2 : remaining < 48;
-}, { capture:true, passive:true });
-
-for (const event of ["wheel", "touchstart", "pointerdown", "keydown"])
-  chat.addEventListener(event, finishAdvance, { capture: true, passive: true });
 
 let checkingVisible = new Set();
 function merge(items, absent = []) {
-  let anchor, ordered;
+  let ordered;
   function beginLayout() {
-    finishAdvance();
-    anchor = chatAnchor();
-    attention.beforeLayoutChange(absent.map(node => node.dataset.messageId));
+    if (absent.length) attention.beforeLayoutChange(absent.map(node => node.dataset.messageId));
     const edge = absent.length && $("msg-" + oldest)?.dataset.order;
     for (const node of absent) {
       checkingVisible.delete(node.dataset.messageId);
@@ -1042,8 +950,7 @@ function merge(items, absent = []) {
     }
     for (const head of heads.values()) head.remove();
   }
-  attention.update();
-  restoreChatAnchor(anchor);
+  attention.placeRule();
 }
 
 function showWorkspaceApprovals(approvals) {
@@ -1109,7 +1016,7 @@ async function settlePage(version) {
 async function messages(ver, paired) {
   const signal = () => AbortSignal.any([chatVisit.signal, AbortSignal.timeout(6000)]);
   const version = receiptSequence;
-  const initial = latest === null;
+  const initial = !hasRead;
   const allPages = initial || reread;
   reread = false;
   const pages = [];
@@ -1159,19 +1066,12 @@ async function messages(ver, paired) {
 
   showNativePermission(pages[0].permission);
   $("agy-queue").hidden = !pages[0].agy_queued;
-  if (initial && !latestId) {
-    visitOpening = false;
-    attention.page(data, data.sequence);
-    attention.update();
-    presence.chatChecked(paired, null, false);
-    return;
-  }
   const rows = pages.toReversed().flatMap((page) => page.items);
   // A current page can straddle the previously loaded edge after new inserts.
   const edge = initial ? -1 : rows.findIndex((row) => row.id === oldest);
   if (edge > 0) rows.splice(0, edge);
   const terminals = rows.filter((row) => row.source === "native_final" || row.source === "native_failure");
-  const arriving = (!initial || !visitOpening) && terminals.findLast((row) => !knownTerminals.has(row.id));
+  const arriving = !initial && terminals.findLast((row) => !knownTerminals.has(row.id));
   const unpainted = arriving && !$("msg-" + arriving.id);
   const handoff = arriving?.id || lastArrivingTerminal;
   const returning = !isDetail(location.pathname) && chatReturn;
@@ -1197,46 +1097,29 @@ async function messages(ver, paired) {
     earliest = pages.at(-1).next_before;
     oldest = pages.at(-1).items[0]?.id;
   }
-  const added = initial && visitOpening ? [] : rows.filter((m) =>
+  const added = initial ? [] : rows.filter((m) =>
     tracked(m) && !$("msg-" + m.id) &&
-    (initial || instant(m.at) + m.id > $("msg-" + latest)?.dataset.order)).map((m) => m.id);
-  const before = chat.scrollTop;
-  const follow = pinned && !selectedMessage && !isDetail(location.pathname) && !chatReturn;
-  if ($("older").hidden !== !earliest) preservePage(() => { $("older").hidden = !earliest; });
-  for (const page of pages) attention.page(page, page.sequence);
-  attention.announce(added);
-  merge(rows);
-  for (const terminal of terminals) knownTerminals.add(terminal.id);
-  if (paired) {
-    presence.chatChecked(paired, handoff ? $("msg-" + handoff) : null, Boolean(unpainted));
-    chatToken = paired.chat;
-    lastArrivingTerminal = paired.you ? arriving?.id || null : null;
-  } else if (arriving) lastArrivingTerminal = arriving.id;
-  const headChanged = latestId && latestId !== latest;
+    (!latest || instant(m.at) + m.id > $("msg-" + latest)?.dataset.order)).map((m) => m.id);
+  page.keep(follows => {
+    $("older").hidden = !earliest;
+    for (const batch of pages) attention.page(batch, batch.sequence);
+    merge(rows);
+    if (initial) attention.opened();
+    attention.arrived(added, follows);
+    attention.announce(added);
+    for (const terminal of terminals) knownTerminals.add(terminal.id);
+    if (paired) {
+      presence.chatChecked(paired, handoff ? $("msg-" + handoff) : null, Boolean(unpainted));
+      chatToken = paired.chat;
+      lastArrivingTerminal = paired.you ? arriving?.id || null : null;
+    } else if (arriving) lastArrivingTerminal = arriving.id;
+  });
+  hasRead = true;
   latest = latestId ?? latest;
-  if (initial || visitOpening) {
-    const boundary = [...transcript.querySelectorAll("article")].find((node) =>
-      attention.fresh(node.dataset.messageId));
-    if (visitOpening) preserveChatPosition(() => attention.openBoundary(boundary));
-    if ((initial || placeVisit) && !returning && !isDetail(location.pathname))
-      pendingOpening = { node:$("chat-boundary") || boundary, capped:initial && seenNew < data.new_total };
-    visitOpening = false;
+  if (initial && !returning && !isDetail(location.pathname)) {
+    const target = attention.first();
+    page.open(seenNew < data.new_total ? { ...target, capped: true } : target, { initial: true });
   }
-  if (pendingOpening) applyOpening();
-  else if (follow && added.length && !initial) {
-    const arriving = $("msg-" + added[0]);
-    if (!attention.attending()) pinned = false;
-    else if (chat.clientHeight) {
-      const viewport = chat.getBoundingClientRect();
-      const first = [...transcript.querySelectorAll("article")].find((node) => {
-        const box = node.getBoundingClientRect();
-        return attention.fresh(node.dataset.messageId) && box.bottom > viewport.top &&
-          (box.top < viewport.bottom || added.includes(node.dataset.messageId));
-      }) || arriving;
-      scrollChat(Math.max(before, insetPosition(first)));
-    }
-  } else if (follow && headChanged && !initial && chat.clientHeight &&
-    chat.scrollHeight - before - chat.clientHeight < 48) scrollChat(chat.scrollHeight);
   if (!isDetail(location.pathname)) restoreChatReturn();
   if (arriving) refreshChat(ver, true);
   if (pages[0].visible_message_projection) poll("visible chat history", () => refreshVisibleHistory(ver, version, rows));
@@ -1279,7 +1162,7 @@ async function refreshVisibleHistory(ver, version, fresh) {
       if (result[i]) updates.push(result[i]);
       else if ($("msg-" + id)) gone.push($("msg-" + id));
     }
-    if (updates.length || gone.length) merge(updates, gone);
+    if (updates.length || gone.length) page.keep(() => merge(updates, gone));
   }
 }
 
@@ -1292,11 +1175,13 @@ async function earlierMessages() {
     if (!(await settlePage(version)) || !currentProjection(version) || ver !== routeVersion) return false;
     earliest = data.next_before;
     oldest = data.items[0]?.id ?? oldest;
-    if ($("older").hidden !== !earliest) preservePage(() => { $("older").hidden = !earliest; });
-    attention.page(data, data.sequence);
-    for (const row of data.items)
-      if (row.source === "native_final" || row.source === "native_failure") knownTerminals.add(row.id);
-    merge(data.items);
+    page.keep(() => {
+      $("older").hidden = !earliest;
+      attention.page(data, data.sequence);
+      for (const row of data.items)
+        if (row.source === "native_final" || row.source === "native_failure") knownTerminals.add(row.id);
+      merge(data.items);
+    });
     return data.items.length > 0;
   } catch (error) {
     failure(error);
@@ -1336,18 +1221,14 @@ function restoreChatReturn() {
   if (document.activeElement !== document.body && document.activeElement !== returning.focus) return;
   const scroll = control?.closest(".table-scroll");
   if (scroll && returning.left !== undefined) scroll.scrollLeft = returning.left;
-  const position = pane.scrollTop + anchor.getBoundingClientRect().top -
-    pane.getBoundingClientRect().top - returning.offset;
-  if (pane === chat) {
-    pendingOpening = null;
-    pinned = false;
-    scrollChat(position);
-  } else pane.scrollTop = position;
+  if (pane === chat) page.open({ message: anchor, offset: returning.offset });
+  else pane.scrollTop += anchor.getBoundingClientRect().top - pane.getBoundingClientRect().top - returning.offset;
   attention.restoreFocus(control);
 }
 function navigate(path, { origin, canvasSelection = path, filesSelector, replace = false } = {}) {
   armed = null;
   if (undoingTraversal || !mayLeaveEditor(canvasSelection)) return;
+  if (isDetail(path)) page.disarm();
   if (replace) {
     if (isDetail(location.pathname)) changeState({ canvasSelection });
     else changeState({ canvasSelection }, path);
@@ -1476,7 +1357,6 @@ function startRoute(previousEntry, filePage = false) {
   routeVersion++;
   chatVisit?.abort();
   chatVisit = new AbortController();
-  fontOpening = null;
   failures.delete("canvas");
   failures.delete("detail");
   showConnection();
@@ -1484,6 +1364,7 @@ function startRoute(previousEntry, filePage = false) {
   const path = location.pathname + location.search;
   const route = address(location.href);
   const detail = route?.kind === "message";
+  if (detail) page.disarm();
   const todo = route?.kind === "todo" ? route.id : null;
   if (todo && history.state?.todoTarget !== todo) {
     replaceEntry(todoEntry(todo), path);
@@ -1669,7 +1550,7 @@ async function detailRead(ver) {
     $("message-unavailable").hidden = Boolean(m);
     if (!m) {
       const node = $("msg-" + id);
-      if (node) merge([], [node]);
+      if (node) page.keep(() => merge([], [node]));
       selectedMessage = null;
       return;
     }
@@ -1677,13 +1558,11 @@ async function detailRead(ver) {
     const alreadySelected = selectedMessage === id;
     const restore = reloadReading?.id === id;
     selectedMessage = id;
-    merge([m]);
+    page.keep(() => merge([m]));
     if (alreadySelected) return;
-    pinned = false;
     const node = $("msg-" + id);
     node.classList.add("selected");
-    pendingOpening = { node, exactOffset: restore ? reloadReading.offset : 0 };
-    applyOpening();
+    page.open({ message: node, offset: restore ? reloadReading.offset : 0 });
     reloadReading = null;
     restoreChatReturn();
   }
@@ -1746,15 +1625,12 @@ new ResizeObserver(() => {
   const width = $("message").clientWidth;
   if (width && width !== fieldWidth) {
     fieldWidth = width;
-    preservePage(fitMessage);
+    fitMessage();
   }
-  showTableControls();
+  page.keep(showTableControls);
   restoreChatReturn();
 }).observe($("chat"));
-const typeDeadline = setTimeout(() => {
-  fontLoad = "fallback";
-  applyOpening();
-}, 1500);
+const typeDeadline = setTimeout(() => page.fonts("fallback"), 1500);
 Promise.allSettled([
   Promise.all([document.fonts.load("400 1rem Literata"), document.fonts.load("italic 400 1rem Literata")]),
   Promise.all([
@@ -1763,19 +1639,15 @@ Promise.allSettled([
   ]),
 ]).then(results => {
   clearTimeout(typeDeadline);
-  // A compositor can scroll before the corresponding DOM event is delivered.
-  if (fontOpening?.scrollTop === chat.scrollTop) pendingOpening ||= fontOpening;
-  fontOpening = null;
   const [reading, display] = results.map(result =>
     result.status === "fulfilled" && result.value.every(matches => matches.length > 0));
-  preservePage(() => {
+  page.keep(() => {
     const sidebar = $("sidebar");
     sidebar.toggleAttribute("data-literata", reading);
     sidebar.toggleAttribute("data-cormorant", display);
-    fontLoad = "settled";
     fitMessage();
   });
-  if (applyOpening()) attention.update();
+  page.fonts("settled");
 });
 if (draft.uncertain) $("receipt").textContent = "checking whether your message arrived…";
 showFiles();
@@ -1790,12 +1662,13 @@ window.addEventListener("pagehide", () => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    finishAdvance();
+    page.hide();
     armed = null;
     chatPoll++;
     presence.suspend();
     inspection.close();
   } else {
+    page.show();
     reread = true;
     presence.resume();
     refresh();
@@ -1803,6 +1676,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pageshow", event => {
   if (event.persisted) {
+    page.show();
     reread = true;
     presence.resume();
   }

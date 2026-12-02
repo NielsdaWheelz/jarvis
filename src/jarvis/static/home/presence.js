@@ -88,7 +88,7 @@ function headerState(snapshot, you, stale, heard) {
   return ["none", "", "", ""];
 }
 
-export function bindPresence({ request, openOwed, keepBottom, receiptPending }) {
+export function bindPresence({ request, openOwed, keep, receiptPending }) {
   const wordmark = document.querySelector(".wordmark");
   const workspace = wordmark.closest(".bar");
   const back = document.getElementById("chat-bar");
@@ -116,7 +116,7 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
     if (!elapsedRunning || tail.hidden || document.hidden) return;
     const whole = Math.max(0, Math.floor((clock.elapsed + performance.now() - clock.at) / 1000));
     const value = whole < 20 ? "" : Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
-    stampDigits(elapsed, value);
+    if (elapsed.textContent !== value) keep(() => stampDigits(elapsed, value), true);
   }
   setInterval(renderElapsed, 500);
 
@@ -161,7 +161,7 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
         };
       }
     } else stampDigits(elapsed, "");
-    if (tail.hidden) keepBottom(() => { tail.hidden = false; });
+    tail.hidden = false;
     renderElapsed();
   }
 
@@ -196,8 +196,8 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
     document.body.toggleAttribute("data-presence-stale", stale);
     document.title = document.hidden || !supported ? "jarvis"
       : shape === "silent" ? "· jarvis" : title ? title + " · jarvis" : "jarvis";
-    if (stale) staleTail();
-    else if (you) showTail(data, you, confirmed);
+    if (stale) keep(staleTail);
+    else if (you) keep(() => showTail(data, you, confirmed));
     else if (!waiting) {
       elapsedRunning = false;
       point.removeAttribute("data-beat");
@@ -241,7 +241,7 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
           snapshot = etag = null;
           failures = 0;
           stale = receipt = false;
-          keepBottom(() => { tail.hidden = true; });
+          keep(() => { tail.hidden = true; });
           paint();
           return null;
         }
@@ -277,7 +277,7 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
   function chatChecked(readSnapshot, reply, arriving) {
     if (!readSnapshot || readSnapshot !== snapshot || readSnapshot.you || receipt || tail.hidden) return;
     tailFailures = 0;
-    if (reply && arriving && !document.hidden) {
+    if (reply && arriving && !document.hidden) keep(() => {
       const reader = reply.reader;
       const previous = el("p", words.textContent, "presence-previous");
       previous.setAttribute("aria-hidden", "true");
@@ -292,11 +292,12 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
         reader.classList.remove("presence-handoff");
       };
       tail.hidden = true;
-    } else if (document.hidden) tail.hidden = true;
+    });
+    else if (document.hidden) keep(() => { tail.hidden = true; });
     else if (!exit) {
       exit = reply ? fade(caption, 1, 0, 160) : fade(tail, 1, 0, 200);
       exit.onfinish = () => {
-        keepBottom(() => { tail.hidden = true; });
+        keep(() => { tail.hidden = true; });
         exit.cancel();
         exit = null;
       };
@@ -344,7 +345,7 @@ export function bindPresence({ request, openOwed, keepBottom, receiptPending }) 
     chatChecked,
     chatFailed(readSnapshot) {
       if (readSnapshot && readSnapshot === snapshot && !snapshot.you && !receipt && ++tailFailures >= 3)
-        staleTail();
+        keep(staleTail);
     },
     place(narrow) {
       if (narrow && mark.parentElement !== back) {

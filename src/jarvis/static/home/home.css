@@ -474,6 +474,9 @@ a {
   color: var(--muted);
   font: italic 1.14rem/1.5rem var(--display);
 }
+#composer:is([data-sending], [data-held]) .compose-line :is(#attach, #send) {
+  visibility: hidden;
+}
 #composer[data-sending] #message {
   color: color-mix(in srgb, var(--ink) 58%, var(--rail));
   caret-color: transparent;
@@ -838,8 +841,12 @@ a {
 .table-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
 .chat-markdown th, .chat-markdown td { text-align: start; vertical-align: top; padding: .4em .6em; border-block-end: 1px solid var(--line); max-width: 32ch; }
 .chat-markdown table { border-collapse: collapse; width: max-content; }
+#messages {
+  --body-leading: 1.5rem;
+  line-height: var(--body-leading);
+}
 #messages .chat-markdown {
-  font: var(--body-weight) 1rem/1.5rem var(--text);
+  font: var(--body-weight) 1rem/var(--body-leading) var(--text);
   font-variant-numeric: oldstyle-nums proportional-nums;
   text-wrap: pretty;
   hyphens: auto;

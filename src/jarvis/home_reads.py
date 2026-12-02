@@ -344,8 +344,9 @@ def _source_metadata(
                 "state": "available" if available else "unavailable",
             }
             if available:
+                title, location = slot.get("title"), slot.get("location_label")
                 item.update(
-                    title=slot.get("title"), location_label=slot.get("location_label")
+                    title=title, location_label=location if location != title else None
                 )
             metadata.append(item)
         elif slot.get("kind") in {"mail", "event"}:

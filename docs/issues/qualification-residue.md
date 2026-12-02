@@ -43,3 +43,10 @@ handles cleared and the macbook checkouts `rehearsal-qyir7rsq` and
 cleanup results are in `~/.local/state/jarvis/simplification/provision-service-accounts/recovery-20261130-{before,after}.json`.
 
 on november 30, three further checks passed and their fixtures exited, but their checkout cleanup encountered an unrelated docker container disappearing between listing and inspection. repeating the mount, open-user and checkout checks under the scratch lock removed all three. the shared rehearsal wrapper owns that race. reproduce it by ending an unrelated disposable container during cleanup. the wrapper should finish when the checkout is unused and still retain it when a container holds a mount. [android trial](https://github.com/NielsdaWheelz/jarvis/pull/326) · [browser trial](https://github.com/NielsdaWheelz/jarvis/pull/327) · [calendar trial](https://github.com/NielsdaWheelz/jarvis/pull/330)
+
+on december 2 utc, the status controls runtime check passed and removed its
+database. docker desktop retained read handles to the bind source in macbook
+checkout `rehearsal-2wb21lhb`. the repeat mounted an external temporary copy
+and removed its checkout. the first checkout can be removed once the handles
+clear and the regular locked cleanup checks pass. its receipt and the repeat
+are under `~/.local/state/jarvis/operations/jarvis-status-controls.VCvONTaC/`.

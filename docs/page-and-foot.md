@@ -11,14 +11,25 @@ owns conversation placement, the crossing and new marks on both clients.
 it supersedes the parts of §§1b, 3, 4, 5.2, 5.3, 6, 10 and 11 that describe
 those behaviors.
 
-**header amendment.** to give the page more reading room, the three index
-tabs from §3 now sit at the right of the header. the passive `j`, presence
-mark and single-line legend share the space to their left. the spoken name
-is still “jarvis”. the index hides while typing, viewing a plate, or facing
-a required viewer update.
+**header amendment.** the index tabs from §3 sit at the right of the header
+and wrap at large type. the index hides while typing, viewing a plate, or
+facing a required viewer update.
 
-the [status controls plan](issues/jarvis-status-controls.md) supersedes the
-footer placement below for owner pause and resume.
+**status amendment, installed 2 december 2026 utc.** on android, `j`, the
+presence mark, legend and chevron open jarvis status on every leaf. on web,
+`status ⌄` opens the same control and the wordmark and ¶ retain their links.
+`pause jarvis` takes two presses. a confirmed hold exposes `paused · resume`
+or `pausing · resume` in one press. the composer gutter is empty. both
+clients can pause with stale status and offer an explicit same-id retry for
+an uncertain receipt. the last distinct accepted command wins. a redundant
+resume leaves the active turn running. a delayed command can supersede a
+hold set on another device. [release](https://github.com/NielsdaWheelz/jarvis/releases/tag/rollout/jarvis-status-controls) · [control transaction](../src/jarvis/messages.py)
+
+the installed web shell and android 0.1.20 passed header and dismissal checks.
+the macbook rehearsals verified keyboard and accessibility actions, large type,
+retained drafts, lost replies, command order and native turn survival. the
+handset retained its signer and app identity. the disposable test rigs were
+removed. [implementation and ci](https://github.com/NielsdaWheelz/jarvis/pull/402)
 
 ## 1. owner rulings (2026-11-28, amended 2026-11-29)
 

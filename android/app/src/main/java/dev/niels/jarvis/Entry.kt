@@ -132,6 +132,7 @@ internal fun MessagePlate(
 internal fun ChatCard(
     row: ChatMessage, history: ChatHistory, viewport: ChatViewport, selected: Boolean = false,
     detached: Boolean = false, navigate: (Route, String?) -> Unit,
+    modifier: Modifier = Modifier,
     deliveries: List<DiscussionRef> = row.json.deliveries(),
     editions: List<DiscussionRef.Artifact> = deliveries.filterIsInstance<DiscussionRef.Artifact>(),
 ) {
@@ -176,7 +177,7 @@ internal fun ChatCard(
         notice -> Modifier.stock(palette.stock, 24.dp)
         else -> Modifier
     }
-    val card = Modifier.fillMaxWidth()
+    val card = modifier.fillMaxWidth()
         .onGloballyPositioned { viewport.cards[row.id] = row to it }
         .semantics(mergeDescendants = selected) {
             contentDescription = prefix

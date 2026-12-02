@@ -102,15 +102,27 @@ internal class Nav(
     fun follow(route: Route, name: String? = null) = open(route, name)
 }
 
-internal class Talk(private val trail: Trail, entered: MutableState<String?>, goTo: MutableState<String?>) {
+internal class Talk(private val trail: Trail, entered: MutableState<String?>, private val destination: MutableState<String?>) {
     var entered by entered
     val bracketed get() = (trail.top as? Route.Message)?.id
     var onScreen by mutableStateOf(emptySet<String>())
     var recordShownOnSend: () -> Unit = {}
-    var goTo by goTo
-    var nextNew by mutableIntStateOf(0)
-    var sent by mutableIntStateOf(0)
     var armed by mutableStateOf<Int?>(null)
+
+    var goTo: String?
+        get() = destination.value
+        set(value) {
+            if (value != null) armed = null
+            destination.value = value
+        }
+
+    private val next = mutableIntStateOf(0)
+    var nextNew: Int
+        get() = next.intValue
+        set(value) {
+            armed = null
+            next.intValue = value
+        }
 }
 
 internal val LocalTodoReads = staticCompositionLocalOf<TodoReads> { error("no todo reads") }

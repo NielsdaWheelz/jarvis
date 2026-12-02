@@ -268,11 +268,8 @@ internal class ChatHistory(
         private set
     var visit by mutableIntStateOf(0)
         private set
-    var placedVisit by mutableIntStateOf(-1)
-        private set
     var boundary by mutableStateOf<String?>(null)
         private set
-    val marked = mutableStateMapOf<String, Unit>()
 
     data class Clear(val through: ChatStamp, val count: Int, val deadline: Long, val sending: Boolean = false)
     var pendingClear by mutableStateOf<Clear?>(null)
@@ -346,8 +343,6 @@ internal class ChatHistory(
         this.following = following
         this.ruleInPort = ruleInPort
     }
-
-    fun arrivedAway(message: ChatMessage): Boolean = unwatched(message.id)
 
     suspend fun refresh(revisit: Boolean, page: suspend (String?) -> ChatPage) = reads.withLock {
         applyRead {
@@ -455,7 +450,6 @@ internal class ChatHistory(
                         reports.confirmed(missing)
                         learned.keys.removeAll(missing)
                         unwatchedIds -= missing
-                        missing.forEach { marked.remove(it) }
                         timings.keys.removeAll(missing)
                         if (boundary in missing) boundary = null
                         if (pendingClear?.through?.id in missing) pendingClear = null
@@ -569,23 +563,21 @@ internal class ChatHistory(
             before = null
             hasRead = false
             boundary = null
-            placedVisit = -1
             lapsed = true
             unwatchedIds = emptySet()
             learned.clear()
-            marked.clear()
             timings.clear()
         }
         false
     }
 
-    fun clear(through: ChatStamp? = rows.lastOrNull { it.tracked }?.stamp) {
+    fun clear() {
         if (pendingClear != null) return
         if (newTotal == 0) {
             boundary = null
             return
         }
-        if (through == null) return
+        val through = rows.lastOrNull { it.tracked }?.stamp ?: return
         val count = newAbove + rows.count { it.stamp <= through && isNew(it) }
         pendingClear = Clear(through, count, SystemClock.elapsedRealtime() + 5_000)
     }
@@ -609,9 +601,9 @@ internal class ChatHistory(
                 if (pendingClear?.through == clear.through) {
                     val revision = notices.revisionBeforeWrite()
                     api.writeShown("/api/shown/clear", JSONObject().put("through", clear.through.id))
-                    val ids = rows.filter { it.tracked && it.stamp <= clear.through }.map { it.id }
-                    newIds = newIds - ids.toSet()
-                    unwatchedIds -= ids.toSet()
+                    val ids = rows.filter { it.tracked && it.stamp <= clear.through }.mapTo(mutableSetOf(), ChatMessage::id)
+                    newIds -= ids
+                    unwatchedIds -= ids
                     awaitingClearRead = true
                     reports.confirmed(ids)
                     notices.confirmHeld(revision, ids)

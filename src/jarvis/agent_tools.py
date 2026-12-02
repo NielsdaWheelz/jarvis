@@ -2335,7 +2335,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         (
             "trust_inspect",
             "inspect the selected claude workspace and trust scope before launch. "
-            "request scratch to prepare a fresh folder. pass its approved cwd to start. "
+            "request scratch to prepare a folder. pass the approved cwd to start. "
             "home consent applies to one separately started launch.",
             controller.trust_inspect,
         ),

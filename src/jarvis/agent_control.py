@@ -1174,6 +1174,8 @@ class AgentController:
             "--profile",
             value.profile,
         ]
+        if value.scratch:
+            argv.append("--scratch")
         for flag, item in (
             ("cwd", value.cwd),
             ("group", value.group),

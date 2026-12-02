@@ -271,8 +271,13 @@ class Delegations:
                     view = await self._managed_view(machine_id, terminal, cancellation)
             else:
                 assert original_launch_id is not None
-                assert request.profile is not None and request.cwd is not None
-                flags = ["--profile", request.profile, "--cwd", request.cwd]
+                assert request.profile is not None
+                flags = ["--profile", request.profile]
+                if request.scratch:
+                    flags.append("--scratch")
+                else:
+                    assert request.cwd is not None
+                    flags.extend(["--cwd", request.cwd])
                 for flag, value in (
                     ("--model", request.model),
                     ("--effort", request.effort),

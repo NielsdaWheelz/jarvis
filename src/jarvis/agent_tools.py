@@ -233,6 +233,7 @@ def _launch_option(value: str | None, info: ValidationInfo) -> str | None:
 
 
 class AgentStartInput(ClosedModel):
+    scratch: bool = False
     machine: AgentLabel
     profile: AgentProfile
     name: AgentName | None = None
@@ -241,6 +242,12 @@ class AgentStartInput(ClosedModel):
     model: str | None = Field(default=None, min_length=1, max_length=255)
     effort: str | None = Field(default=None, min_length=1, max_length=64)
     trustActionId: UUID | None = None
+
+    @model_validator(mode="after")
+    def workspace(self) -> Self:
+        if self.scratch and (self.cwd is not None or self.trustActionId is not None):
+            raise ValueError("scratch creates its own folder")
+        return self
 
     _override = field_validator("model", "effort")(_launch_option)
 
@@ -510,6 +517,7 @@ class AgentCloseInput(AgentTargetInput):
 
 
 class AgentDelegateInput(ClosedModel):
+    scratch: bool = False
     machine: AgentLabel | None = None
     profile: AgentProfile | None = None
     cwd: str | None = Field(default=None, min_length=1, max_length=4096)
@@ -527,6 +535,10 @@ class AgentDelegateInput(ClosedModel):
     @model_validator(mode="after")
     def placement(self) -> AgentDelegateInput:
         location = (self.machine, self.profile, self.cwd)
+        if self.scratch and any(
+            x is not None for x in (self.cwd, self.target, self.after)
+        ):
+            raise ValueError("scratch creates a new session in its own folder")
         if self.thread_references and self.target is None:
             raise ValueError("thread references require a selected existing session")
         if self.target is not None:
@@ -538,8 +550,8 @@ class AgentDelegateInput(ClosedModel):
                     "existing session accepts the selected target, brief and mode"
                 )
         elif self.after is None:
-            if any(item is None for item in location):
-                raise ValueError("new assignment needs a machine, profile and cwd")
+            if not self.machine or not self.profile or not (self.cwd or self.scratch):
+                raise ValueError("choose a machine, profile, and either cwd or scratch")
         elif any(item is not None for item in (*location, self.model, self.effort)):
             raise ValueError(
                 "follow-up accepts the previous assignment, brief and mode"
@@ -2218,7 +2230,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "start",
-            "open a managed codex or claude session with optional name, cwd, group and "
+            "open a codex or claude session. choose cwd or scratch for a new folder. "
+            "supports name, group and "
             "native model/effort overrides. for an approved home launch, provide the "
             "trust_grant action id as trustActionId. use agent.delegate for work.",
             controller.start,
@@ -2327,7 +2340,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "delegate",
             "assign work in direct or queue mode. direct starts or steers a "
             "turn, queue requests a distinct turn. supply machine, profile "
-            "and cwd for a new worker, target from agent.list for an existing "
+            "and cwd or scratch for a new session, target for an existing "
             "managed session, or after for a follow-up to an assignment in "
             "this request's causal component. the bound answer "
             "arrives automatically. on an existing t3 target, copy exact rows "

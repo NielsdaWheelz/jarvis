@@ -35,6 +35,10 @@
     "model": "gemini-4-neon",
     "model_version": "gemini-4-neon"
   },
+  "personal_mail": {
+    "effort": "medium",
+    "model": "gpt-6.2-sol"
+  },
   "roles": {
     "compactor": {
       "effort": "medium",
@@ -52,5 +56,5 @@
       "revision": "jarvis-main-one-main-v39"
     }
   },
-  "schema_version": "jarvis-session-compatibility.v6"
+  "schema_version": "jarvis-session-compatibility.v7"
 }

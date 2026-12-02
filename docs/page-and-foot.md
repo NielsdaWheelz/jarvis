@@ -6,6 +6,11 @@ design and acceptance record for the android cut installed on 29 november
 original build plan. §12 records the handset checks and rig retirement.
 [design boards](https://github.com/NielsdaWheelz/jarvis/tree/00efa0d91a7b31358420369d6d65ed1836958428/android/app/src/androidTest/boards) · [paper, copy and fixtures](https://github.com/NielsdaWheelz/jarvis/tree/00efa0d91a7b31358420369d6d65ed1836958428/android/app/src/androidTest/content) · [original board canvas](https://claude.ai/artifact/U9jKtvSDZKuRWgRCUjFEi9)
 
+**conversation amendment.** [the conversation page](conversation-page.md)
+owns conversation placement, the crossing and new marks on both clients.
+it supersedes the parts of §§1b, 3, 4, 5.2, 5.3, 6, 10 and 11 that describe
+those behaviors.
+
 **header amendment.** to give the page more reading room, the three index
 tabs from §3 now sit at the right of the header. the passive `j`, presence
 mark and single-line legend share the space to their left. the spoken name

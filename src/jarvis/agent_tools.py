@@ -1238,7 +1238,7 @@ class InspectedReviewWork(ReviewWork):
 class ReviewWorkInspection(ClosedModel):
     id: ReviewWorkID
     runId: ReviewWorkID
-    kind: Literal["workflow", "phase", "workflow-definition"]
+    kind: Literal["workflow", "phase", "workflow-definition", "step", "question"]
     archiveId: str | None = None
     work: tuple[InspectedReviewWork, ...] = Field(min_length=1)
     script: str | None = None
@@ -1252,6 +1252,19 @@ class ReviewWorkInspection(ClosedModel):
         selected = self.work[0]
         if selected.id != self.id or selected.kind != self.kind:
             raise ValueError("inspection does not begin with the selected work")
+        if self.kind in ("step", "question"):
+            if (
+                not self.runId.startswith("host-workflow/")
+                or selected.parentId != self.runId
+                or not self.id.startswith(f"{self.runId}/{self.kind}/")
+                or len(self.work) != 1
+                or self.script is not None
+                or self.result is not None
+                or self.error is not None
+                or self.logs
+            ):
+                raise ValueError("inspection does not identify one workflow member")
+            return self
         if self.kind == "workflow-definition":
             if (
                 self.id != self.runId

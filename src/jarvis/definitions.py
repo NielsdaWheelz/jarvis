@@ -589,13 +589,10 @@ def build_definitions(
 _Identifier = Annotated[str, Field(min_length=1, pattern=r"^\S+$")]
 
 
-class _ModelSelection(BaseModel):
+class _RoleContract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     model: _Identifier
     effort: _Identifier
-
-
-class _RoleContract(_ModelSelection):
     revision: _Identifier
 
 
@@ -632,11 +629,10 @@ class _AntigravityContract(BaseModel):
 
 class _SessionManifest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    schema_version: Literal["jarvis-session-compatibility.v7"]
+    schema_version: Literal["jarvis-session-compatibility.v6"]
     application_session_contract_revision: _Identifier
     dependencies: dict[str, str]
     roles: dict[str, _RoleContract]
-    personal_mail: _ModelSelection
     google_neon: _NeonContract
     agy_neon: _AntigravityContract
 
@@ -665,13 +661,6 @@ def _role_revision(
         role = manifest.google_neon
     else:
         role = manifest.roles[role_id]
-        if (
-            role_id == "main"
-            and profile == "personal"
-            and (provider.model_key, provider.reasoning)
-            == (manifest.personal_mail.model, manifest.personal_mail.effort)
-        ):
-            role = role.model_copy(update=manifest.personal_mail.model_dump())
     if (provider.model_key, provider.reasoning) != (role.model, role.effort):
         raise ValueError(f"{role_id} requires its release model and effort")
     value = {

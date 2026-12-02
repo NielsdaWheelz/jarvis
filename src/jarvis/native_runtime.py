@@ -367,11 +367,7 @@ class NativeRunner:
             if cancellation.cancelled or await self.store.paused(self.owner.scope_id):
                 return NativeRunOutcome("stopped")
             pinned = _retry_pin(pending)
-            selected = await self.route_selector.choose_route(
-                "main",
-                pinned=pinned,
-                mail_event=pending.role == "host" and pending.source == "email_event",
-            )
+            selected = await self.route_selector.choose_route("main", pinned=pinned)
             if cancellation.cancelled or await self.store.paused(self.owner.scope_id):
                 return NativeRunOutcome("stopped")
             if isinstance(selected, DeferredRoute):

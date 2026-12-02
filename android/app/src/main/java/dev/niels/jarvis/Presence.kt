@@ -149,7 +149,7 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     private var ownerHeard: Instant? = null
     private var knownStart: Long? = null
     private var etag: String? = null
-    private var unsupported = false
+    private var controlRevision = 0L
     private var failures = 0
     private var pairedFailures = 0
     private var refreshAll = false
@@ -158,7 +158,13 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     private val unpaired = mutableSetOf<String>()
 
     val owed: List<String> get() = sample?.owed.orEmpty()
-    val control get() = if (sample?.phase == Phase.PAUSED) OwnerControl.RESUME else OwnerControl.PAUSE
+    val paused get() = hasReading && sample?.phase == Phase.PAUSED
+    val reading get() = when {
+        sample == null -> "status unavailable"
+        stale -> lastHeardWords(lastHeard)
+        mark == PresenceMark.NONE -> checkNotNull(sample).phase.name.lowercase()
+        else -> description
+    }
     val hasReading get() = sample != null && !stale
     val mark get() = when {
         stale -> PresenceMark.NONE
@@ -219,20 +225,23 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     }
 
     fun requestChat(reload: Boolean = false) {
-        if (reload) {
-            unsupported = false
-            refreshAll = true
-        }
+        if (reload) refreshAll = true
         wake.trySend(Unit)
     }
 
-    private fun markStale() {
+    fun controlAccepted() {
+        // A read already in flight can describe the state before this receipt.
+        controlRevision++
+        markStale()
+    }
+
+    fun markStale() {
         stale = true
         tail = tail?.let { it.copy(frozen = it.frozen ?: elapsedRealtime(), lastHeard = lastHeardWords(lastHeard)) }
     }
 
     private suspend fun confirm(api: HomeApi, history: ChatHistory): Sample? {
-        if (unsupported) return null
+        val revision = controlRevision
         val headers = etag?.let { mapOf("If-None-Match" to it) }.orEmpty()
         val (code, payload, tag) = try {
             withContext(Dispatchers.IO) {
@@ -259,24 +268,12 @@ internal class Presence(private val receiptPending: () -> Boolean) {
         } catch (_: IllegalArgumentException) {
             null
         } ?: Triple(0, null, null)
+        if (revision != controlRevision) return null
         val checked = when (code) {
             304 -> sample
             200 -> payload?.takeIf { tag != null && tag.startsWith('"') && tag.endsWith('"') }?.also {
                 etag = tag
                 refreshAll = true
-            }
-            404 -> {
-                unsupported = true
-                etag = null
-                sample = null
-                knownStart = null
-                tail = null
-                stale = false
-                announcement = ""
-                failures = 0
-                pairedFailures = 0
-                unpaired.clear()
-                return null
             }
             else -> null
         }
@@ -304,11 +301,11 @@ internal class Presence(private val receiptPending: () -> Boolean) {
     }
 
     suspend fun poll(api: HomeApi, history: ChatHistory, page: suspend (String?, Long?) -> ChatPage) {
-        unsupported = false
         var readVisit: Int? = null
         while (true) {
             val began = elapsedRealtime()
             val sampledEpoch = receiptEpoch
+            val accessEpoch = history.authorizationEpoch
             val checked = confirm(api, history)
             val settling = checked != null && checked.owner == null && tail != null && sampledEpoch == receiptEpoch && !receiptPending()
             if (settling) tail = tail?.let { it.copy(frozen = it.frozen ?: elapsedRealtime()) }
@@ -328,7 +325,8 @@ internal class Presence(private val receiptPending: () -> Boolean) {
             val visit = history.visit
             val revisit = refreshAll || readVisit != visit
             refreshAll = false
-            val paired = history.refresh(revisit) { before ->
+            // A chat read in the same cycle must not clear a refusal from the status endpoint.
+            val paired = accessEpoch == history.authorizationEpoch && history.refresh(revisit) { before ->
                 page(before, readMillis)
             }
             var arrivals = emptySet<String>()
@@ -352,7 +350,7 @@ internal class Presence(private val receiptPending: () -> Boolean) {
                 if (history.latest.signedOut) markStale()
                 else if (settling && sampledEpoch == receiptEpoch && ++pairedFailures >= 3) tail = tail?.copy(lastHeard = lastHeardWords(ownerHeard))
             }
-            if (arrivals.isEmpty() || unsupported) {
+            if (arrivals.isEmpty()) {
                 withTimeoutOrNull((tickMillis - elapsedRealtime() + began).coerceAtLeast(0)) { wake.receive() }
             }
         }
@@ -365,6 +363,12 @@ internal fun ObservePresence(
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, api, presence, history, page) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { presence.poll(api, history, page) }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                presence.poll(api, history, page)
+            } finally {
+                if (presence.hasReading) presence.markStale()
+            }
+        }
     }
 }

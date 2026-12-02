@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** one case per row of the spec's section 8. one sort, one meaning; no sort without its row. */
-internal enum class Sort { Send, Add, Remove, Clear, Undo, Exit, Again, Find, Save, Before, After, Hours, Conversation, Shelf, About, Pause, Resume }
+internal enum class Sort { Send, Add, Remove, Clear, Undo, Exit, Again, Find, Save, Before, After, Hours, Conversation, Shelf, About }
 
 /** a sort stands alone at 24dp (foot, index, plate keys) and at 20dp in a row of type. it never grows with font scale. */
 internal enum class SortSize(val side: Dp) { Alone(24.dp), InRow(20.dp) }
@@ -50,8 +50,6 @@ private enum class Nib { Stem, Hair }
 // is undo mirrored, x to 24 - x.
 private val Paths: Map<Sort, List<Pair<Nib, Path>>> = Sort.entries.associateWith { sort ->
     when (sort) {
-        Sort.Pause -> listOf(Nib.Stem to "M9 5.5v13", Nib.Stem to "M15 5.5v13")
-        Sort.Resume -> listOf(Nib.Stem to "M8 5.5v13", Nib.Hair to "M8 18.5 18 12 8 5.5")
         Sort.Send -> listOf(Nib.Stem to "M12 19.5V5", Nib.Hair to "M12 4.8 6.6 10.2", Nib.Stem to "M12 4.8l5.4 5.4")
         Sort.Add -> listOf(Nib.Stem to "M12 5.5v13", Nib.Hair to "M5.5 12h13")
         Sort.Remove -> listOf(Nib.Stem to "M7 7l10 10", Nib.Hair to "M17 7 7 17")

@@ -19,40 +19,37 @@ export function precedingArticle(node) {
 }
 
 export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, formatTime,
-  stopAttending, newVisit, place, jump, earlier, request, recheck, failure, preservePosition, advancing }) {
+  port, keep, go, disarm, moving, newVisit, jump, earlier, request, recheck, failure }) {
   const [newButton, owedButton, undo] = ledge.querySelectorAll("button");
-  const separator = el("div", undefined, "new-boundary");
-  separator.id = "chat-boundary";
-  const caption = el("span");
+  const newLabel = newButton.querySelector(".ledge-count");
+  const catchword = newButton.querySelector(".ledge-catchword");
+  const rule = el("div", undefined, "new-rule");
+  rule.id = "chat-rule";
+  const caption = el("span", undefined, "rule-caption");
   caption.setAttribute("role", "separator");
+  const tab = el("span", "new", "rule-tab");
+  const since = el("span", "", "rule-since");
+  caption.append(tab, since);
   const clear = el("button", "clear");
   clear.type = "button";
-  separator.append(caption, clear);
+  rule.append(caption, clear);
 
-  try {
-    localStorage.removeItem("jarvis.home.shown");
-  } catch {}
-
-  let known = new Map(), owed = new Set(), samples = new Map(), marks = new Set();
+  const known = new Map(), samples = new Map(), arrivals = new Set();
+  let owed = new Set();
   let previous = 0, lastInput = -Infinity, absentSince = null;
-  let wasAttending = false, owedAfter = null, pendingClear = null;
+  let wasAttending = false, lapsed = true, owedAfter = null, pendingClear = null;
   let focusTarget = null, restoringFocus = false, nextPaint = Infinity;
-  let lastAnnouncement = -Infinity, arrivals = new Set();
-  let boundary = null, awaitingClearCount = false;
-  let newTotal = 0, owedTotal = 0, readNumber = 0, newRead = 0, owedRead = 0, clearRead = 0;
+  let lastAnnouncement = -Infinity, rulePiece = null, awaitingClearCount = false;
+  let newTotal = 0, readNumber = 0, newRead = 0, owedRead = 0, clearRead = 0;
   let reportTimer, reporting = null, writes = 0;
   const reports = new Map();
 
   const articles = () => [...list.querySelectorAll(":scope > article")];
   const range = document.createRange();
-  const viewport = () => {
-    const box = chat.getBoundingClientRect();
-    const view = window.visualViewport;
-    return {
-      top: Math.max(box.top, view?.offsetTop ?? 0),
-      bottom: Math.min(box.bottom, view ? view.offsetTop + view.height : window.innerHeight),
-    };
-  };
+  const isPiece = (node) => node.matches('article[data-role="assistant"]:not([data-source="native_progress"])');
+  const dayMarker = (piece) => piece.previousElementSibling?.matches(".day-head") ? piece.previousElementSibling : piece;
+  const target = (piece) => piece ? { piece, marker: piece === rulePiece ? rule : dayMarker(piece) } : null;
+  const freshPieces = () => articles().filter((node) => fresh(node.dataset.messageId));
   const isClearing = (state) => pendingClear && state.order <= pendingClear.order;
   const eligible = (id) => {
     const state = known.get(id);
@@ -61,6 +58,22 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
   const fresh = (id) => known.get(id)?.new === true && eligible(id);
   const attending = () => !document.hidden && document.hasFocus() &&
     performance.now() - lastInput < ATTENDING;
+
+  function underRule() {
+    if (!rulePiece) return [];
+    return freshPieces().filter(piece => piece.dataset.order >= rulePiece.dataset.order);
+  }
+
+  function placeRule() {
+    if (!rulePiece?.isConnected) return;
+    const marker = dayMarker(rulePiece);
+    if (rule.nextElementSibling !== marker) list.insertBefore(rule, marker);
+  }
+
+  function removeRule() {
+    rulePiece = null;
+    rule.remove();
+  }
 
   function remember(message) {
     if (!tracked(message)) return;
@@ -82,7 +95,6 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     }
     if (number > owedRead) {
       owedRead = number;
-      owedTotal = data.owed_total;
       if (data.owed) owed = new Set(data.owed);
     }
   }
@@ -139,7 +151,7 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     for (let i = 0; i < ids.length; i += 200) batches.push(report(ids.slice(i, i + 200)));
     const complete = Promise.all(batches).then(() => {
       if (reporting === complete) reporting = null;
-      preservePosition(paint);
+      paint();
     });
     reporting = complete;
     return reporting;
@@ -162,7 +174,7 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     clearTimeout(clearing.timeout);
     clearing.timeout = null;
     const affected = [...known.values()].filter((state) => state.order <= clearing.order);
-    preservePosition(paint);
+    paint();
     try {
       await post("/api/shown/clear", { through: clearing.id });
       if (pendingClear !== clearing) return;
@@ -176,30 +188,37 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     } finally {
       if (pendingClear === clearing) {
         pendingClear = null;
-        preservePosition(paint);
+        paint();
       }
     }
   }
 
   clear.onclick = () => {
-    const newest = articles().findLast((node) => known.has(node.dataset.messageId));
-    if (pendingClear || !newest) return;
+    if (pendingClear || !rulePiece) return;
+    if (!newCount()) {
+      const piece = rulePiece;
+      keep(removeRule, true);
+      piece.focus({ preventScroll: true });
+      paint();
+      return;
+    }
+    const newest = articles().findLast(isPiece);
     const order = newest.dataset.order;
-    const later = [...known].filter(([id, state]) => state.order > order && fresh(id)).length;
-    const count = newCount() - later;
+    const count = newCount() - [...known].filter(([id, state]) => state.order > order && fresh(id)).length;
     if (count <= 0) return;
     pendingClear = { id: newest.dataset.messageId, order, count, timeout: setTimeout(settleClear, 5000) };
-    preservePosition(paint);
+    paint();
   };
   undo.onclick = () => {
     if (!pendingClear?.timeout) return;
     clearTimeout(pendingClear.timeout);
     pendingClear = null;
-    preservePosition(paint);
+    if (clear.isConnected) clear.focus({ preventScroll: true });
+    paint();
   };
 
   function offscreen(nodes) {
-    const { top, bottom } = viewport();
+    const { top, bottom } = port();
     const above = [], below = [];
     for (const node of nodes) {
       const box = node.getBoundingClientRect();
@@ -209,19 +228,23 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     return { above, below };
   }
 
+  function outsideNew(pieces) {
+    const { above, below } = offscreen(pieces);
+    return { above, below, next: below[0] || above.at(-1) };
+  }
+
   newButton.onclick = async () => {
     if (newButton.getAttribute("aria-disabled") === "true") return;
-    const targets = offscreen(articles().filter((node) =>
-      fresh(node.dataset.messageId) && marks.has(node.dataset.messageId)));
-    const target = targets.below[0] || targets.above.at(-1);
-    if (target) place(target);
+    newButton.focus({ preventScroll: true });
+    const { next } = outsideNew(freshPieces());
+    if (next) go(target(next));
     else {
+      disarm();
       const before = new Set(articles().map((node) => node.dataset.messageId));
       while (await earlier()) {
-        const older = articles().findLast((node) =>
-          !before.has(node.dataset.messageId) && fresh(node.dataset.messageId));
+        const older = freshPieces().findLast(node => !before.has(node.dataset.messageId));
         if (older) {
-          place(older);
+          go(target(older));
           break;
         }
       }
@@ -236,7 +259,7 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     const next = candidates[(candidates.indexOf(owedAfter) + 1) % candidates.length];
     if (!next) return;
     owedAfter = next;
-    if (loaded.has(next)) place(loaded.get(next));
+    if (loaded.has(next)) go(target(loaded.get(next)));
     else jump(next);
   };
 
@@ -245,9 +268,9 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     const disabled = String(!available);
     if (control.getAttribute("aria-disabled") !== disabled)
       control.setAttribute("aria-disabled", disabled);
-    const target = control === newButton ? control.lastElementChild : control;
+    const labelNode = control === newButton ? newLabel : control;
     const text = available ? label : empty;
-    if (target.textContent !== text) target.textContent = text;
+    if (labelNode.textContent !== text) labelNode.textContent = text;
   }
 
   function newCount() {
@@ -258,7 +281,7 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
   }
 
   function paintCounts(total) {
-    const state = owedTotal ? "owed" : total ? "new" : "rest";
+    const state = total ? "new" : "rest";
     const href = "/static/home/chat-" + state + ".svg";
     if (icon.getAttribute("href") !== href) icon.setAttribute("href", href);
     const count = sidebarOpen.querySelector(".chat-count");
@@ -274,53 +297,51 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     nextPaint = Infinity;
     const nodes = articles();
     const loadedNew = [];
-    const total = newCount();
     for (const node of nodes) {
+      if (!isPiece(node)) continue;
       const id = node.dataset.messageId;
+      node.querySelector(".owed-label").hidden = !owed.has(id);
+      if (eligible(id) && !samples.has(id))
+        samples.set(id, { first: 0, last: 0, focus: 0, visible: [] });
+      const state = known.get(id);
       const current = fresh(id);
-      const label = node.querySelector(".owed-label");
-      const marker = node.querySelector(".new-mark");
-      if (!marker) continue;
-      label.hidden = !owed.has(id);
-      if (eligible(id)) {
-        let sample = samples.get(id);
-        if (!sample) {
-          sample = { since: null, first: 0, last: 0, focus: 0, visible: [] };
-          samples.set(id, sample);
-        }
-        if (current) {
-          loadedNew.push(node);
-          sample.since ??= now;
-          const stands = sample.since + STANDING;
-          if (now >= stands) marks.add(id);
-          else nextPaint = Math.min(nextPaint, stands);
-        }
+      const marked = current && (state.unwatched || now >= state.since + STANDING);
+      node.classList.toggle("new", marked);
+      node.querySelector(".new-prefix").hidden = !marked;
+      if (current) {
+        loadedNew.push(node);
+        if (!marked) nextPaint = Math.min(nextPaint, state.since + STANDING);
       }
-      marker.hidden = !marks.has(id);
-      marker.classList.toggle("shown", !current);
-      node.querySelector(".new-prefix").hidden = !current || marker.hidden;
     }
 
-    if (boundary) {
-      const start = document.getElementById("msg-" + boundary.id);
-      const first = start?.previousElementSibling?.matches(".day-head") ? start.previousElementSibling : start;
-      if (first && separator.nextSibling !== first) list.insertBefore(separator, first);
-      separator.classList.toggle("dry", total === 0);
-      clear.setAttribute("aria-disabled", String(total === 0 || Boolean(pendingClear)));
+    if (rulePiece) {
+      const pieces = underRule();
+      const before = precedingArticle(rulePiece);
+      const time = before ? "since " + formatTime(before.dataset.at) : "";
+      const name = [pieces.length || "none", "new", time].filter(Boolean).join(" ");
+      const wet = pieces.some(piece => known.get(piece.dataset.messageId).unwatched);
+      rule.classList.toggle("wet", wet);
+      if (caption.getAttribute("aria-label") !== name) caption.setAttribute("aria-label", name);
+      if (since.textContent !== time) since.textContent = time;
+      clear.setAttribute("aria-disabled", String(Boolean(pendingClear)));
     }
 
-    paintCounts(total);
-
-    const { above, below } = offscreen(loadedNew.filter((node) => marks.has(node.dataset.messageId)));
-    const aboveCount = above.length + Math.max(0, total - loadedNew.length);
-    const offscreenCount = aboveCount + below.length;
-    const newLabel = aboveCount && below.length ? " new, above and below" : aboveCount ? " new above" : " new below";
-    ledgeAction(newButton, offscreenCount > 0 && !pendingClear, offscreenCount + newLabel,
-      "no new messages off screen");
-    const owedLabel = owed.size + (owed.size === 1 ? " needs a reply" : " need a reply");
-    ledgeAction(owedButton, owed.size > 0, owedLabel, "nothing needs a reply");
-    ledgeAction(undo, Boolean(pendingClear?.timeout), pendingClear?.count + " cleared · undo", "undo unavailable");
-    ledge.hidden = newButton.hidden && owedButton.hidden && undo.hidden;
+    paintCounts(newTotal);
+    if (!moving()) {
+      const { above, below, next } = outsideNew(loadedNew);
+      const marked = [...above, ...below].filter(node => node.classList.contains("new")).length;
+      const count = marked + Math.max(0, newCount() - loadedNew.length);
+      const text = next?.querySelector(".chat-markdown")?.textContent ?? "";
+      const words = [...text.trim().replace(/\s+/g, " ")].slice(0, 90).join("");
+      ledgeAction(newButton, count > 0 && !pendingClear, count + " new", "no new messages off screen");
+      if (catchword.textContent !== words) catchword.textContent = words;
+      catchword.hidden = !words || Boolean(pendingClear);
+      const owedLabel = owed.size + (owed.size === 1 ? " needs a reply" : " need a reply");
+      ledgeAction(owedButton, owed.size > 0, owedLabel, "nothing needs a reply");
+      ledgeAction(undo, Boolean(pendingClear?.timeout), pendingClear?.count + " cleared · undo", "undo unavailable");
+      const hidden = newButton.hidden && owedButton.hidden && undo.hidden;
+      if (ledge.hidden !== hidden) keep(() => { ledge.hidden = hidden; }, true);
+    }
 
     if (arrivals.size && now - lastAnnouncement >= 10000 && !document.hidden) {
       const needed = [...arrivals].filter((id) => owed.has(id)).length;
@@ -368,32 +389,45 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
       line.height > 0 && line.top >= viewport.top && line.bottom <= viewport.bottom);
   }
 
+  function loseAttendance(now = performance.now()) {
+    lapsed = true;
+    if (!wasAttending) return;
+    absentSince = Math.min(now, lastInput + ATTENDING);
+    wasAttending = false;
+    previous = 0;
+    for (const state of samples.values()) {
+      state.visible = [];
+      state.focus = 0;
+    }
+  }
+
+  function updateAttendance(now = performance.now()) {
+    const active = attending();
+    if (!active && wasAttending) loseAttendance(now);
+    else if (active && absentSince !== null) {
+      if (now - absentSince >= VISIT) {
+        samples.clear();
+        newVisit();
+        nextPaint = now;
+      }
+      absentSince = null;
+    }
+    wasAttending = active;
+    return active;
+  }
+
   // Both observations must bracket the interval. Discard dropped frames and elapsed
   // time across a layout or visibility change.
   function sample() {
     const now = performance.now();
-    if (advancing()) {
-      previous = now;
+    const previouslyAttending = wasAttending;
+    const active = updateAttendance(now);
+    const elapsed = active && previouslyAttending && now - previous <= 250 ? now - previous : 0;
+    previous = now;
+    if (moving()) {
+      previous = 0;
       return false;
     }
-    const active = attending();
-    if (!active && wasAttending) {
-      absentSince = Math.min(now, lastInput + ATTENDING);
-      stopAttending();
-    }
-    if (active && absentSince !== null) {
-      const visiting = now - absentSince >= VISIT;
-      absentSince = null;
-      if (visiting) {
-        samples.clear();
-        marks = new Set([...marks].filter(fresh));
-        newVisit();
-        nextPaint = now;
-      }
-    }
-    const elapsed = active && wasAttending && now - previous <= 250 ? now - previous : 0;
-    previous = now;
-    wasAttending = active;
     if (!samples.size) return false;
     if (!active || !chat.clientHeight) {
       for (const state of samples.values()) {
@@ -402,7 +436,7 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
       }
       return false;
     }
-    const bounds = viewport();
+    const bounds = port();
     const ready = [];
     for (const node of articles()) {
       const id = node.dataset.messageId;
@@ -429,32 +463,39 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
 
   function update() {
     sample();
-    preservePosition(paint);
+    paint();
   }
   setInterval(() => {
-    if (document.hidden || advancing()) return;
-    if (sample() || performance.now() >= nextPaint) preservePosition(paint);
+    if (document.hidden) return;
+    if (sample() || performance.now() >= nextPaint) paint();
   }, 100);
   const input = (event) => {
     if (!event.isTrusted) return;
     const now = performance.now();
     if (wasAttending && now - lastInput >= ATTENDING) sample();
     lastInput = now;
-    if (sample()) preservePosition(paint);
+    if (sample()) paint();
   };
   for (const event of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"])
     document.addEventListener(event, input, { capture:true, passive:true });
-  for (const event of ["focus", "blur"]) window.addEventListener(event, update);
+  window.addEventListener("focus", update);
+  window.addEventListener("blur", () => { loseAttendance(); paint(); });
   const leave = () => {
     settleClear();
     flush();
   };
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) leave();
+    if (document.hidden) {
+      loseAttendance();
+      leave();
+    }
     update();
   });
-  window.addEventListener("pagehide", leave);
-  ledge.addEventListener("focusout", () => queueMicrotask(() => preservePosition(paint)));
+  window.addEventListener("pagehide", () => {
+    loseAttendance();
+    leave();
+  });
+  ledge.addEventListener("focusout", () => queueMicrotask(paint));
   chat.addEventListener("scroll", update, { passive:true });
   const resize = () => {
     for (const state of samples.values()) state.visible = [];
@@ -479,17 +520,46 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     const article = event.target.closest("a, button")?.closest("article[data-message-id]");
     if (!article) return;
     observe([article.dataset.messageId]);
-    preservePosition(paint);
+    paint();
   }, true);
   return {
     attending,
     fresh,
+    head() {
+      const { top } = port();
+      return target(freshPieces().find(piece => piece.getBoundingClientRect().bottom > top));
+    },
+    first() { return target(freshPieces()[0]); },
+    arrived(ids, follows) {
+      const active = updateAttendance();
+      const { top, bottom } = port();
+      const unwatched = lapsed || !active || !follows || bottom <= top;
+      lapsed = !active;
+      const pieces = ids.filter(fresh);
+      if (!unwatched || !pieces.length) return;
+      for (const id of pieces) known.get(id).unwatched = true;
+      if (underRule().some(piece => !pieces.includes(piece.dataset.messageId))) return;
+      const box = rule.getBoundingClientRect();
+      if (rulePiece && active && box.bottom > top && box.top < bottom) return;
+      rulePiece = document.getElementById("msg-" + pieces[0]);
+      placeRule();
+    },
+    opened() {
+      const pieces = freshPieces();
+      for (const piece of pieces) known.get(piece.dataset.messageId).unwatched = true;
+      lapsed = !updateAttendance();
+      if (!pieces.length) return;
+      rulePiece = pieces[0];
+      placeRule();
+    },
+    crossed: removeRule,
+    placeRule,
     update,
     flush,
     reading() { return ++readNumber; },
     totals(data, number) {
       setTotals(data, number);
-      paintCounts(newCount());
+      paintCounts(newTotal);
     },
     page(data, number, loadedOnly = false) {
       setTotals(data, number);
@@ -503,7 +573,8 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
         // An earlier read can describe a newly loaded row as new before the clear.
         if (current && number <= clearRead) continue;
         state.new = current;
-        if (!state.new) samples.delete(message.id);
+        if (current) state.since ??= performance.now();
+        else samples.delete(message.id);
       }
     },
     olderStale(total) {
@@ -511,11 +582,8 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     },
     beforeLayoutChange(removed = []) {
       for (const id of removed) {
-        for (const entries of [known, owed, samples, marks, reports, arrivals]) entries.delete(id);
-        if (boundary?.id === id) {
-          boundary = null;
-          separator.remove();
-        }
+        for (const entries of [known, owed, samples, reports, arrivals]) entries.delete(id);
+        if (rulePiece?.dataset.messageId === id) removeRule();
         if (pendingClear?.id === id) {
           clearTimeout(pendingClear.timeout);
           pendingClear = null;
@@ -533,13 +601,11 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
       reports.clear();
       known.clear();
       owed.clear();
-      newTotal = owedTotal = 0;
+      newTotal = 0;
       awaitingClearCount = false;
       samples.clear();
-      marks.clear();
       arrivals.clear();
-      boundary = null;
-      separator.remove();
+      removeRule();
       live.textContent = "";
       paint();
     },
@@ -550,25 +616,10 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
       const label = el("span", "needs a reply", "owed-label");
       label.hidden = !owed.has(message.id);
       stamp.firstElementChild.after(label);
-      const marker = el("span", undefined, "new-mark");
-      marker.setAttribute("aria-hidden", "true");
-      marker.hidden = !marks.has(message.id);
-      marker.classList.toggle("shown", !fresh(message.id));
+      node.tabIndex = -1;
       const prefix = el("span", "new", "sr-only new-prefix");
-      prefix.hidden = marker.hidden || !fresh(message.id);
-      node.prepend(marker, prefix);
-    },
-    openBoundary(node) {
-      separator.remove();
-      boundary = null;
-      if (!node) return;
-      const before = precedingArticle(node);
-      const text = before ? "new since " + formatTime(before.dataset.at) : "new";
-      separator.dataset.order = node.dataset.order;
-      boundary = { id:node.dataset.messageId };
-      caption.setAttribute("aria-label", text);
-      caption.textContent = text;
-      paint();
+      prefix.hidden = true;
+      node.prepend(prefix);
     },
     restoreFocus(control, previousFocus) {
       if (!control) return;
@@ -579,12 +630,12 @@ export function chatAttention({ chat, list, ledge, sidebarOpen, icon, live, form
     },
     sent() {
       if (!attending() || !chat.clientHeight) return;
-      const bounds = viewport();
+      const bounds = port();
       observe(articles().filter((node) => {
         const box = node.getBoundingClientRect();
         return eligible(node.dataset.messageId) && box.top >= bounds.top && box.bottom <= bounds.bottom;
       }).map((node) => node.dataset.messageId));
-      preservePosition(paint);
+      paint();
     },
   };
 }

@@ -262,85 +262,111 @@ a {
   font-variant-caps: all-small-caps;
   letter-spacing: .06em;
 }
-.new-mark {
-  position: sticky;
-  top: 1rem;
-  display: block;
-  width: 0;
-  height: 0;
-}
-.new-mark::before,
-.chat-lozenge,
-.chat-count::before {
-  background: var(--ink);
-  border: 1.5px solid var(--ink);
-  width: 0.45rem;
-  height: 0.45rem;
-  box-sizing: border-box;
-  transform: rotate(45deg);
-}
-.new-mark::before {
+#messages > [data-role="assistant"]:not([data-source="native_progress"])::before {
   content: "";
   position: absolute;
-  inset-inline-start: -1.05rem;
-  inset-block-start: .525rem;
-  transition: background-color 700ms cubic-bezier(0.22, 0.61, 0.36, 1),
-              border-color 700ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  inset-block: 0;
+  inset-inline-start: -.9375rem;
+  inline-size: 3px;
+  background: var(--ink);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 700ms cubic-bezier(.22, .61, .36, 1);
 }
-.new-mark.shown::before {
+#messages > [data-role="assistant"].new::before {
+  opacity: 1;
+  transition: none;
+}
+#messages > [data-role="assistant"]:is([data-source="native_failure"], [data-source="native_control"], [data-source="workspace_block"])::before {
+  inset-inline-start: calc(var(--gutter) - .9375rem);
+}
+.chat-lozenge,
+.chat-count::before {
+  flex: none;
+  background: var(--ink);
+  width: .45rem;
+  height: .45rem;
+  transform: rotate(45deg);
+}
+.new-rule {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-block: calc(2.5 * var(--u)) calc(.75 * var(--u));
+  margin-inline: calc(-1 * var(--gutter)) calc(-1 * var(--end));
+  padding-inline-end: var(--end);
+  border-block-start: 3px solid var(--ink);
+}
+.rule-caption {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .5rem;
+  min-width: 0;
+  white-space: nowrap;
+}
+.rule-tab {
+  padding: .125rem .45rem .2rem var(--gutter);
+  color: var(--muted);
   background: transparent;
-  border-color: var(--muted);
+  font: 600 .875rem/1.25 var(--text);
+  font-variant-caps: all-small-caps;
+  letter-spacing: .12em;
+  transition: background-color 700ms cubic-bezier(.22, .61, .36, 1),
+    color 700ms cubic-bezier(.22, .61, .36, 1);
 }
+.new-rule.wet .rule-tab {
+  color: var(--rail);
+  background: var(--ink);
+  transition: none;
+}
+.rule-since, .ledge-catchword {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font: italic 1.06rem/1.25 var(--display);
+}
+.new-rule button { flex: none; }
 @media (prefers-reduced-motion: reduce) {
-  .new-mark::before {
+  #messages > [data-role="assistant"]:not([data-source="native_progress"])::before,
+  .rule-tab {
     transition: none;
   }
 }
-.new-boundary {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--ink);
-  margin-inline-start: calc(-1 * var(--gutter));
-  font: italic 1.06rem/1.25 var(--display);
-}
-.new-boundary::before {
-  content: "";
-  flex: 1;
-  min-width: 1.55rem;
-  border-top: 1px solid var(--ink);
-}
-.new-boundary.dry {
-  color: var(--muted);
-}
-.new-boundary.dry::before {
-  border-color: var(--line);
-}
 #chat-ledge {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  padding: 0.1rem 1rem;
-  gap: 0 0.45rem;
-  border-top: 1px solid var(--line);
+  flex: none;
+  padding: .1rem var(--end) .1rem var(--gutter);
+  gap: 0 .45rem;
+  border-top: 3px solid var(--ink);
   font: italic 1.06rem/1.25 var(--display);
+  white-space: nowrap;
 }
 #sidebar #chat-ledge button {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: .45rem;
+  min-width: 0;
   padding-block: .25rem;
+  line-height: 1.325rem;
 }
-#chat-ledge .owed {
-  margin-inline-start: auto;
+#sidebar #chat-ledge button:first-child:not([aria-disabled="true"]) { color: var(--ink); }
+.ledge-count {
+  flex: none;
+  font: 600 .875rem/1.325rem var(--text);
+  font-variant-caps: all-small-caps;
+  letter-spacing: .08em;
 }
-#chat-ledge [aria-disabled="true"] {
+#chat-ledge .owed { margin-inline-start: auto; }
+#chat-ledge [aria-disabled="true"],
+#sidebar .new-rule [aria-disabled="true"] {
   color: var(--muted);
   cursor: default;
 }
-#chat-ledge [aria-disabled="true"] .chat-lozenge {
-  display: none;
-}
+#chat-ledge [aria-disabled="true"] .chat-lozenge { display: none; }
 .chat-count {
   margin-inline-start: 0.55rem;
 }
@@ -354,13 +380,14 @@ a {
   margin: 0.28rem 0;
   white-space: pre-wrap;
 }
+#messages > .selected { isolation: isolate; }
 #messages > .selected::after {
   content: "";
   position: absolute;
+  z-index: -1;
   inset-block: 0;
-  inset-inline-start: calc(-1 * var(--gutter));
-  inline-size: 2px;
-  background: var(--accent);
+  inset-inline: calc(-1 * var(--gutter)) calc(-1 * var(--end));
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   pointer-events: none;
 }
 #connection {
@@ -1166,16 +1193,12 @@ a {
 
 /* ── the entry: wide before it opens, close inside ── */
 #messages > article + article,
-#messages > article + .new-boundary + article,
 #messages + #presence-tail { margin-block-start: var(--u); }
 #messages > [data-role="assistant"] + [data-role="owner"],
-#messages > [data-role="assistant"] + .new-boundary + [data-role="owner"],
 #messages > [data-role="assistant"]:not([data-source="native_progress"]) + [data-role="assistant"],
-#messages > [data-role="assistant"]:not([data-source="native_progress"]) + .new-boundary + [data-role="assistant"],
 #messages:has(> [data-role="assistant"]:not([data-source="native_progress"]):last-child) + #presence-tail { margin-block-start: calc(3.5 * var(--u)); }
-#messages > [data-source="native_progress"] + [data-source="native_progress"],
-#messages > [data-source="native_progress"] + .new-boundary + [data-source="native_progress"] { margin-block-start: 0; }
-#messages > [data-role="assistant"] + .new-boundary { margin-block-start: var(--u); }
+#messages > [data-source="native_progress"] + [data-source="native_progress"] { margin-block-start: 0; }
+#messages > .new-rule + .day-head { margin-block-start: 0; }
 
 /* ── work notes: a quiet trace under the question. the entry already has its time ── */
 #messages > [data-source="native_progress"] > .stamp {
@@ -1243,12 +1266,10 @@ a {
   font-size: .875rem; line-height: 1.3125rem; hyphens: manual;
 }
 #messages > :is([data-source="native_failure"], [data-source="native_control"], [data-source="workspace_block"]) > .chat-markdown p { margin-block: 0; }
-#messages > :is([data-source="native_failure"], [data-source="native_control"], [data-source="workspace_block"]) > .new-mark::before { inset-block-start: .43rem; }
 #messages > :is([data-source="native_failure"], [data-source="native_control"], [data-source="workspace_block"]) > .stamp { margin-block-start: .1875rem; }
 #messages > :is([data-source="native_failure"], [data-source="native_control"], [data-source="workspace_block"]) > .things:not(:empty) {
   margin: .1875rem 0 0; padding: 0; background: none;
 }
-#messages > :is([data-source="native_failure"], [data-source="native_control"], [data-source="workspace_block"]).selected::after { inset-inline-start: 0; }
 /* a table is a thing too: the stock replaces its outer rules */
 #messages .chat-markdown .chat-table { padding-block: .1875rem; padding-inline-end: 0; }
 #messages .chat-markdown :is(th, td):first-child { padding-inline-start: 0; }

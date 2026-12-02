@@ -88,7 +88,7 @@ function headerState(snapshot, you, stale, heard) {
   return ["none", "", "", ""];
 }
 
-export function bindPresence({ request, validReceipt, openOwed, openStatus, closeStatus, keep, receiptPending }) {
+export function bindPresence({ request, findReceipt, validReceipt, openOwed, openStatus, closeStatus, keep, receiptPending }) {
   const wordmark = document.querySelector(".wordmark");
   const workspace = wordmark.closest(".bar");
   const back = document.getElementById("chat-bar");
@@ -335,19 +335,23 @@ export function bindPresence({ request, validReceipt, openOwed, openStatus, clos
     const restoreFocus = !dialog.open && button === resume;
     paintControls();
     try {
-      const response = await request("/api/messages/" + pending.id, {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ control: kind }), signal: AbortSignal.timeout(6000),
-      });
-      if ([200, 201].includes(response.status)) {
-        validReceipt(await response.json());
+      let receipt = retry && await findReceipt(pending.id, AbortSignal.timeout(6000));
+      if (!receipt) {
+        const response = await request("/api/messages/" + pending.id, {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ control: kind }), signal: AbortSignal.timeout(6000),
+        });
+        if ([200, 201].includes(response.status)) receipt = validReceipt(await response.json());
+        else if ([409, 422].includes(response.status) || (!retry && [400, 413].includes(response.status)))
+          feedback.textContent = kind + " was refused.";
+        else throw Error("control receipt unavailable");
+      }
+      if (receipt) {
         // A sample read before this receipt cannot authorize a new resume.
         goStale();
         acknowledged = true;
         feedback.textContent = kind + " received.";
-      } else if ([409, 422].includes(response.status) || (!retry && [400, 413].includes(response.status))) {
-        feedback.textContent = kind + " was refused.";
-      } else throw Error("control receipt unavailable");
+      }
       pending = null;
       sessionStorage.removeItem(controlKey);
     } catch {

@@ -99,7 +99,7 @@ async function renderPdf(document, number, region, signal) {
   }
 }
 
-export function bindFiles({ $, navigate, changeState, request, time, attach }) {
+export function bindFiles({ $, navigate, changeState, request, time }) {
   const page = $("drive");
   const canvas = $("canvas");
   let active = null;
@@ -172,11 +172,7 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     return a;
   }
 
-  function attachButton(getRef, title) {
-    const node = button("attach to chat", (event) => attach(getRef(), title, event.currentTarget));
-    node.id = "attach-drive";
-    return node;
-  }
+
 
   function pageLink(label, ref) {
     const node = link(label, drivePath(ref));
@@ -251,9 +247,6 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     const snapshot = { depth: 0, ids: new Set(), next: null, partial: false };
     view.list = snapshot;
     controls(selector, folder, ref.subject);
-    if (folder?.can_attach === true) page.append(attachButton(
-      () => ({ kind: "drive_file", subject: ref.subject, id: folder.id }), folder.name,
-    ));
     const title = folder?.name || (selector.q ? "search results" : selector.recent ? "recent" : "my drive");
     const pending = el("section", undefined, "drive-pending");
     page.append(el("h1", title), pending);
@@ -400,9 +393,7 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
     tools.setAttribute("aria-label", "file actions");
     const copied = el("span");
     copied.setAttribute("role", "status");
-    let attachRef = { kind: "drive_file", subject: ref.subject, id: ref.id };
     tools.append(official("open in drive", item.url));
-    if (item.can_attach === true) tools.append(attachButton(() => attachRef, item.name));
     tools.append(
       button(ref.page ? "copy page link" : "copy file link", async () => {
         const path = drivePath(ref);
@@ -442,7 +433,6 @@ export function bindFiles({ $, navigate, changeState, request, time, attach }) {
           region.replaceChildren(el("p", "page " + number + " is unavailable in this file."),
             pageLink("open page 1", { ...ref, page: 1 }));
         } else {
-          if (ref.page) attachRef = ref;
           if (result.count === 1) return;
           if (number > 1) tools.append(pageLink("previous page", { ...ref, page: number - 1 }));
           tools.append(el("span", "page " + number + " of " + result.count));

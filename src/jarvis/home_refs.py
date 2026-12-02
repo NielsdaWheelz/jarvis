@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field
 
 from jarvis.action_requests import CanonicalUuid
 from jarvis.home_pages import REV_PATTERN, SLUG_PATTERN
@@ -43,25 +43,6 @@ class NativeDriveFileRef(_Ref):
     page: PageNumber | None
 
 
-class DriveFileRef(NativeDriveFileRef):
-    page: PageNumber | None = None
-
-
-class TodoRef(_Ref):
-    kind: Literal["todo"]
-    id: CanonicalUuid
-
-
-class ProposalRef(_Ref):
-    kind: Literal["proposal"]
-    message_id: CanonicalUuid
-    action_id: CanonicalUuid
-
-
 class SourceRef(_Ref):
     kind: Literal["source"]
     slot: Annotated[int, Field(ge=1, le=2**53 - 1)]
-
-
-type HomeRef = ViewRef | FilePageRef | FileRef | DriveFileRef | TodoRef | ProposalRef
-HOME_REF_ADAPTER = TypeAdapter[HomeRef](HomeRef)

@@ -18,7 +18,6 @@ from jarvis.delegation import Delegations
 from jarvis.event_polling import EventPoller
 from jarvis.fcm import FcmSender
 from jarvis.home_notices import deliver_pending
-from jarvis.home_pages import DEFAULT_EXPORT
 from jarvis.memory_service import MemoryService
 from jarvis.messages import IngressUnavailable, MessageStore, OwnerControl
 from jarvis.native_runtime import NativeRunOutcome
@@ -79,7 +78,6 @@ class JarvisService:
         dispatch_lane: asyncio.Lock,
         memory: MemoryService,
         work_timer: WorkWakeTimer,
-        work_available: Callable[[UUID], Awaitable[bool]],
         event_poller: EventPoller,
         attachments: AttachmentStore,
         presence: Presence,
@@ -95,9 +93,7 @@ class JarvisService:
         self._work_timer = work_timer
         self._event_poller = event_poller
         self._database = database
-        self._store = MessageStore(
-            database, workspace=workspace, work_available=work_available
-        )
+        self._store = MessageStore(database)
         self._workspace_enrollment = workspace.enrollment
         self._workspace_approvals = workspace_approvals
         self._dispatch_workspace_approval = dispatch_workspace_approval
@@ -144,7 +140,6 @@ class JarvisService:
         self,
         submission_id: UUID,
         text: str,
-        ref: object,
         uploads: tuple[WebUpload, ...],
         *,
         control: OwnerControl | None = None,
@@ -155,12 +150,10 @@ class JarvisService:
             result = await self._store.submit(
                 submission_id,
                 text,
-                ref,
                 uploads,
                 control=control,
                 scope=self._settings.owner_scope,
                 spool=self._settings.runtime_state_directory / "uploads",
-                pages=DEFAULT_EXPORT,
             )
             if not result.inserted:
                 return result.message.id, False

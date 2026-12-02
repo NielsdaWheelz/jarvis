@@ -757,3 +757,7 @@ v13 received a webpage as a text attachment. the follow-up puts the editable
 address beneath existing words. the emulator covered both an empty and a
 populated draft. the remaining handset check is sharing a webpage into an
 existing note after installing the updated apk. [shared-link change](https://github.com/NielsdaWheelz/jarvis/pull/156)
+
+## todo and composer amendment
+
+[ordinary chat, todo completion and related records](todo-completion.md) supersedes the discussion and subject-composer gestures above. todo rows expand to show work and its original records. the composer sends the owner’s words and actual files.

@@ -6,6 +6,7 @@ const conversationRoute = new RegExp("^/(m|t)/(" + uuid + ")$");
 const mailRoute = new RegExp("^/mail/(" + uuid + ")/(revision|draft)/(" + uuid + ")$");
 const artifactRoute = /^\/artifacts\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\/([0-9a-f]{40}|[0-9a-f]{64}))?$/;
 const sourceRoute = new RegExp("^/m/(" + uuid + ")/source/([1-9][0-9]*)$");
+const memoryRoute = new RegExp("^/memory/(source_record|memory_log|memory_summary)/" + uuid + "$");
 const tableRoute = new RegExp("^/m/(" + uuid + ")/table/([1-9][0-9]{0,9}(?:-[1-9][0-9]{0,9})?)/([0-9a-f]{64})$");
 export function tablePath(message, lines, digest) {
   return `/m/${message}/table/${lines}/${digest}`;
@@ -23,6 +24,7 @@ export function address(path) {
       if (pathname === "/artifacts") return { kind: "artifacts" };
       const view = artifactRoute.exec(pathname);
       if (view && view[1].length <= 64) return { kind: "view", slug: view[1], rev: view[2] };
+      if (memoryRoute.test(pathname)) return { kind: "memory" };
       const source = sourceRoute.exec(pathname);
       if (source && Number.isSafeInteger(Number(source[2])))
         return { kind: "source", message: source[1], number: Number(source[2]) };

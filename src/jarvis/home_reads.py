@@ -6,22 +6,18 @@ import json
 from collections import Counter
 from datetime import datetime
 from hashlib import sha256
-from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import RowMapping, select, text, tuple_
+from sqlalchemy import RowMapping, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
-from starlette.concurrency import run_in_threadpool
 
 from jarvis.actions import ActionPersistenceDefect, StoredAction, recorded_action
 from jarvis.citation_sources import source_is_available
-from jarvis.db import action, attachment, message
-from jarvis.home_pages import HomePages
+from jarvis.db import action, message
 from jarvis.mail_revisions import (
     EditableDraft,
-    VerifiedCompose,
     VerifiedWorkspaceDraft,
     inspect_revision,
     integrity_failure,
@@ -428,78 +424,6 @@ async def conversation_page(
     return items[::-1], before
 
 
-async def todo_results(
-    connection: AsyncConnection, scope: str, identifier: UUID, before: str | None
-) -> Record | None:
-    home = message.c.home["todo_result"]
-    addressed = (
-        message.c.source_conversation_id == scope,
-        message.c.role == "assistant",
-        message.c.source.in_(("native_final", "native_failure")),
-        home["todo_id"].as_string() == str(identifier),
-    )
-    query = select(
-        message.c.id.label("message_id"),
-        message.c.created_at.label("at"),
-        home["label"].as_string().label("label"),
-        home["file_ref"].label("file_ref"),
-    ).where(*addressed)
-    if before is not None:
-        query = query.where(
-            tuple_(message.c.created_at, message.c.id) < _cursor(before)
-        )
-    rows = (
-        (
-            await connection.execute(
-                query.order_by(message.c.created_at.desc(), message.c.id.desc()).limit(
-                    51
-                )
-            )
-        )
-        .mappings()
-        .all()
-    )
-    if not rows and (
-        before is None
-        or await connection.scalar(select(message.c.id).where(*addressed).limit(1))
-        is None
-    ):
-        return None
-    items = [dict(row) for row in rows[:50]]
-    next_before = None
-    if len(rows) > 50:
-        last = items[-1]
-        next_before = f"{last['at'].isoformat()}~message~{last['message_id']}"
-    return {"items": items, "next_before": next_before}
-
-
-async def draft_for_request(
-    connection: AsyncConnection, request_id: UUID, draft_ref: UUID
-) -> VerifiedCompose | None:
-    """Only a successful compose at this already-verified origin can be evidence."""
-    candidate = await connection.scalar(
-        select(action.c.id).where(
-            action.c.id == draft_ref,
-            action.c.origin_message_id == request_id,
-            (action.c.status == "succeeded")
-            | (
-                (action.c.status == "failed")
-                & (action.c.result["error"]["code"].as_string() == "approval_pending")
-            ),
-            action.c.tool_name.in_(
-                (
-                    "gmail.create_draft",
-                    "gmail.update_draft",
-                    "gmail.prepare_replacement",
-                )
-            ),
-        )
-    )
-    if candidate is None:
-        return None
-    return await read_verified_compose(connection, candidate)
-
-
 async def visible_messages(
     connection: AsyncConnection,
     scope: str,
@@ -528,7 +452,7 @@ async def visible_messages(
     return [items.get(identifier) for identifier in identifiers]
 
 
-async def artifact_discussion(
+async def artifact_delivery(
     connection: AsyncConnection, scope: str, ref: dict[str, str]
 ) -> UUID | None:
     return await connection.scalar(
@@ -1023,40 +947,3 @@ async def eligible_draft(
         epoch=stamp.epoch,
         quote=evidence.quote,
     )
-
-
-async def reference_context(
-    connection: AsyncConnection,
-    scope: str,
-    ref: Record,
-    pages: Path,
-    *,
-    drive_subject: str | None = None,
-) -> Record | None:
-    kind = ref["kind"]
-    if kind == "proposal":
-        identifier = UUID(ref["message_id"])
-        proposals = await _proposals(connection, scope, [identifier])
-        for proposal in proposals[identifier]:
-            if str(proposal["action_id"]) == ref["action_id"]:
-                return {"ref": ref, "proposal_title": proposal["title"]}
-        return None
-    if kind == "view":
-        catalog = await run_in_threadpool(HomePages(pages).snapshot)
-        exists = catalog.view(ref["slug"], ref["rev"])
-        return {"ref": ref} if exists is not None else None
-    if kind == "drive_file":
-        return {"ref": ref} if ref["subject"] == drive_subject else None
-    identifier = UUID(ref["id"])
-    if kind == "file":
-        query = (
-            select(attachment.c.id)
-            .join(message, message.c.id == attachment.c.origin_message_id)
-            .where(
-                attachment.c.id == identifier,
-                message.c.source_conversation_id == scope,
-            )
-        )
-    else:
-        return None
-    return {"ref": ref} if await connection.scalar(query) is not None else None

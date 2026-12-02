@@ -54,7 +54,7 @@ function matchesHistory(item, work) {
 
 const view = (slug, rev) => ({ kind: "view", slug, rev });
 
-export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty, discuss }) {
+export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty }) {
   const shelf = $("artifacts");
   const canvas = $("canvas");
   const tools = $("object-tools");
@@ -214,13 +214,11 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
           copied.textContent = "copy the pinned address from the title link.";
         }
       });
-      const ask = button("discuss this edition", event => discuss(ref, edition.title, event.currentTarget));
-      ask.id = "discuss-object";
       const current = el("span");
       current.id = "artifact-current-edition";
       const delivery = el("span");
       delivery.id = "artifact-delivery";
-      tools.replaceChildren(copy, ask, current, delivery, copied);
+      tools.replaceChildren(copy, current, delivery, copied);
       tools.hidden = false;
     }
     const title = location.pathname === "/" ? edition.title : edition.title + " · " + readerLabel(work, edition);
@@ -238,7 +236,7 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
     let message;
     let failed = false;
     try {
-      message = await read("/api/artifacts/" + ref.slug + "/" + ref.rev + "/discussion");
+      message = await read("/api/artifacts/" + ref.slug + "/" + ref.rev + "/delivery");
     } catch (error) {
       if (error.login || error.upgrade) throw error;
       failed = true;
@@ -247,7 +245,7 @@ export function bindArtifacts({ $, read, refresh, objectPath, changeState, empty
     const delivery = $("artifact-delivery");
     const target = message?.message_id && "/m/" + message.message_id;
     if (failed) {
-      if (!delivery.querySelector("button")) delivery.replaceChildren(button("retry discussion", refresh));
+      if (!delivery.querySelector("button")) delivery.replaceChildren(button("retry delivery", refresh));
     } else if (target) {
       if (delivery.firstElementChild?.getAttribute("href") !== target)
         delivery.replaceChildren(link("open chat message", target));

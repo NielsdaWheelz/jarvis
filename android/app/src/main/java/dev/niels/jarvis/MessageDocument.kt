@@ -75,6 +75,20 @@ internal class MessageDocument(text: String) {
     val markers = mutableSetOf<Int>()
     val root: Node
     val tables = linkedMapOf<TableBlock, Pair<Int, TableSource>>()
+    val destinations: Set<String> by lazy {
+        buildSet {
+            fun collect(node: Node) {
+                when (node) {
+                    is Image -> Unit
+                    is Link -> add(node.destination)
+                    is org.commonmark.node.Text -> forEachBareLink(node.literal, todo = true) { _, href -> add(href) }
+                    else -> node.children.forEach(::collect)
+                }
+            }
+            collect(root)
+        }
+    }
+
     init {
         root = parser.parse(normalized)
         val lines = normalized.split('\n')

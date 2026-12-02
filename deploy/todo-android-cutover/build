@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 3 || -e "$3" ]]; then
+    echo 'usage: build ANDROID_PLATFORM_JAR ANDROID_BUILD_TOOLS DIRECTORY' >&2
+    exit 64
+fi
+platform="$1"
+build_tools="$2"
+out="$3"
+src="$(cd "$(dirname "$0")" && pwd -P)"
+mkdir -m 700 -- "$out"
+javac --release 17 -cp "$platform" -d "$out/classes" "$src/Cutover.java"
+jar --create --file "$out/classes.jar" -C "$out/classes" .
+"$build_tools/d8" --min-api 33 --lib "$platform" --output "$out" "$out/classes.jar"
+"$build_tools/aapt2" link -I "$platform" --manifest "$src/AndroidManifest.xml" \
+  --min-sdk-version 33 --target-sdk-version 36 -o "$out/unsigned.apk"
+(cd "$out" && zip -q -0 unsigned.apk classes.dex)
+"$build_tools/zipalign" -p 4 "$out/unsigned.apk" "$out/aligned.apk"

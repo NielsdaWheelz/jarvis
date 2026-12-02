@@ -20,10 +20,7 @@ internal data class HomeWorkItem(
     val date: LocalDate?,
     val checked: Boolean?,
     val nexus: Uri,
-    val source: Uri?,
 ) {
-    val openTodo get() = kind == WorkKind.Todo && state != "done" && state != "cancelled"
-
     companion object {
         fun decode(row: JSONObject): HomeWorkItem {
             val id = row.getString("id")
@@ -41,7 +38,7 @@ internal data class HomeWorkItem(
                 id, row.getString("title"), kind, row.string("state") ?: "backlog".takeIf { kind == WorkKind.Todo },
                 row.string("due_date")?.let(LocalDate::parse),
                 row.string("section"), row.string("date")?.let(LocalDate::parse), row.opt("checked") as? Boolean,
-                nexus, row.string("source_href")?.let(::webUri),
+                nexus,
             )
         }
     }
@@ -81,7 +78,10 @@ internal data class HomeWorkDetail(
     val item: HomeWorkItem,
     val clock: WorkClock,
     val body: String,
-    val hasMoreText: Boolean,
+    val firstTextCursor: String?,
+    val firstLinksCursor: String?,
+    val links: List<Pair<String, String>>,
+    val completedOn: LocalDate?,
     val wakeAt: Instant?,
 ) {
     companion object {
@@ -90,37 +90,26 @@ internal data class HomeWorkDetail(
             val item = HomeWorkItem.decode(record)
             if (item.id != id) throw IOException("unexpected work record")
             return HomeWorkDetail(
-                item, WorkClock.decode(page), record.getString("content").substringAfter('\n', ""),
-                record.string("next_text_cursor") != null, record.string("wake_at")?.let(Instant::parse),
+                item, WorkClock.decode(page), record.getString("content"),
+                record.string("next_text_cursor"), record.string("next_links_cursor"),
+                record.getJSONArray("links").objects().map { it.getString("label") to it.getString("href") },
+                record.string("completed_on")?.let(LocalDate::parse), record.string("wake_at")?.let(Instant::parse),
             )
         }
     }
 }
 
-internal enum class WorkOperation(val wire: String, val label: String) {
-    Complete("complete", "completion"),
-    Reopen("reopen", "reopening"),
-    SetCheck("set_check", "habit check"),
-    Undo("undo", "undo"),
-}
-
-/** The stored request body is replayed byte for byte, including the addressed day. */
-internal class WorkCommand(val itemId: String, val body: String) {
+/** Retry the original habit day and value even if the account day has advanced. */
+internal class HabitCheck(val itemId: String, val body: String) {
     private val payload = JSONObject(body)
     val id = payload.getString("command_id")
-    val operation = WorkOperation.entries.single { it.wire == payload.getString("operation") }
-    val date = payload.string("date")?.let(LocalDate::parse)
+    val date: LocalDate = LocalDate.parse(payload.getString("date"))
 
     companion object {
-        fun create(
-            itemId: String, operation: WorkOperation, date: LocalDate? = null, checked: Boolean? = null,
-            originalId: String? = null,
-        ): WorkCommand {
-            val body = JSONObject().put("command_id", UUID.randomUUID().toString()).put("operation", operation.wire)
-            date?.let { body.put("date", it.toString()) }
-            checked?.let { body.put("checked", it) }
-            originalId?.let { body.put("original_command_id", it) }
-            return WorkCommand(itemId, body.toString())
+        fun create(item: HomeWorkItem): HabitCheck {
+            val body = JSONObject().put("command_id", UUID.randomUUID().toString()).put("operation", "set_check")
+                .put("date", checkNotNull(item.date).toString()).put("checked", item.checked != true)
+            return HabitCheck(item.id, body.toString())
         }
     }
 }

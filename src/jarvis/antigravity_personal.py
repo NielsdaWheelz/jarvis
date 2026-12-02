@@ -959,11 +959,6 @@ class ChatTurn:
         if (present := getattr(final.response, "present", None)) is not None:
             references.add(present.request_id)
         response = final.response
-        if (
-            isinstance(response, Answered | Partial)
-            and response.todo_result is not None
-        ):
-            references.add(response.todo_result.request_id)
         if references - {str(self.item.id)}:
             raise ValueError("finish references a different request")
         async with self.owner.database.connect() as connection:

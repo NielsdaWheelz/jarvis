@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, date, datetime
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
@@ -39,6 +39,7 @@ from jarvis.work_tools import (
     WorkDeleteInput,
     WorkFailure,
     WorkGetSuccess,
+    WorkLink,
     WorkListInput,
     WorkListSuccess,
     WorkMutationSuccess,
@@ -164,10 +165,15 @@ class WorkStore:
             checked=item["checked"],
         )
 
-    async def get(self, work_id: UUID, day: date | None = None) -> WorkGetSuccess:
-        data = await self._nexus.item(
-            work_id, **({"date": day.isoformat()} if day else {})
-        )
+    async def get(
+        self, work_id: UUID, day: date | None = None, *, cursor: str | None = None
+    ) -> WorkGetSuccess:
+        query: dict[str, str] = {}
+        if day is not None:
+            query["date"] = day.isoformat()
+        if cursor is not None:
+            query["cursor"] = cursor
+        data = await self._nexus.item(work_id, **query)
         async with self._database.connect() as connection:
             row = (
                 (
@@ -182,25 +188,23 @@ class WorkStore:
         if wake and row is not None:
             wake["wake_wording"] = row["wording"]
         item = self._summary(data["item"])
+        links: list[WorkLink] = []
+        for link in data["links"]["items"]:
+            href = link["href"]
+            if href.startswith("/") and not href.startswith("//"):
+                href = self._nexus.href(href)
+            links.append(WorkLink(kind=link["kind"], label=link["label"], href=href))
         record = WorkRecord(
             **item.model_dump(),
             content=data["text"]["text"],
             text_revision=data["text_revision"],
             next_text_cursor=data["text"]["next_cursor"],
             atoms=data["text"]["atoms"],
-            links=data["links"]["items"],
+            links=links,
+            next_links_cursor=data["links"]["next_cursor"],
             **wake,
         )
         return WorkGetSuccess(record=record, **_clock(data))
-
-    async def item_available(self, identifier: UUID) -> bool:
-        try:
-            await self._nexus.item(identifier)
-        except WorkRequestError as exc:
-            if exc.status == 404:
-                return False
-            raise
-        return True
 
     async def list(self, value: WorkListInput) -> WorkListSuccess:
         query = {
@@ -301,40 +305,11 @@ class WorkStore:
             text=chunk, next_offset=end if end < len(brief) else None
         )
 
-    async def quick(
-        self,
-        command_id: UUID,
-        operation: Literal["complete", "reopen", "set_check", "undo"],
-        item_id: UUID,
-        *,
-        day: date | None = None,
-        checked: bool | None = None,
-        original_command_id: UUID | None = None,
+    async def set_check(
+        self, command_id: UUID, value: WorkCheckInput
     ) -> dict[str, Any]:
-        arguments: dict[str, Any] = {"id": str(item_id)}
-        match operation:
-            case "complete" | "reopen":
-                if operation == "complete" and day is None:
-                    raise WorkRequestError(422, "completion_day_required")
-                arguments["lifecycle"] = {
-                    "state": "done" if operation == "complete" else "backlog",
-                    "completed_on": day.isoformat()
-                    if operation == "complete" and day
-                    else None,
-                }
-                remote_operation = "set_todo"
-            case "set_check":
-                if day is None or checked is None:
-                    raise WorkRequestError(422, "check_date_and_value_required")
-                arguments.update(date=day.isoformat(), checked=checked)
-                remote_operation = "set_check"
-            case "undo":
-                if original_command_id is None:
-                    raise WorkRequestError(422, "original_command_required")
-                arguments["original_command_id"] = str(original_command_id)
-                remote_operation = "undo"
         status, result, _ = await self._command(
-            _envelope(command_id, remote_operation, arguments)
+            _envelope(command_id, "set_check", value.model_dump(mode="json"))
         )
         if status != 200:
             raise WorkRequestError(status, result["code"], result.get("message"))

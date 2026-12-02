@@ -32,8 +32,8 @@ type TerminalOutcome = Literal[
 ]
 type ConclusionKind = Literal["conversation", "silent"]
 
-NATIVE_REQUEST_SCHEMA = "jarvis-native-request.v10"
-NATIVE_OUTPUT_NAME = "jarvis_home_message_v10"
+NATIVE_REQUEST_SCHEMA = "jarvis-native-request.v11"
+NATIVE_OUTPUT_NAME = "jarvis_home_message_v11"
 FINAL_CONTENT_REJECTED = "the final response did not meet its content contract"
 PROGRESS_MAX_BYTES = 2_000
 
@@ -74,13 +74,6 @@ class Presentation(_StrictModel):
     ref: ViewRef | FilePageRef | FileRef | NativeDriveFileRef | SourceRef
 
 
-class TodoResult(_StrictModel):
-    todo_id: CanonicalUuid
-    request_id: CanonicalUuid
-    draft_ref: CanonicalUuid | None
-    file_ref: NativeDriveFileRef | None
-
-
 class _Visible[KindT: str](_StrictModel):
     # Stock chooses a branch as it emits fields. Keep its discriminator first.
     # Canonical hashing ignores property order; rotate main on a wire reordering.
@@ -93,7 +86,6 @@ class Answered(_Visible[Literal["answered"]]):
     """A complete answer from observed facts with no uncommitted later-work promise."""
 
     text: Annotated[str, Field(min_length=1)]
-    todo_result: TodoResult | None
     send_request: CanonicalUuid | None
 
     _valid_text = field_validator("text")(_terminal_text)
@@ -105,7 +97,6 @@ class Partial(_Visible[Literal["partial"]]):
     text: Annotated[str, Field(min_length=1)]
     limitation: Annotated[str, Field(min_length=1)]
     question: Annotated[str, Field(min_length=1)] | None
-    todo_result: TodoResult | None
     send_request: CanonicalUuid | None
 
     _valid_text = field_validator("text")(_terminal_text)

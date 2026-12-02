@@ -70,7 +70,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 /**
- * the composer sits below slips, the reference, the docket and status words.
+ * the composer sits below slips, the docket and status words.
  * the rows above the field take what they need. the field takes
  * what is left of [LocalFootBudget], between one line and six, then scrolls. only one line of field and rows that
  * already pass the budget (large type) pass it.
@@ -79,7 +79,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun Foot(
     drafts: Drafts, history: ChatHistory, api: HomeApi, reload: Pair<Int, Int>, page: Page,
-    talk: Talk, pendingRef: DiscussionRef?, closeRef: () -> Unit, problem: String?,
+    talk: Talk, problem: String?,
     focus: Boolean, focused: () -> Unit, keyboardUp: Boolean, plateOpen: Boolean, onConfirmation: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
@@ -95,9 +95,6 @@ internal fun Foot(
     }
     var fieldFocused by remember { mutableStateOf(false) }
     var confirmDiscard by remember(draft?.id) { mutableStateOf(false) }
-    // a second reference over words waits here for move or keep; a reference while locked is refused in words.
-    var asking by remember { mutableStateOf<DiscussionRef?>(null) }
-    var refused by remember { mutableStateOf<String?>(null) }
     var sendingWords by remember(drafts.sendingSince) { mutableStateOf(false) }
     var mayStop by remember(drafts.sendingSince) { mutableStateOf(false) }
     val words = input.text.toString()
@@ -105,18 +102,17 @@ internal fun Foot(
     val held = draft?.held == true && !sending
     val ready = !history.latest.authorityLost && draft != null && !sending && (!held || drafts.receiptCheck == ReceiptCheck.Missing) &&
         drafts.copying == 0 && draft.canSend(words)
-    val composerProblem = refused ?: drafts.problem ?: "message or files are too large.".takeIf {
+    val composerProblem = drafts.problem ?: "message or files are too large.".takeIf {
         words.toByteArray(Charsets.UTF_8).size > TextLimit
     }
     var reached by rememberSaveable { mutableStateOf(listOf<String>()) }
 
     fun keepWords() {
         confirmDiscard = false
-        asking = null
         field.requestFocus()
     }
     fun submit() {
-        if (!ready || history.latest.authorityLost || confirmDiscard || asking != null || plateOpen) return
+        if (!ready || history.latest.authorityLost || confirmDiscard || plateOpen) return
         field.requestFocus()
         drafts.send(words, api, history) {
             talk.armed = history.crossing
@@ -128,25 +124,12 @@ internal fun Foot(
         val id = draft?.id ?: return@LaunchedEffect
         snapshotFlow { input.text.toString() }.collect { drafts.saveWords(id) }
     }
-    LaunchedEffect(pendingRef, draft != null, updateRequired) {
-        if (updateRequired) return@LaunchedEffect
-        val ref = pendingRef ?: return@LaunchedEffect
-        val current = drafts.draft ?: return@LaunchedEffect
-        closeRef()
-        when {
-            drafts.locked -> refused = SettleEarlier
-            current.ref != null && current.ref != ref && input.text.isNotBlank() -> asking = ref
-            else -> drafts.reference(ref)
-        }
-    }
-    LaunchedEffect(drafts.locked) { if (!drafts.locked) refused = null }
-    LaunchedEffect(draft?.ref) { if (draft?.ref == null) asking = null }
-    LaunchedEffect(focus, windowFocused, plateOpen, updateRequired, asking, draft != null) {
+    LaunchedEffect(focus, windowFocused, plateOpen, updateRequired, draft != null) {
         if (updateRequired) {
             keyboard?.hide()
             return@LaunchedEffect
         }
-        if (focus && windowFocused && !plateOpen && asking == null && draft != null && field.requestFocus(FocusDirection.Enter)) {
+        if (focus && windowFocused && !plateOpen && draft != null && field.requestFocus(FocusDirection.Enter)) {
             withFrameNanos { }
             keyboard?.show()
             focused()
@@ -160,7 +143,7 @@ internal fun Foot(
         mayStop = true
     }
 
-    val confirming = !plateOpen && !updateRequired && (confirmDiscard || asking != null)
+    val confirming = !plateOpen && !updateRequired && confirmDiscard
     SideEffect { onConfirmation(confirming) }
     BackHandler(enabled = confirming, onBack = ::keepWords)
     if (plateOpen) return
@@ -198,29 +181,6 @@ internal fun Foot(
                                         size = SortSize.InRow)
                                 }
                             }
-                        }
-                    }
-                    val bound = draft?.ref
-                    val next = asking
-                    if (!updateRequired && next != null && bound != null) {
-                        Column(Modifier.padding(start = Gutter, end = 16.dp)) {
-                            BasicText("move these words from ${referenceTitle(bound, api, reload)} to ${referenceTitle(next, api, reload)}?", style = type.murmur)
-                            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                                WordButton("move", {
-                                    drafts.reference(next)
-                                    keepWords()
-                                })
-                                WordButton("keep", ::keepWords)
-                            }
-                        }
-                    } else if (bound != null) {
-                        val title = referenceTitle(bound, api, reload)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = Gutter, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Hanging(Mark.About, rowStyle, Modifier.weight(1f).clearAndSetSemantics { contentDescription = "about $title" }) {
-                                BasicText(title, style = rowStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (!updateRequired && !drafts.locked) SortButton(Sort.Remove, "stop writing about $title", { drafts.reference(null) }, size = SortSize.InRow)
                         }
                     }
                     composerProblem?.let { FootStatus(it) }
@@ -317,7 +277,7 @@ internal fun Foot(
         modifier = Modifier.fillMaxWidth().then(if (updateRequired) Modifier else Modifier.onPreviewKeyEvent {
             if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             when {
-                it.key == Key.Escape && (confirmDiscard || asking != null) -> {
+                it.key == Key.Escape && confirmDiscard -> {
                     keepWords()
                     true
                 }
@@ -376,28 +336,4 @@ private fun Docket(talk: Talk, reached: List<String>, reach: (List<String>) -> U
             BasicText(next.title, style = type.row, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
-}
-
-/**
- * Keep the last title across recreation while the unpolled title read refreshes on resume or access change.
- */
-@Composable
-private fun referenceTitle(ref: DiscussionRef, api: HomeApi, reload: Pair<Int, Int>): String {
-    val history = LocalHistory.current
-    val fallback = if (ref is DiscussionRef.Todo) "a todo" else ref.label
-    if (history.latest.authorityLost) return fallback
-    var name by rememberSaveable(ref, reload.second) { mutableStateOf<String?>(null) }
-    val read = remember(ref, reload.second) { ReadState<String>() }
-    read.load(ref, reload) {
-        when (ref) {
-            is DiscussionRef.Todo -> api.read("/api/todos/${ref.id}")?.optJSONObject("record")?.string("title")
-            is DiscussionRef.Artifact -> api.work(ref.slug)?.editions?.firstOrNull { it.ref == ref }?.title
-            is DiscussionRef.File -> api.drive("/api/drive/origin/${ref.id}").string("name")
-            is DiscussionRef.DriveFile -> api.drive("/api/drive/${ref.subject}/${ref.id}").string("name")
-            is DiscussionRef.Proposal -> null
-        }.also { name = it }
-    }
-    val known = name?.takeUnless { read.authorityLost } ?: return fallback
-    val page = (ref as? DiscussionRef.File)?.page ?: (ref as? DiscussionRef.DriveFile)?.page
-    return if (page != null) "page $page of $known" else known
 }

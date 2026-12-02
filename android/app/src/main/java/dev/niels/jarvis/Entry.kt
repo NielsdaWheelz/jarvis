@@ -142,8 +142,8 @@ internal fun ChatCard(
     row: ChatMessage, history: ChatHistory, viewport: ChatViewport, selected: Boolean = false,
     detached: Boolean = false, navigate: (Route, String?) -> Unit,
     modifier: Modifier = Modifier,
-    deliveries: List<DiscussionRef> = row.json.deliveries(),
-    editions: List<DiscussionRef.Artifact> = deliveries.filterIsInstance<DiscussionRef.Artifact>(),
+    deliveries: List<HomeRef> = row.json.deliveries(),
+    editions: List<HomeRef.Artifact> = deliveries.filterIsInstance<HomeRef.Artifact>(),
 ) {
     val fresh = history.isNew(row)
     val unwatched = history.unwatched(row.id)
@@ -248,18 +248,18 @@ internal fun ChatCard(
     }
 }
 
-internal fun JSONObject.deliveries(): List<DiscussionRef> {
-    val links = objects("artifact_links").mapNotNull(DiscussionRef::parse)
-    val presented = DiscussionRef.parse(optJSONObject("present")?.optJSONObject("ref"))
+internal fun JSONObject.deliveries(): List<HomeRef> {
+    val links = objects("artifact_links").mapNotNull(HomeRef::parse)
+    val presented = HomeRef.parse(optJSONObject("present")?.optJSONObject("ref"))
     return (links + listOfNotNull(presented)).distinct()
 }
 
 private data class ApparatusEntry(val kind: String, val text: String, val route: Route? = null, val note: String? = null)
 
-private fun JSONObject.apparatus(deliveries: List<DiscussionRef>, editions: List<DiscussionRef.Artifact>, markdown: MessageDocument): List<ApparatusEntry> = buildList {
+private fun JSONObject.apparatus(deliveries: List<HomeRef>, editions: List<HomeRef.Artifact>, markdown: MessageDocument): List<ApparatusEntry> = buildList {
     val id = getString("id")
-    val reference = DiscussionRef.parse(optJSONObject("ref"))
-    if (reference != null) add(ApparatusEntry("about", reference.label, reference.route()))
+    val reference = HomeRef.parse(optJSONObject("ref"))
+    if (reference != null) add(ApparatusEntry("original subject", reference.label, reference.route()))
     val files = objects("files")
     for (file in files) {
         val note = originStatus(file)
@@ -288,13 +288,13 @@ private fun JSONObject.apparatus(deliveries: List<DiscussionRef>, editions: List
             "failed integrity checks".takeIf { badRevision }))
     } else if (badRevision) add(ApparatusEntry("revision", "draft revision", note = "failed integrity checks"))
     for (ref in deliveries) {
-        if (ref == reference || (ref is DiscussionRef.File && ref.page == null && files.any { it.string("id") == ref.id })) continue
+        if (ref == reference || (ref is HomeRef.File && ref.page == null && files.any { it.string("id") == ref.id })) continue
         add(when (ref) {
-            is DiscussionRef.Artifact -> ApparatusEntry("work", ref.labelAmong(editions), ref.route())
-            is DiscussionRef.File -> ApparatusEntry("file", "original file", ref.route(), ref.page?.let { "page $it" })
-            is DiscussionRef.DriveFile -> ApparatusEntry("file", "drive file", ref.route(), ref.page?.let { "page $it" })
-            is DiscussionRef.Todo -> ApparatusEntry("todo", ref.label, ref.route())
-            is DiscussionRef.Proposal -> continue
+            is HomeRef.Artifact -> ApparatusEntry("work", ref.labelAmong(editions), ref.route())
+            is HomeRef.File -> ApparatusEntry("file", "original file", ref.route(), ref.page?.let { "page $it" })
+            is HomeRef.DriveFile -> ApparatusEntry("file", "drive file", ref.route(), ref.page?.let { "page $it" })
+            is HomeRef.Todo -> ApparatusEntry("todo", ref.label, ref.route())
+            is HomeRef.Proposal -> continue
         })
     }
     val sources = objects("sources")

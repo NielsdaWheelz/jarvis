@@ -72,7 +72,7 @@ internal fun Conversation(
     val messages = history.rows
     val byId = remember(messages) { messages.associateBy { it.id } }
     val deliveries = remember(messages) { messages.associate { it.id to it.json.deliveries() } }
-    val editions = remember(deliveries) { deliveries.values.flatten().filterIsInstance<DiscussionRef.Artifact>() }
+    val editions = remember(deliveries) { deliveries.values.flatten().filterIsInstance<HomeRef.Artifact>() }
     val boundary = history.boundary
     val tail = presence.tail
     val density = LocalDensity.current

@@ -119,7 +119,7 @@ import kotlinx.coroutines.withContext
 
 internal class Nav(
     private val open: (Route, String?) -> Unit, val resolve: (Route) -> Unit,
-    val about: (DiscussionRef) -> Unit, val openInBrowser: (Route) -> Boolean,
+    val openInBrowser: (Route) -> Boolean,
 ) {
     fun follow(route: Route, name: String? = null) = open(route, name)
 }
@@ -249,7 +249,7 @@ internal fun Shell(
     val visit = trail.routes
     val problem = remember(visit, history.latest.authorityLost) { mutableStateOf<String?>(null) }
     var focus by rememberSaveable { mutableStateOf(false) }
-    var pendingRef by rememberSaveable { mutableStateOf<String?>(null) }
+
     var tickOnSettle by remember { mutableStateOf<Page?>(null) }
     var lastSettled by remember { mutableStateOf(page) }
 
@@ -275,7 +275,7 @@ internal fun Shell(
     }
     fun openInBrowser(route: Route) = Routes.openInBrowser(activity, route)
     fun follow(route: Route, name: String? = null) {
-        if (route is Route.Mail) {
+        if (route is Route.Mail || route is Route.Memory) {
             problem.value = if (openInBrowser(route)) null else "could not open the browser"
         } else change(route as? Route.Message, name) { trail.follow(route) }
     }
@@ -294,18 +294,6 @@ internal fun Shell(
             if (trail.routes === visit) {
                 val name = if (route is Route.Message) null else plateNames[plateKey(visit.lastIndex, top)]
                 change(route as? Route.Message, name) { trail.resolve(route) }
-            }
-        },
-        about = { ref ->
-            if (drafts.locked && plateOpen) {
-                problem.value = SettleEarlier
-            } else {
-                pendingRef = ref.json().toString()
-                if (!drafts.locked) {
-                    if (plateOpen) back()
-                    focus = true
-                }
-                problem.value = null
             }
         },
     )
@@ -440,7 +428,6 @@ internal fun Shell(
                                 }
                             }
                             Foot(drafts, history, api, reload, page, talk,
-                                pendingRef?.let { DiscussionRef.parse(org.json.JSONObject(it)) }, { pendingRef = null },
                                 problem.value, focus, { focus = false }, keyboardUp, plateOpen) { confirmingDraft = it }
                         }
                     }
@@ -522,7 +509,9 @@ private fun Head(
         if (open) dismiss()
         scope.launch {
             try {
-                result = when (api.submitControl(submission.first, command)) {
+                val code = if (earlier != null && api.receipt(submission.first) != null) 200
+                else api.submitControl(submission.first, command)
+                result = when (code) {
                     200, 201 -> {
                         presence.controlAccepted()
                         null

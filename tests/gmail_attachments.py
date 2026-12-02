@@ -525,7 +525,7 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
         submission = uuid4()
         self.connection.scalar.return_value = 0
 
-        async def submit(identifier, text, ref, uploads, **kwargs):
+        async def submit(identifier, text, uploads, **kwargs):
             await register_ingress(
                 self.connection, identifier, uploads, spool=self.spool
             )
@@ -537,7 +537,7 @@ class GmailFiles(unittest.IsolatedAsyncioTestCase):
                 f"/api/messages/{submission}",
                 headers={
                     "origin": HOME_ORIGIN,
-                    "x-jarvis-viewer-contract": "one-main-v3",
+                    "x-jarvis-viewer-contract": "one-main-v4",
                 },
                 data={"message": json.dumps({"text": "read my copy"})},
                 files={"file": (NAME, CONTENT, "application/octet-stream")},

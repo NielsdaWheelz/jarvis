@@ -160,6 +160,7 @@ type AgentHandle = Annotated[str, Field(pattern=r"^t-[0-9a-f]{16}$")]
 type AgentName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
 TASK_REFERENCES_CAPABILITY = "review-task-references/1"
 THREAD_REFERENCES_CAPABILITY = "review-thread-references/1"
+FRESH_CONTEXT_CAPABILITY = "review-fresh-context/1"
 SIDE_CHAT_CAPABILITY = "review-side-chat/1"
 SIDE_CHAT_OPERATION = "thread.side-chat"
 AGENT_IMPLEMENTATION_REVISION = "jarvis-agent-control-v14"
@@ -308,6 +309,7 @@ SelectedThreads = Annotated[
 class AgentSendInput(AgentTextInput):
     mode: Literal["direct", "queue"] = "direct"
     wantResult: bool = False
+    freshContext: bool = False
     task_references: tuple[CanonicalUuid, ...] = Field(default=(), max_length=16)
     thread_references: SelectedThreads = ()
 
@@ -2289,6 +2291,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "send",
             "send to the selected managed session. direct starts or steers a turn. "
             "queue requests a distinct turn, and queued means custody. "
+            "freshContext starts a new provider context in this conversation. "
+            "a busy session queues it. requires review-fresh-context/1. "
             "wantResult keeps a sealed result for collection through the skid cli. "
             "use agent.delegate with that target to receive the answer automatically. "
             "copy exact scoped rows from agent.conversations into thread_references. "

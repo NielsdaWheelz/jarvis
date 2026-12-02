@@ -26,6 +26,7 @@ from jarvis.agent_tools import (
     AGENT_MANAGED_REVISION,
     AGENT_MANAGED_WRITES,
     AGENT_REVIEW_LIMIT_BYTES,
+    FRESH_CONTEXT_CAPABILITY,
     JOB_ANSWER_BYTES,
     SIDE_CHAT_CAPABILITY,
     SIDE_CHAT_OPERATION,
@@ -305,8 +306,15 @@ def classify_agent_receipt(
             if (
                 operation != "send"
                 or not isinstance(value, AgentSendInput)
-                or (observed.state == "steered" and value.mode != "direct")
-                or (observed.state == "queued" and value.mode != "queue")
+                or (
+                    observed.state == "steered"
+                    and (value.mode != "direct" or value.freshContext)
+                )
+                or (
+                    observed.state == "queued"
+                    and value.mode != "queue"
+                    and not value.freshContext
+                )
             ):
                 raise ValueError("receipt differs from requested delivery mode")
         elif (
@@ -620,6 +628,12 @@ class AgentController:
                 view.target, view.epoch
             ):
                 return refused("ReviewStale")
+            if (
+                isinstance(value, AgentSendInput)
+                and value.freshContext
+                and FRESH_CONTEXT_CAPABILITY not in view.capabilities
+            ):
+                return refused("ReviewFreshContextUnavailable")
             if isinstance(value, AgentSendInput) and value.task_references:
                 if (
                     view.target.foreground.provider != "Codex"
@@ -1523,6 +1537,8 @@ class AgentController:
             if not observe:
                 if value.wantResult:
                     argv.append("--want-result")
+                if value.freshContext:
+                    argv.append("--fresh-context")
                 for thread in value.task_references:
                     argv.extend(["--task-reference", thread])
                 for thread in value.thread_references:

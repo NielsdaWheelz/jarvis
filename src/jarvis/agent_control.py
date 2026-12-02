@@ -1201,7 +1201,6 @@ class AgentController:
             if (
                 consent is None
                 or consent.state != "applied"
-                or consent.target.scope != "session"
                 or consent.target.profile != value.profile
                 or (value.cwd is not None and value.cwd != consent.target.cwd)
             ):
@@ -1213,7 +1212,8 @@ class AgentController:
             if value.cwd is None:
                 argv += ["--cwd", consent.target.cwd]
             argv += ["--expected-account", consent.target.account]
-            launch_id = consent.decisionId
+            if consent.target.scope == "session":
+                launch_id = consent.decisionId
         try:
             observed = await self.call(
                 [*argv, "--id", str(launch_id)], WireManagedLaunch, write=True
@@ -1287,8 +1287,7 @@ class AgentController:
                 placement.machine_id,
                 "--profile",
                 value.profile,
-                "--cwd",
-                value.cwd,
+                *(["--cwd", value.cwd] if value.cwd is not None else ["--scratch"]),
                 "--launch-id",
                 str(launch_id),
             ],

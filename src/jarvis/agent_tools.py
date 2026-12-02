@@ -456,8 +456,15 @@ class AgentTrustTarget(ClosedModel):
 class AgentTrustInspectInput(ClosedModel):
     machine: AgentLabel
     profile: AgentProfile
-    cwd: str = Field(min_length=1, max_length=4096)
+    cwd: str | None = Field(default=None, min_length=1, max_length=4096)
+    scratch: bool = False
     launchId: UUID | None = None
+
+    @model_validator(mode="after")
+    def workspace(self) -> Self:
+        if self.scratch != (self.cwd is None):
+            raise ValueError("choose a folder or request a scratch workspace")
+        return self
 
 
 class AgentTrustGrantInput(ClosedModel):
@@ -2261,8 +2268,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "start",
             "open a codex or claude session. choose cwd or scratch for a new folder. "
             "supports name, group and "
-            "native model/effort overrides. for an approved home launch, provide the "
-            "trust_grant action id as trustActionId. use agent.delegate for work.",
+            "native model/effort overrides. trustActionId starts in the exact approved "
+            "folder and account. use agent.delegate for work.",
             controller.start,
         ),
         (
@@ -2328,6 +2335,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         (
             "trust_inspect",
             "inspect the selected claude workspace and trust scope before launch. "
+            "request scratch to prepare a fresh folder. pass its approved cwd to start. "
             "home consent applies to one separately started launch.",
             controller.trust_inspect,
         ),

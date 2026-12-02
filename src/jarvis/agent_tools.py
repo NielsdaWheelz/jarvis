@@ -1200,12 +1200,25 @@ class ManagedTarget(_Wire):
         )
 
 
+class ReviewSchedule(ClosedModel):
+    enabled: bool
+    threadMode: Literal["continue", "new_thread"]
+    timing: str
+    nextAt: AwareDatetime | None = None
+    count: int = Field(ge=0)
+    lastState: str | None = None
+    lastError: str | None = None
+    inputId: UUID | None = None
+    thread: str | None = None
+
+
 class ReviewWork(ClosedModel):
     id: str
     kind: str
     parentId: str | None = None
     state: str
     label: str | None = None
+    schedule: ReviewSchedule | None = None
 
 
 class InspectedReviewWork(ReviewWork):
@@ -1218,7 +1231,7 @@ class InspectedReviewWork(ReviewWork):
 class ReviewWorkInspection(ClosedModel):
     id: ReviewWorkID
     runId: ReviewWorkID
-    kind: Literal["workflow", "phase"]
+    kind: Literal["workflow", "phase", "workflow-definition"]
     archiveId: str | None = None
     work: tuple[InspectedReviewWork, ...] = Field(min_length=1)
     script: str | None = None
@@ -1232,6 +1245,15 @@ class ReviewWorkInspection(ClosedModel):
         selected = self.work[0]
         if selected.id != self.id or selected.kind != self.kind:
             raise ValueError("inspection does not begin with the selected work")
+        if self.kind == "workflow-definition":
+            if (
+                self.id != self.runId
+                or not self.id.startswith("workflow-file/")
+                or selected.parentId is not None
+                or len(self.work) != 1
+            ):
+                raise ValueError("inspection does not identify one workflow definition")
+            return self
         if self.kind == "workflow":
             if self.id != self.runId or selected.parentId is not None:
                 raise ValueError("inspection does not identify the workflow root")
@@ -1246,7 +1268,14 @@ class ReviewWorkInspection(ClosedModel):
         for row in self.work[1:]:
             if row.id in kinds:
                 raise ValueError("inspection repeats a work id")
-            if row.kind == "phase":
+            if row.kind == "step":
+                valid = (
+                    self.kind == "workflow"
+                    and self.id.startswith("host-workflow/")
+                    and row.parentId == self.id
+                    and row.id.startswith(self.runId + "/step/")
+                )
+            elif row.kind == "phase":
                 valid = (
                     self.kind == "workflow"
                     and row.parentId == self.id

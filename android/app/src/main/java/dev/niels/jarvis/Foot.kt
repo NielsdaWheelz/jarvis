@@ -119,7 +119,10 @@ internal fun Foot(
     fun submit() {
         if (!ready || history.latest.authorityLost || confirmDiscard || asking != null || plateOpen) return
         field.requestFocus()
-        if (drafts.send(words, api, history, talk.recordShownOnSend)) talk.sent++
+        if (drafts.send(words, api, history) {
+            talk.armed = history.crossing
+            talk.recordShownOnSend()
+        }) talk.sent++
     }
 
     LaunchedEffect(input, draft?.id) {
@@ -281,6 +284,7 @@ internal fun Foot(
                                 WordButton("keep", ::keepWords)
                                 WordButton("discard", {
                                     confirmDiscard = false
+                                    talk.armed = null
                                     drafts.discard()
                                     field.requestFocus()
                                 })

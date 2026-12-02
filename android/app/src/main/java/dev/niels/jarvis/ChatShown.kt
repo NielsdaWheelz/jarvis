@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.platform.LocalView
 import java.io.IOException
 import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -213,6 +214,7 @@ internal class ChatHistory(
     private val reports: ShownReports,
     private val notices: PhoneNotices,
 ) {
+    val incarnation = UUID.randomUUID().toString()
     private val reads = Mutex()
     private val receiptAuthority = Mutex()
     private var onReceipt: (() -> Unit)? = null
@@ -245,8 +247,10 @@ internal class ChatHistory(
     val writeProblem get() = clearProblem ?: reports.problem
     private var lastFrame = 0L
     private var absentAt: Long? = null
-    private var awayFrom: Instant? = null
-    private var awayThrough: Instant? = null
+    private var lapsed = true
+    private var following = false
+    private var ruleInPort = false
+    private var unwatchedIds by mutableStateOf(emptySet<String>())
 
     var rows by mutableStateOf(emptyList<ChatMessage>())
         private set
@@ -258,7 +262,8 @@ internal class ChatHistory(
         private set
     var before by mutableStateOf<String?>(null)
         private set
-    private var received = false
+    var hasRead by mutableStateOf(false)
+        private set
     var attending by mutableStateOf(false)
         private set
     var visit by mutableIntStateOf(0)
@@ -275,6 +280,9 @@ internal class ChatHistory(
 
     val newAbove get() = if (pendingClear == null && !awaitingClearRead) (serverTotal - newIds.size).coerceAtLeast(0) else 0
     val newTotal get() = newAbove + rows.count(::isNew)
+    private val underRule get() = rows.asSequence().dropWhile { it.id != boundary }.filter(::isNew)
+    val ruleCount get() = underRule.count()
+    val ruleWet get() = underRule.any { it.id in unwatchedIds }
 
     fun isNew(message: ChatMessage) = message.id in newIds && !reports.hides(message.id) &&
         (pendingClear?.let { message.stamp > it.through } != false)
@@ -292,6 +300,7 @@ internal class ChatHistory(
 
     fun accept(row: ChatMessage) {
         rows = mergeRows(rows, listOf(row))
+        boundary = null
         crossingId = row.id
         crossing++
     }
@@ -320,34 +329,32 @@ internal class ChatHistory(
         lastFrame = 0
         if (!value) {
             absentAt = now
-            awayFrom = Instant.now()
-            awayThrough = null
+            lapsed = true
             timings.values.forEach { it.accessible = 0 }
         } else {
-            awayThrough = Instant.now()
             if (absentAt?.let { now - it >= 300_000 } == true) {
                 visit++
                 reports.startVisit()
-                boundary = null
-                marked.clear()
                 timings.clear()
             }
         }
     }
 
-    fun unwatched(id: String): Boolean = false
+    fun unwatched(id: String): Boolean = id in unwatchedIds && rows.any { it.id == id && isNew(it) }
 
-    fun watch(following: Boolean, ruleInPort: Boolean) {}
+    fun watch(following: Boolean, ruleInPort: Boolean) {
+        this.following = following
+        this.ruleInPort = ruleInPort
+    }
 
-    fun arrivedAway(message: ChatMessage): Boolean =
-        !attending || (awayFrom?.let { message.stamp.at >= it } == true &&
-            awayThrough?.let { message.stamp.at <= it } == true)
+    fun arrivedAway(message: ChatMessage): Boolean = unwatched(message.id)
 
     suspend fun refresh(revisit: Boolean, page: suspend (String?) -> ChatPage) = reads.withLock {
         applyRead {
-            val knownProjection = received
+            val knownProjection = hasRead
             val initial = !knownProjection || rows.isEmpty()
             val previous = rows
+            val known = previous.mapTo(mutableSetOf()) { it.id }
             val retainedEdge = previous.firstOrNull()?.stamp
             val head = page(null)
             workspaceApprovals = head.workspaceApprovals
@@ -382,17 +389,32 @@ internal class ChatHistory(
             val accepted = rows.mapTo(mutableSetOf()) { it.id }
             val covered = updated.mapTo(mutableSetOf()) { it.id }
             newIds = ((newIds - covered) + retained.flatMap { it.new }).intersect(accepted)
+            unwatchedIds = unwatchedIds.intersect(newIds)
             rows.forEach { learnedAt(it.id) }
             permission = head.permission
             agyQueued = head.agyQueued
             acceptPage(current, retained)
-            if (placedVisit != visit) {
+            if (!knownProjection) {
+                unwatchedIds = newIds
                 boundary = rows.firstOrNull(::isNew)?.id
-                placedVisit = visit
+            } else {
+                if (boundary != null && boundary !in accepted) boundary = null
+                if (lapsed || !attending || !following) {
+                    val previousEnd = previous.lastOrNull()?.stamp
+                    val arrivals = rows.filter {
+                        it.id !in known && (previousEnd == null || it.stamp > previousEnd) && isNew(it)
+                    }
+                    if (arrivals.isNotEmpty()) {
+                        unwatchedIds += arrivals.map(ChatMessage::id)
+                        val holdsNew = underRule.any { previousEnd != null && it.stamp <= previousEnd }
+                        val holdsPlace = boundary != null && ruleInPort && attending
+                        if (!holdsNew && !holdsPlace) boundary = arrivals.first().id
+                    }
+                }
             }
-            received = true
+            lapsed = !attending
+            hasRead = true
             val terminals = rows.filter { it.terminal }
-            val known = previous.mapTo(mutableSetOf()) { it.id }
             val arrivals = terminals.filter {
                 knownProjection && (retainedEdge == null || it.stamp >= retainedEdge) && it.id !in known
             }
@@ -432,9 +454,10 @@ internal class ChatHistory(
                         owed -= missing
                         reports.confirmed(missing)
                         learned.keys.removeAll(missing)
+                        unwatchedIds -= missing
                         missing.forEach { marked.remove(it) }
                         timings.keys.removeAll(missing)
-                        if (boundary in missing) boundary = rows.firstOrNull(::isNew)?.id
+                        if (boundary in missing) boundary = null
                         if (pendingClear?.through?.id in missing) pendingClear = null
                     }
                 }
@@ -524,7 +547,7 @@ internal class ChatHistory(
         state.refresh(read) { loseAuthority(it) }
 
     private suspend fun loseAuthority(error: IOException): Boolean = receiptAuthority.withLock {
-        val newLoss = !latest.authorityLost || received || rows.isNotEmpty()
+        val newLoss = !latest.authorityLost || hasRead || rows.isNotEmpty()
         latest.reject(error)
         permission = null
         workspaceApprovals = emptyList()
@@ -544,9 +567,11 @@ internal class ChatHistory(
             clearProblem = null
             awaitingClearRead = false
             before = null
-            received = false
+            hasRead = false
             boundary = null
             placedVisit = -1
+            lapsed = true
+            unwatchedIds = emptySet()
             learned.clear()
             marked.clear()
             timings.clear()
@@ -554,8 +579,13 @@ internal class ChatHistory(
         false
     }
 
-    fun clear(through: ChatStamp) {
+    fun clear(through: ChatStamp? = rows.lastOrNull { it.tracked }?.stamp) {
         if (pendingClear != null) return
+        if (newTotal == 0) {
+            boundary = null
+            return
+        }
+        if (through == null) return
         val count = newAbove + rows.count { it.stamp <= through && isNew(it) }
         pendingClear = Clear(through, count, SystemClock.elapsedRealtime() + 5_000)
     }
@@ -581,6 +611,7 @@ internal class ChatHistory(
                     api.writeShown("/api/shown/clear", JSONObject().put("through", clear.through.id))
                     val ids = rows.filter { it.tracked && it.stamp <= clear.through }.map { it.id }
                     newIds = newIds - ids.toSet()
+                    unwatchedIds -= ids.toSet()
                     awaitingClearRead = true
                     reports.confirmed(ids)
                     notices.confirmHeld(revision, ids)

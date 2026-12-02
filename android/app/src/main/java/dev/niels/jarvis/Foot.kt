@@ -332,8 +332,12 @@ internal fun Foot(
                         } else BasicTextField(
                             state = input, readOnly = held,
                             // keep the IME session during a send while the held words reject edits.
-                            inputTransformation = remember(drafts) {
-                                InputTransformation { if (drafts.locked && changes.changeCount > 0) revertAllChanges() }
+                            inputTransformation = remember(drafts, talk) {
+                                InputTransformation {
+                                    if (changes.changeCount > 0) {
+                                        if (drafts.locked) revertAllChanges() else talk.interruptCrossing()
+                                    }
+                                }
                             },
                             textStyle = if (sending) hand.copy(color = inks.faded) else hand,
                             cursorBrush = SolidColor(if (drafts.locked) Color.Transparent else hand.color),

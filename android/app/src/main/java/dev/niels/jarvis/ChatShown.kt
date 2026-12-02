@@ -276,6 +276,7 @@ internal class ChatHistory(
         private set
 
     val newAbove get() = if (pendingClear == null && !awaitingClearRead) (serverTotal - newIds.size).coerceAtLeast(0) else 0
+    val serverNewTotal get() = serverTotal
     val newTotal get() = newAbove + rows.count(::isNew)
     private val underRule get() = rows.asSequence().dropWhile { it.id != boundary }.filter(::isNew)
     val ruleCount get() = underRule.count()

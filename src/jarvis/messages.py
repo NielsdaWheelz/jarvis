@@ -708,11 +708,17 @@ class MessageStore:
         )
         if has_targets:
             await _lock_ids(connection, message.c.id, message.c.id.in_(targets))
-        attempt = await connection.scalar(
+        active = (
             select(native_attempt.c.id)
             .where(native_attempt.c.conversation_id == scope, active_native_attempt)
             .with_for_update()
         )
+        if kind == "resume":
+            previous = latest_control(scope).where(
+                message.c.control_sequence < sequence
+            )
+            active = active.where(previous.scalar_subquery() == "pause")
+        attempt = await connection.scalar(active)
         if attempt is not None:
             await _lock_ids(
                 connection,

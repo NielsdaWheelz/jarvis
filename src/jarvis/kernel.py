@@ -216,7 +216,6 @@ class RouteSelector:
         role: CodexRole,
         *,
         pinned: NativeRoute | None = None,
-        mail_event: bool = False,
     ) -> SelectedRoute | DeferredRoute:
         if role != "main" and pinned not in {None, "personal"}:
             raise ValueError("only main can open on paid routes")
@@ -242,14 +241,9 @@ class RouteSelector:
                 and self._primary_grace(evidence.observed_at)
             ):
                 try:
-                    selection = (
-                        "personal_mail" if role == "main" and mail_event else role
-                    )
                     provider = (
-                        await resolve_role_providers(
-                            self._runtime, "personal", selection
-                        )
-                    )[selection]
+                        await resolve_role_providers(self._runtime, "personal", role)
+                    )[role]
                 except (AgentRuntimeDefect, AgentRuntimeError, OSError, ValueError):
                     self._primary_available = None
                     result = DeferredRoute(
@@ -338,8 +332,7 @@ async def resolve_role_providers(
     """Resolve the personal release roles against the authenticated catalog."""
     auth = CredentialRef("local_account", profile_key)
     catalog = await runtime.model_catalog("codex", auth, transport="sdk")
-    manifest = load_session_manifest()
-    roles = {**manifest.roles, "personal_mail": manifest.personal_mail}
+    roles = load_session_manifest().roles
     return {
         role_id: _catalog_provider(
             catalog, auth, roles[role_id].model, roles[role_id].effort

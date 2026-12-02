@@ -246,6 +246,7 @@ def classify_agent_receipt(
             or source.target != capture.managed_actor
             or source.epoch != capture.managed_epoch
             or source.epoch != value.epoch
+            or source.throughTurn != value.targetId
             or source.environmentId != capture.managed_environment_id
         ):
             raise ValueError("side chat receipt differs from its capture")

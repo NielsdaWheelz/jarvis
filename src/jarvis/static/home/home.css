@@ -271,7 +271,7 @@ a {
   background: var(--ink);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 700ms cubic-bezier(.22, .61, .36, 1);
+  transition-property: opacity;
 }
 #messages > [data-role="assistant"].new::before {
   opacity: 1;
@@ -312,8 +312,7 @@ a {
   font: 600 .875rem/1.25 var(--text);
   font-variant-caps: all-small-caps;
   letter-spacing: .12em;
-  transition: background-color 700ms cubic-bezier(.22, .61, .36, 1),
-    color 700ms cubic-bezier(.22, .61, .36, 1);
+  transition-property: background-color, color;
 }
 .new-rule.wet .rule-tab {
   color: var(--rail);
@@ -328,10 +327,16 @@ a {
   font: italic 1.06rem/1.25 var(--display);
 }
 .new-rule button { flex: none; }
+#messages > [data-role="assistant"]:not([data-source="native_progress"])::before,
+.rule-tab {
+  transition-delay: 1s;
+  transition-duration: 700ms;
+  transition-timing-function: cubic-bezier(.22, .61, .36, 1);
+}
 @media (prefers-reduced-motion: reduce) {
   #messages > [data-role="assistant"]:not([data-source="native_progress"])::before,
   .rule-tab {
-    transition: none;
+    transition-duration: 0ms;
   }
 }
 #chat-ledge {

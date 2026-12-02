@@ -154,13 +154,14 @@ ended does not come back.
 - it leaves only at an owner act: the receipt of a send, or a clear when
   nothing is new.
 - its tab is reversed while a piece under it that arrived unwatched is still
-  new, and dry otherwise. drying removes the tab's ground and nothing else.
+  new, and dries otherwise, with the hold and fade in §4. drying removes the tab's
+  ground and nothing else.
 - it never moves or leaves on a timer or on a glance.
 
-**I9. the bar.** a piece wears it exactly while it is marked. so the bar
+**I9. the bar.** a piece earns a bar exactly while it is marked. the bar
 stands at once on what arrived unwatched, and after 1.5 s on what arrived
-watched and has still not been shown. it takes no room. notes and lines never
-wear one.
+watched and has still not been shown. when the mark clears, the bar dries
+as in §4. the bar takes no room. notes and lines never wear one.
 
 **I10. counts.** the header count and the favicon are the service's total.
 the web ledge counts the marked pieces off screen. all as before. the lozenge
@@ -240,8 +241,8 @@ the page still. this errs toward stillness by at most `P/2 − inset`.
 
 the hollow lozenge is gone. so is every lozenge beside a row.
 
-**speech.** a marked piece is prefixed with a hidden `new`, exactly while its
-bar stands. the rule is a named separator on web and a heading on android;
+**speech.** a piece is prefixed with a hidden `new` exactly while it is
+marked. drying adds no spoken mark. the rule is a named separator on web and a heading on android;
 its name carries the count of new pieces under it (`3 new since 13:05`) and
 says `none new since 13:05` when there are none. the polite arrival
 announcement stays. when the rule's own control removes it, focus goes to
@@ -258,12 +259,14 @@ wet; the rule 83. the model is not the owner's eye.
   capped at one port. web translates `#chat-page`; android scrolls the list.
   it is the only movement the page animates. android's old 28 dp row
   translate is gone: the scroll is the crossing.
-- **drying.** the bar fades and the tab's ground clears over 700 ms,
-  `cubic-bezier(.22, .61, .36, 1)`. a bar appears at once.
+- **drying.** once a mark clears, its ink holds for one second, then the
+  bar fades and the tab's ground clears over 700 ms,
+  `cubic-bezier(.22, .61, .36, 1)`. receipts, counts and speech change on
+  their usual timing. a bar appears at once.
 - arrivals, openings and taps are cuts.
 - a leaf turned while the page is hidden or not composed is a cut.
 - under reduced motion, or animator scale zero, the crossing and the fades
-  are cuts too.
+  are cuts too. drying still holds its ink for one second.
 - any owner input ends the crossing where it stands.
 - shown is not sampled while the crossing runs.
 
@@ -428,7 +431,7 @@ class ChatHistory {
 
 // Entry.kt
 @Composable internal fun ChatCard(row, history, viewport, selected = false, detached = false, navigate, deliveries, editions)
-    // the bar while marked, fading 700 ms. the wash when selected and not detached. the spoken `new` while the bar stands
+    // bar and drying per §4, wash when selected and attached, spoken `new` while marked
 @Composable internal fun NewRule(since: Instant?, wet: Boolean, count: Int, pending: ChatHistory.Clear?,
                                  clear: () -> Unit, undo: () -> Unit)
 ```
@@ -705,8 +708,9 @@ web, in chromium and webkit, at 1280×800 and 390×844, light and dark:
 19. the narrow panel closes at the end and reopens with something new: the
     page is at the first new piece's `rest`. a new failure slab shows its
     bar.
-20. reduced motion: no crossing, no fades. a screen reader reads a marked
-    piece with `new` and the rule as a named separator.
+20. reduced motion: no crossing animation or fades. the ink holds for one
+    second before its cut. the accessibility tree names a marked piece
+    with `new` and the rule as a separator.
 21. review: nothing but `chat-page.js` assigns `#chat`'s scroll position or
     calls `scrollTo`, `scrollBy` or `scrollIntoView` on it or its rows.
 22. `grep -nE "pinned|placeVisit|visitOpening|stopAttending|new-mark|new-boundary|openBoundary" home.js chat-attention.js chat-page.js presence.js home.css index.html`
@@ -762,8 +766,9 @@ and 25.
 25. at arm's length, light and dark, the rule is found at a squint.
 26. scroll to the top. earlier rows load once, without a jump.
 27. font scale 1.0, 1.3 and 2.0: the rule, the tab and the bar hold.
-28. talkback: a marked piece is read with `new`; the rule is a heading with
-    its count; arrivals announce once in ten seconds at most.
+28. accessibility: a marked piece is named with `new`; the rule is a
+    heading with its count; arrivals announce at most once in ten seconds.
+    the owner waived the spoken talkback check during handset review.
 29. review: only `Placement.kt` calls `scrollToItem`, `scrollBy`,
     `animateScrollBy` or `scroll` on the conversation list, and the names in
     §7 are gone.

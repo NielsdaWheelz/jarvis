@@ -121,8 +121,8 @@ internal class Placement(val list: LazyListState, private val history: ChatHisto
             if (placement.trailing === this) placement.trailing = null
         }
 
-        override fun MeasureScope.measure(content: Measurable, constraints: Constraints): MeasureResult {
-            val tail = content.measure(constraints)
+        override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+            val tail = measurable.measure(constraints)
             placement.tailHeight = tail.height
             val blank = placement.leaf?.let { active ->
                 val length = placement.lengthToTail

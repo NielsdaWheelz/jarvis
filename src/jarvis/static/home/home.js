@@ -740,7 +740,11 @@ function apparatus(rows) {
     if (path) heading.setAttribute("aria-hidden", "true");
     const value = el("span");
     const entry = path ? link(name, path, path.startsWith("/mail/") ? "draft-revision-link" : undefined) : el("span", name);
-    if (path) entry.setAttribute("aria-label", [kind, name, note].filter(Boolean).join(" · "));
+    if (path) {
+      entry.setAttribute("aria-label", [kind, name, note].filter(Boolean).join(" · "));
+      const route = address(path);
+      if (route?.kind === "source") entry.dataset.readerAnchor = "source-" + route.number;
+    }
     value.append(entry);
     if (note) value.append(el("small", " · " + note));
     row.append(heading, value);

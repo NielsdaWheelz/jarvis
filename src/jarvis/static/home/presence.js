@@ -88,16 +88,25 @@ function headerState(snapshot, you, stale, heard) {
   return ["none", "", "", ""];
 }
 
-export function bindPresence({ request, openOwed, keep, receiptPending }) {
+export function bindPresence({ request, validReceipt, openOwed, openStatus, closeStatus, keep, receiptPending }) {
   const wordmark = document.querySelector(".wordmark");
   const workspace = wordmark.closest(".bar");
   const back = document.getElementById("chat-bar");
   const slot = document.getElementById("presence-slot");
   const mark = document.getElementById("presence-mark");
-  const control = document.getElementById("owner-control");
+  const controls = document.getElementById("status-controls");
+  const toggle = document.getElementById("status-toggle");
+  const hold = document.getElementById("status-hold");
+  const dialog = document.getElementById("jarvis-status");
+  const reading = document.getElementById("status-reading");
+  const hint = document.getElementById("resume-description");
+  const feedback = document.getElementById("control-feedback");
+  const pause = dialog.querySelector('[data-command="pause"]');
+  const resume = hold.querySelector("button");
   const controlKey = "jarvis.home.pending-control";
   let pending = JSON.parse(sessionStorage.getItem(controlKey) || "null");
-  let sending = false;
+  let sending = false, pressing = false, acknowledged = false;
+  feedback.textContent = pending ? pending.kind + " receipt unavailable." : "";
   const legend = document.getElementById("presence-legend");
   const description = document.getElementById("presence-description");
   const announcer = document.getElementById("presence-announcement");
@@ -107,7 +116,7 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
   const point = caption.querySelector(".presence-point");
   const words = caption.querySelector(".presence-words");
   let snapshot = null, etag = null, heard = null, failures = 0, stale = false;
-  let requestVersion = 0, flight = null, supported = true, authLost = false;
+  let requestVersion = 0, flight = null, accessLost = false;
   let receipt = false, beat = "b", exit = null, tailHeard = null, clock = null, tailFailures = 0;
   let lastOwed, crossing = null, confirmationDeadline = null;
   let elapsedRunning = false;
@@ -175,26 +184,48 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
     words.textContent = lastHeard(tailHeard);
   }
 
+  function paintControls() {
+    if (pressing && !accessLost) return;
+    const held = !stale && snapshot?.state === "paused";
+    const action = pending?.kind || (held ? "resume" : "pause");
+    controls.hidden = accessLost;
+    hold.hidden = !held || dialog.open || Boolean(pending);
+    hold.firstElementChild.textContent = held ? interruption(snapshot, "paused") : "";
+    hint.hidden = !held && action !== "resume";
+    for (const button of [pause, resume]) {
+      const kind = button.dataset.command;
+      button.hidden = kind !== action;
+      button.disabled = sending || accessLost;
+      button.textContent = pending && !sending ? "retry " + kind
+        : button === resume && !dialog.open ? "resume" : kind + " jarvis";
+    }
+  }
+
   function paint(confirmed = false) {
-    const data = supported ? snapshot : null;
-    control.hidden = !data || stale;
-    control.disabled = sending;
-    control.textContent = pending ? (sending ? pending.kind : "retry " + pending.kind)
-      : data?.state === "paused" ? "resume" : "pause";
+    const data = snapshot;
     const waiting = !receipt && receiptPending();
     const you = receipt ? { state: "queued", ahead: 0 } : waiting ? null : data?.you;
     const [shape, text, title, sentence] = headerState(data, you, stale, heard);
-    if (confirmed) beat = beat === "a" ? "b" : "a";
+    paintControls();
+    if (!pressing) reading.textContent = !data ? "status unavailable" : stale ? lastHeard(heard)
+      : text || sentence || data.state;
+    if (confirmed) {
+      beat = beat === "a" ? "b" : "a";
+      if (acknowledged) {
+        feedback.textContent = "";
+        acknowledged = false;
+      }
+    }
     mark.dataset.point = shape;
     if (confirmed) mark.dataset.beat = beat;
     if (sentence && mark.getAttribute("aria-label") !== sentence) mark.setAttribute("aria-label", sentence);
     if (!sentence && mark.hasAttribute("aria-label")) mark.removeAttribute("aria-label");
     if (description.textContent !== sentence) description.textContent = sentence;
     if (legend.textContent !== text) legend.textContent = text;
-    legend.hidden = !text;
+    legend.hidden = !text || (!stale && data?.state === "paused");
     legend.dataset.point = shape;
     document.body.toggleAttribute("data-presence-stale", stale);
-    document.title = document.hidden || !supported ? "jarvis"
+    document.title = document.hidden ? "jarvis"
       : shape === "silent" ? "· jarvis" : title ? title + " · jarvis" : "jarvis";
     if (stale) keep(staleTail);
     else if (you) keep(() => showTail(data, you, confirmed));
@@ -223,7 +254,7 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
   }
 
   function read(fresh = false) {
-    if (document.hidden || authLost || !supported) return Promise.resolve(null);
+    if (document.hidden || accessLost) return Promise.resolve(null);
     if (fresh) invalidate();
     if (flight) return flight;
     if (!stale && !confirmationDeadline) confirmationDeadline = setTimeout(goStale, 9000);
@@ -235,16 +266,6 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
           signal: AbortSignal.timeout(2700),
         });
         if (version !== requestVersion || document.hidden) return null;
-        if (response.status === 404) {
-          supported = false;
-          cancelDeadline();
-          snapshot = etag = null;
-          failures = 0;
-          stale = receipt = false;
-          keep(() => { tail.hidden = true; });
-          paint();
-          return null;
-        }
         const next = response.status === 304 ? snapshot : response.ok ? await response.json() : null;
         if (version !== requestVersion || document.hidden) return null;
         const you = next?.you;
@@ -288,29 +309,71 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
     }
   }
 
-  control.addEventListener("click", async () => {
-    if (sending || control.hidden) return;
-    pending ??= { id: crypto.randomUUID(), kind: snapshot.state === "paused" ? "resume" : "pause" };
+  toggle.addEventListener("click", openStatus);
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeStatus();
+  });
+  dialog.addEventListener("click", event => {
+    if (event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right ||
+        event.clientY < box.top || event.clientY > box.bottom) closeStatus();
+  });
+
+  async function submit(event) {
+    pressing = false;
+    const button = event.currentTarget;
+    const kind = button.dataset.command;
+    if (accessLost || sending || button.disabled || button.hidden || (pending && pending.kind !== kind)) return;
+    const retry = Boolean(pending);
+    pending ??= { id: crypto.randomUUID(), kind };
     sessionStorage.setItem(controlKey, JSON.stringify(pending));
     sending = true;
-    paint();
+    acknowledged = false;
+    feedback.textContent = "sending " + kind + "…";
+    const restoreFocus = !dialog.open && button === resume;
+    paintControls();
     try {
       const response = await request("/api/messages/" + pending.id, {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ control: pending.kind }), signal: AbortSignal.timeout(6000),
+        body: JSON.stringify({ control: kind }), signal: AbortSignal.timeout(6000),
       });
-      if (!response.ok && response.status !== 409 && response.status !== 422) throw Error();
-      if (!response.ok) announcer.textContent = pending.kind + " was refused.";
+      if ([200, 201].includes(response.status)) {
+        validReceipt(await response.json());
+        // A sample read before this receipt cannot authorize a new resume.
+        goStale();
+        acknowledged = true;
+        feedback.textContent = kind + " received.";
+      } else if ([409, 422].includes(response.status) || (!retry && [400, 413].includes(response.status))) {
+        feedback.textContent = kind + " was refused.";
+      } else throw Error("control receipt unavailable");
       pending = null;
       sessionStorage.removeItem(controlKey);
     } catch {
-      announcer.textContent = pending.kind + " receipt unavailable.";
+      feedback.textContent = kind + " receipt unavailable.";
     } finally {
       await read(true);
       sending = false;
-      paint();
+      paintControls();
+      if (restoreFocus && hold.hidden && document.activeElement === document.body && !accessLost)
+        toggle.focus({ preventScroll: true });
     }
-  });
+  }
+  // Keep the literal choice under the finger or space bar until activation finishes.
+  for (const button of [pause, resume]) {
+    button.addEventListener("pointerdown", event => { if (event.button === 0) pressing = true; });
+    button.addEventListener("keydown", event => { if (event.key === " ") pressing = true; });
+    button.addEventListener("click", submit);
+  }
+  for (const name of ["pointerup", "pointercancel", "keyup", "blur"])
+    window.addEventListener(name, () => {
+      if (pressing) requestAnimationFrame(() => {
+        if (!pressing) return;
+        pressing = false;
+        paint();
+      });
+    });
 
   mark.addEventListener("click", () => {
     if (mark.dataset.point !== "owed") {
@@ -326,6 +389,20 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
 
   return {
     read,
+    showStatus(open) {
+      if (open && !accessLost && !dialog.open) {
+        dialog.append(resume, feedback);
+        dialog.showModal();
+      } else if (!open && dialog.open) {
+        pressing = false;
+        dialog.close();
+        hold.append(resume);
+        controls.append(feedback);
+        toggle.focus({ preventScroll: true });
+      }
+      paintControls();
+      toggle.setAttribute("aria-expanded", String(dialog.open));
+    },
     chatChecked,
     chatFailed(readSnapshot) {
       if (readSnapshot && readSnapshot === snapshot && !snapshot.you && !receipt && ++tailFailures >= 3)
@@ -333,15 +410,16 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
     },
     place(narrow) {
       if (narrow && mark.parentElement !== back) {
-        back.append(mark, control, legend);
+        back.append(mark, controls, legend);
       } else if (!narrow && mark.parentElement !== slot) {
         slot.append(mark);
-        slot.after(control);
+        slot.after(controls);
         workspace.append(legend);
       }
+      paintControls();
     },
     accepted() {
-      if (!supported || authLost) return;
+      if (accessLost) return;
       invalidate();
       receipt = true;
       if (!document.hidden) announcer.replaceChildren("received.");
@@ -355,13 +433,16 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
       document.title = "jarvis";
     },
     resume() {
-      supported = true;
-      if (stale) paint();
+      if (heard !== null && Date.now() - heard >= 9000) goStale();
     },
-    unauthenticated() {
+    loseAccess() {
+      if (accessLost) return;
       invalidate();
-      authLost = true;
+      accessLost = true;
+      pressing = false;
+      if (dialog.open) closeStatus();
       goStale();
+      paint();
     },
   };
 }

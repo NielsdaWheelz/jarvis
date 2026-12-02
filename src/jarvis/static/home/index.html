@@ -21,7 +21,11 @@
               <span aria-hidden="true">¶</span>
             </button>
           </span>
-          <button id="owner-control" type="button" hidden></button>
+          <span id="status-controls">
+            <button id="status-toggle" type="button" aria-label="jarvis status" aria-expanded="false" aria-controls="jarvis-status" aria-haspopup="dialog">status <span aria-hidden="true">⌄</span></button>
+            <span id="status-hold" hidden><span></span> · <button type="button" data-command="resume" aria-describedby="resume-description">resume</button></span>
+            <span id="control-feedback" role="status"></span>
+          </span>
         </span>
         <span id="presence-description" class="sr-only"></span>
         <span id="presence-legend" class="presence-legend" hidden></span>
@@ -123,6 +127,11 @@
         </div>
       </form>
     </aside>
+    <dialog id="jarvis-status" aria-label="jarvis status">
+      <p id="status-reading">status unavailable</p>
+      <p id="resume-description" hidden>held requests can run again</p>
+      <button type="button" data-command="pause">pause jarvis</button>
+    </dialog>
     <div id="presence-announcement" class="sr-only" role="status"></div>
     <div id="connection" role="status" hidden></div>
   </body>

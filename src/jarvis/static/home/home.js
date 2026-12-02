@@ -6,7 +6,7 @@ import { bindFiles, drivePath, driveRoute, originStatus } from "./drive.js";
 import { chatPage } from "./chat-page.js";
 import { chatAttention, instant, tracked } from "./chat-attention.js";
 
-import { address } from "./home-address.js";
+import { address, canonicalUuid } from "./home-address.js";
 import { linkedText, parseMessage, renderMarkdown, showTableControls, updateCitations } from "./chat-reader.js";
 import { bindTodos, todoEntry } from "./todos.js";
 import { bindInspection } from "./inspection.js";
@@ -37,7 +37,14 @@ function label(ref) {
 }
 const mobile = matchMedia("(max-width:720px)");
 const presence = bindPresence({
-  request, findReceipt,
+  request, findReceipt, validReceipt,
+  openStatus() {
+    if (!history.state.statusOpen) pushEntry({ ...history.state, statusOpen: true }, location.href);
+    presence.showStatus(true);
+  },
+  closeStatus() {
+    if (history.state.statusOpen) history.back();
+  },
   receiptPending: () => Boolean(activeSend) || draft.uncertain,
   openOwed(href) {
     if (address(href)?.kind === "message") navigate(href);
@@ -186,6 +193,7 @@ $("sidebar-close").onclick = closeSidebar;
 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.isComposing) return;
+  if ($("jarvis-status").open) return;
   if (dragDepth) clearDrag();
   else if (!$("discard-choice").hidden) $("keep").click();
   else if (mobile.matches && history.state?.panel) closeSidebar();
@@ -418,7 +426,7 @@ async function request(path, { allowServerError = false, ...options } = {}) {
   if (response.type === "opaqueredirect" || [401, 403].includes(response.status)) {
     if (!loginRequired) {
       loginRequired = true;
-      presence.unauthenticated();
+      presence.loseAccess();
       routeVersion++;
       document.body.classList.add("auth-required");
       armed = null;
@@ -442,6 +450,7 @@ async function request(path, { allowServerError = false, ...options } = {}) {
     throw Object.assign(new Error("sign in to continue."), { login: true });
   }
   if (response.status === 426) {
+    presence.loseAccess();
     showWorkspaceApprovals(null);
     failure({ upgrade: true }, "upgrade");
     throw Object.assign(new Error("reload the jarvis viewer."), { upgrade: true });
@@ -536,7 +545,10 @@ function accepted(receipt, submission) {
   present();
 }
 function validReceipt(receipt) {
-  if (!receipt?.id || receipt.message?.id !== receipt.id) throw new Error("invalid send receipt");
+  if (typeof receipt?.id !== "string" || !canonicalUuid.test(receipt.id) ||
+      receipt.message?.id !== receipt.id || receipt.message.role !== "owner" || receipt.message.source !== "web" ||
+      typeof receipt.message.at !== "string" || !Number.isFinite(Date.parse(receipt.message.at)))
+    throw new Error("invalid send receipt");
   return receipt;
 }
 async function findReceipt(id, signal) {
@@ -735,7 +747,7 @@ function renderMessage(m, existing) {
   } else updateCitations(node.reader, m);
   inspection.updateTable(m);
   const rows = [];
-  if (m.ref) rows.push(["about", label(m.ref), objectPath(m.ref)]);
+  if (m.ref) rows.push(["original subject", label(m.ref), objectPath(m.ref)]);
   for (const file of m.files)
     rows.push(["file", file.name || "unnamed file", "/f/" + file.id,
       file.unavailable ? "file unavailable" : file.state === "filed" ? "filed"
@@ -1277,6 +1289,14 @@ document.addEventListener("click", (e) => {
 });
 window.onpopstate = () => {
   const destination = history.state?.entryIndex ?? 0;
+  const closingStatus = $("jarvis-status").open;
+  if (closingStatus) presence.showStatus(false);
+  if ((closingStatus && destination === shownIndex - 1) ||
+      (history.state?.statusOpen && destination === shownIndex + 1)) {
+    shownIndex = destination;
+    if (history.state?.statusOpen) presence.showStatus(true);
+    return;
+  }
   if (undoingTraversal && destination === shownIndex) {
     undoingTraversal = false;
     return;
@@ -1293,6 +1313,7 @@ window.onpopstate = () => {
   shownIndex = destination;
   armed = null;
   startRoute(previousEntry);
+  if (history.state?.statusOpen) presence.showStatus(true);
 };
 
 function empty(title) {
@@ -1605,6 +1626,7 @@ Promise.allSettled([
 if (draft.uncertain) $("receipt").textContent = "checking whether your message arrived…";
 showFiles();
 startRoute();
+if (history.state.statusOpen) presence.showStatus(true);
 window.addEventListener("pagehide", () => {
   inspection.close();
   todos.remember();

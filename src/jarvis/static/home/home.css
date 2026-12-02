@@ -968,6 +968,37 @@ a {
   align-items: baseline;
   flex: none;
 }
+#status-controls { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 .55rem; }
+#status-controls button, #jarvis-status button {
+  padding: .25rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+#status-controls, #jarvis-status { font-size: .875rem; }
+#status-toggle, #status-hold, #control-feedback { color: var(--muted); }
+#control-feedback:empty { display: none; }
+#status-toggle { anchor-name: --status-toggle; }
+#jarvis-status {
+  max-width: calc(100vw - 2rem);
+  padding: .75rem 1rem;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+}
+@supports (position-area: block-end span-inline-end) {
+  #jarvis-status {
+    margin: 0;
+    position-anchor: --status-toggle;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-inline, flip-block;
+  }
+}
+#jarvis-status::backdrop { background: transparent; }
+#jarvis-status p { margin: 0 0 .35rem; }
+#jarvis-status button { text-decoration: underline; text-underline-offset: .17em; }
+#jarvis-status #control-feedback { display: block; }
+#jarvis-status #control-feedback:empty { display: none; }
 .wordmark {
   display: grid;
 }

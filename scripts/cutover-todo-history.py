@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
+from jarvis._atomic_json import replace_bytes
 from jarvis.db import normalize_database_url
 from jarvis.drive_connector import file_href
 from jarvis.home_pages import HOME_ORIGIN
@@ -68,12 +69,7 @@ class Manifest(BaseModel):
 
 
 def write(path: Path, value: Manifest) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w") as stream:
-        stream.write(value.model_dump_json(indent=2) + "\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    tmp.replace(path)
+    replace_bytes(path, (value.model_dump_json(indent=2) + "\n").encode(), 0o600)
 
 
 def digest(body: str) -> str:

@@ -1,6 +1,7 @@
 import { driveRoute } from "./drive.js";
 
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+export const canonicalUuid = new RegExp("^" + uuid + "$");
 const conversationRoute = new RegExp("^/(m|t)/(" + uuid + ")$");
 const mailRoute = new RegExp("^/mail/(" + uuid + ")/(revision|draft)/(" + uuid + ")$");
 const artifactRoute = /^\/artifacts\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\/([0-9a-f]{40}|[0-9a-f]{64}))?$/;

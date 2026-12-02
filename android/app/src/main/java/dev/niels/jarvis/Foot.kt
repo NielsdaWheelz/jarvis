@@ -27,13 +27,13 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -67,10 +67,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.io.IOException
-import java.util.UUID
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * the composer sits below slips, the docket and status words.
@@ -81,9 +78,9 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun Foot(
-    drafts: Drafts, history: ChatHistory, presence: Presence, api: HomeApi, reload: Pair<Int, Int>, page: Page,
+    drafts: Drafts, history: ChatHistory, api: HomeApi, reload: Pair<Int, Int>, page: Page,
     talk: Talk, problem: String?,
-    focus: Boolean, focused: () -> Unit, keyboardUp: Boolean, plateOpen: Boolean,
+    focus: Boolean, focused: () -> Unit, keyboardUp: Boolean, plateOpen: Boolean, onConfirmation: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -146,54 +143,9 @@ internal fun Foot(
         mayStop = true
     }
 
-    // A retry carries the original intent even if presence now offers the opposite action.
-    var pendingControl by rememberSaveable { mutableStateOf<Pair<String, OwnerControl>?>(null) }
-    var controlResult by rememberSaveable(reload.second, history.authorizationEpoch) { mutableStateOf<String?>(null) }
-    var sendingControl by remember { mutableStateOf(false) }
-    var answeredAtBeat by remember(presence) { mutableStateOf<Long?>(null) }
-    val scope = rememberCoroutineScope()
-    fun offeredControl(): OwnerControl? = pendingControl?.second
-        ?: presence.control.takeIf { presence.hasReading && answeredAtBeat != presence.beat }
-
-    fun sendControl(command: OwnerControl) {
-        if (sendingControl || history.latest.authorityLost || offeredControl() != command) return
-        val previous = pendingControl
-        val submission = previous ?: (UUID.randomUUID().toString() to command)
-        pendingControl = submission
-        sendingControl = true
-        controlResult = null
-        scope.launch {
-            try {
-                val received = previous != null && api.receipt(submission.first) != null
-                val status = if (received) 200 else api.submitControl(submission.first, command)
-                controlResult = when (status) {
-                    200, 201 -> "${command.wire} received."
-                    400, 413 -> {
-                        // A pre-ingress refusal on a replay says nothing about the first attempt.
-                        if (previous != null) return@launch
-                        "${command.wire} was refused."
-                    }
-                    409, 422 -> "${command.wire} was refused."
-                    401 -> throw SignInRequired()
-                    426 -> throw ViewerUpdateRequired()
-                    else -> return@launch
-                }
-                pendingControl = null
-                answeredAtBeat = presence.beat
-            } catch (error: SignInRequired) {
-                history.rejectAccess(error)
-            } catch (error: ViewerUpdateRequired) {
-                history.rejectAccess(error)
-            } catch (_: IOException) {
-                // The service may have accepted it. Leave the saved pair available for an explicit retry.
-            } finally {
-                sendingControl = false
-                if (!history.latest.authorityLost) presence.requestChat(reload = true)
-            }
-        }
-    }
-
-    BackHandler(enabled = !plateOpen && !updateRequired && confirmDiscard, onBack = ::keepWords)
+    val confirming = !plateOpen && !updateRequired && confirmDiscard
+    SideEffect { onConfirmation(confirming) }
+    BackHandler(enabled = confirming, onBack = ::keepWords)
     if (plateOpen) return
 
     val rowStyle = type.row
@@ -203,15 +155,6 @@ internal fun Foot(
             {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                     (problem ?: history.writeProblem)?.let { FootStatus(it) }
-                    if (!history.latest.authorityLost) {
-                        val controlWords = pendingControl?.second?.wire
-                        val feedback = when {
-                            controlWords == null -> controlResult
-                            sendingControl -> "sending $controlWords…"
-                            else -> "$controlWords receipt unavailable."
-                        }
-                        feedback?.let { FootStatus(it) }
-                    }
                     if (!history.latest.authorityLost && page == Page.Conversation && !keyboardUp) Docket(talk, reached) { reached = it }
                     if (draft != null && draft.files.isNotEmpty()) {
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = Gutter, end = 16.dp),
@@ -268,22 +211,8 @@ internal fun Foot(
                 if (draft != null) Column(Modifier.fillMaxWidth()) {
                     Line(ink = if (fieldFocused && !drafts.locked) inks.ink else inks.rule,
                         weight = if (fieldFocused && !drafts.locked) 2.dp else 1.dp)
-                    val control = if (history.latest.authorityLost) null else offeredControl()
-                    Row(Modifier.fillMaxWidth().padding(start = if (control == null) Gutter else 0.dp, end = 4.dp),
+                    Row(Modifier.fillMaxWidth().padding(start = Gutter, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        if (control != null) {
-                            val retry = pendingControl != null && !sendingControl
-                            SortButton(
-                                when {
-                                    retry -> Sort.Again
-                                    control == OwnerControl.PAUSE -> Sort.Pause
-                                    else -> Sort.Resume
-                                },
-                                if (retry) "retry ${control.wire}" else control.wire,
-                                { sendControl(control) },
-                                enabled = !sendingControl,
-                            )
-                        }
                         val hand = type.owner
                         if (updateRequired) {
                             BasicText(

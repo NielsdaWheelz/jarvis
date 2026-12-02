@@ -4,7 +4,7 @@ use the [work contract](todo-completion.md) to qualify the paired builds on macb
 
 ## freeze the old writers
 
-let in-progress attachment copies and draft writes finish, then force-stop the android app without clearing its data. keep the old browser tab out of its work views and block its sends. drain entered jarvis actions and native outputs, then fence mutations while taking verified backups. leave the authenticated submission and drive receipt reads available. record the current releases and receipts. keep the viewer in maintenance until the paired server and phone are ready.
+let in-progress attachment copies and draft writes finish. on the old phone, settle any visible pause or resume retry with its existing control before force-stopping. require its receipt, or keep the cutover held. then force-stop the android app without clearing its data. keep the old browser tab out of its work views and block its sends. drain entered jarvis actions and native outputs, then fence mutations while taking verified backups. leave the private jarvis socket available for operator receipt and drive metadata reads. record the current releases and receipts. keep the viewer in maintenance until the paired server and phone are ready.
 
 inventory pending commands and held submissions on each surface. check a retired command by its exact id in jarvis’s `work_command` journal and the nexus integration receipt for that id. a durable success or refusal settles it. a missing receipt establishes non-entry only after the responsible writers have drained. current todo state establishes neither admission nor authorship. keep unresolved ids and their original data and stop the switch until they settle. only a valid dated habit check can be carried as a pending command.
 

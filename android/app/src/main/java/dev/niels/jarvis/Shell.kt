@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -35,7 +37,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.imePadding
@@ -53,13 +54,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,6 +75,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -79,16 +88,23 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import java.io.IOException
+import java.util.UUID
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -226,6 +242,7 @@ internal fun Shell(
             history.refreshVisible(talk.onScreen)
         }
     }
+    var confirmingDraft by remember { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
     val plates = rememberSaveableStateHolder()
     var plateNames by rememberSaveable { mutableStateOf(hashMapOf<String, String>()) }
@@ -369,7 +386,7 @@ internal fun Shell(
                                 if (it.type == KeyEventType.KeyDown) talk.interruptCrossing()
                                 false
                             }) {
-                            Head(presence, page,
+                            Head(presence, api, history, page, available = !plateOpen && !confirmingDraft && !history.latest.authorityLost,
                                 showIndex = !keyboardUp && !plateOpen && history.latest.failure !is ViewerUpdateRequired,
                                 onPage = ::leaf, onAdvance = { talk.nextNew++ })
                             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
@@ -410,8 +427,8 @@ internal fun Shell(
                                     }
                                 }
                             }
-                            Foot(drafts, history, presence, api, reload, page, talk,
-                                problem.value, focus, { focus = false }, keyboardUp, plateOpen)
+                            Foot(drafts, history, api, reload, page, talk,
+                                problem.value, focus, { focus = false }, keyboardUp, plateOpen) { confirmingDraft = it }
                         }
                     }
                 }
@@ -453,36 +470,155 @@ internal fun Plate(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Head(presence: Presence, page: Page, showIndex: Boolean, onPage: (Page) -> Unit, onAdvance: () -> Unit) {
+private fun Head(
+    presence: Presence, api: HomeApi, history: ChatHistory, page: Page, available: Boolean,
+    showIndex: Boolean, onPage: (Page) -> Unit, onAdvance: () -> Unit,
+) {
     val opacity by rememberPresenceTransition(presence.stale, "wordmark").animateFloat(
         transitionSpec = { tween(if (ValueAnimator.areAnimatorsEnabled()) 600 else 120) }, label = "ink",
     ) { if (it) .65f else 1f }
-    val spoken = presence.description.ifEmpty { "jarvis" }
-    val legend = presence.legend.takeUnless { presence.mark == PresenceMark.OWNER }.orEmpty()
+    var open by remember(available) { mutableStateOf(false) }
+    var pending by rememberSaveable { mutableStateOf<Pair<String, OwnerControl>?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var result by rememberSaveable(history.authorizationEpoch) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val trigger = remember { FocusRequester() }
+    var refocus by remember { mutableStateOf(false) }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(refocus, windowFocused, available) {
+        if (refocus && windowFocused) {
+            withFrameNanos { }
+            if (available) trigger.requestFocus()
+            refocus = false
+        }
+    }
+    fun dismiss() {
+        open = false
+        refocus = true
+    }
+    fun submit(command: OwnerControl) {
+        if (sending || !available || history.latest.authorityLost) return
+        val earlier = pending
+        if (earlier != null && earlier.second != command) return
+        val submission = earlier ?: (UUID.randomUUID().toString() to command)
+        pending = submission
+        result = null
+        sending = true
+        if (open) dismiss()
+        scope.launch {
+            try {
+                val code = if (earlier != null && api.receipt(submission.first) != null) 200
+                else api.submitControl(submission.first, command)
+                result = when (code) {
+                    200, 201 -> {
+                        presence.controlAccepted()
+                        null
+                    }
+                    400, 413 -> if (earlier == null) "${command.wire} was refused." else return@launch
+                    409, 422 -> "${command.wire} was refused."
+                    else -> return@launch
+                }
+                pending = null
+            } catch (error: SignInRequired) {
+                history.rejectAccess(error)
+            } catch (error: ViewerUpdateRequired) {
+                history.rejectAccess(error)
+            } catch (_: IOException) {
+                // Retain the original id and command for an explicit retry.
+            } finally {
+                sending = false
+                if (!history.latest.authorityLost) presence.requestChat(reload = true)
+            }
+        }
+    }
+    // Polling can replace the offered action between finger-down and finger-up.
+    var pressed by remember(open, available) { mutableStateOf<Pair<OwnerControl, String>?>(null) }
+    fun holdSelection(literal: OwnerControl) = Modifier.pointerInput(literal) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            pressed = literal to presence.legend
+            try {
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                } while (event.changes.any { it.pressed })
+            } finally {
+                pressed = null
+            }
+        }
+    }
+    val pinnedResume = !open && pressed?.first == OwnerControl.RESUME
+    val mark = if (pinnedResume) PresenceMark.REST else presence.mark
+    val paused = pinnedResume || presence.paused
+    val legend = pressed?.second ?: presence.legend
+    val command = pressed?.first ?: pending?.second ?: if (presence.paused) OwnerControl.RESUME else OwnerControl.PAUSE
+    val action = when {
+        pending != null -> "retry ${command.wire}"
+        command == OwnerControl.RESUME -> "resume"
+        else -> "pause jarvis"
+    }
+    val consequence = "held requests can run again"
+    val actionLabel = if (command == OwnerControl.RESUME) "$action, $consequence" else action
+    val feedback = pending?.second?.wire?.let { if (sending) "sending $it…" else "$it receipt unavailable." } ?: result
     Box {
-        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = Gutter, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).clearAndSetSemantics {
-                heading()
-                contentDescription = spoken
-            }, verticalAlignment = Alignment.CenterVertically) {
-                BasicText("j", Modifier.alpha(opacity), style = type.wordmark)
-                if (presence.mark != PresenceMark.NONE) PresencePoint(presence.mark, presence.beat)
-                if (legend.isNotEmpty()) BasicText(legend, Modifier.padding(start = 8.dp), style = type.murmur,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.fillMaxWidth().padding(start = Gutter, end = 4.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically) {
+                FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        var height by remember { mutableIntStateOf(0) }
+                        Pressable("jarvis status", { open = true }, Modifier.focusProperties { canFocus = available }.focusRequester(trigger)
+                            .onSizeChanged { height = it.height }.semantics {
+                                stateDescription = (if (open) "expanded" else "collapsed") + ", " + presence.reading
+                            }, enabled = available) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                BasicText("j", Modifier.alpha(opacity), style = type.wordmark)
+                                if (mark != PresenceMark.NONE) PresencePoint(mark, presence.beat)
+                                if (paused) BasicText("⌄", Modifier.padding(horizontal = 4.dp), style = type.murmur)
+                                if (legend.isNotEmpty()) BasicText(legend,
+                                    Modifier.weight(1f, fill = false).padding(start = 6.dp), style = type.murmur,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (!paused) BasicText("⌄", Modifier.padding(horizontal = 4.dp), style = type.murmur)
+                            }
+                        }
+                        if (open) Popup(alignment = Alignment.TopStart, offset = IntOffset(0, height),
+                            properties = PopupProperties(focusable = true), onDismissRequest = ::dismiss) {
+                            Column(Modifier.widthIn(min = 160.dp, max = 280.dp).background(inks.leaf)
+                                .semantics {
+                                    paneTitle = "jarvis status"
+                                    contentDescription = "jarvis status"
+                                    stateDescription = "expanded"
+                                }
+                                .onPreviewKeyEvent {
+                                    if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) { dismiss(); true } else false
+                                }.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                key(command) {
+                                    WordButton(action, { submit(command) }, holdSelection(command), label = actionLabel, enabled = !sending)
+                                }
+                                BasicText(presence.reading, style = type.body)
+                                if (presence.paused || command == OwnerControl.RESUME) BasicText(consequence, style = type.murmur)
+                            }
+                        }
+                    }
+                    if (available && command == OwnerControl.RESUME && !open && pending == null) Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicText(" · ", style = type.murmur)
+                        WordButton("resume", { submit(OwnerControl.RESUME) }, holdSelection(OwnerControl.RESUME), label = "resume, $consequence")
+                    }
+                }
+                if (showIndex) Row {
+                    val new = LocalHistory.current.serverNewTotal
+                    val onConversation = page == Page.Conversation
+                    LeafSort(Sort.Hours, "hours", page == Page.Hours, { if (page != Page.Hours) onPage(Page.Hours) })
+                    LeafSort(
+                        Sort.Conversation, if (new > 0) "conversation, $new new" else "conversation", onConversation,
+                        { if (onConversation) onAdvance() else onPage(Page.Conversation) }, new = new,
+                        action = if (!onConversation) null else if (new > 0) "next new reply" else "latest",
+                    )
+                    LeafSort(Sort.Shelf, "shelf", page == Page.Shelf, { if (page != Page.Shelf) onPage(Page.Shelf) })
+                }
             }
-            if (showIndex) {
-                val new = LocalHistory.current.serverNewTotal
-                val onConversation = page == Page.Conversation
-                LeafSort(Sort.Hours, "hours", page == Page.Hours, { if (page != Page.Hours) onPage(Page.Hours) })
-                LeafSort(
-                    Sort.Conversation, if (new > 0) "conversation, $new new" else "conversation", onConversation,
-                    { if (onConversation) onAdvance() else onPage(Page.Conversation) }, new = new,
-                    action = if (!onConversation) null else if (new > 0) "next new reply" else "latest",
-                )
-                LeafSort(Sort.Shelf, "shelf", page == Page.Shelf, { if (page != Page.Shelf) onPage(Page.Shelf) })
-            }
+            if (available && feedback != null) BasicText(feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = type.murmur)
         }
         Box(Modifier.size(1.dp).semantics {
             liveRegion = LiveRegionMode.Polite

@@ -17,6 +17,9 @@ mark and single-line legend share the space to their left. the spoken name
 is still “jarvis”. the index hides while typing, viewing a plate, or facing
 a required viewer update.
 
+the [status controls plan](issues/jarvis-status-controls.md) supersedes the
+footer placement below for owner pause and resume.
+
 ## 1. owner rulings (2026-11-28, amended 2026-11-29)
 
 1. conversation is the default leaf.

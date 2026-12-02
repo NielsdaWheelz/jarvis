@@ -259,7 +259,7 @@ private data class ApparatusEntry(val kind: String, val text: String, val route:
 private fun JSONObject.apparatus(deliveries: List<HomeRef>, editions: List<HomeRef.Artifact>, markdown: MessageDocument): List<ApparatusEntry> = buildList {
     val id = getString("id")
     val reference = HomeRef.parse(optJSONObject("ref"))
-    if (reference != null) add(ApparatusEntry("about", reference.label, reference.route()))
+    if (reference != null) add(ApparatusEntry("original subject", reference.label, reference.route()))
     val files = objects("files")
     for (file in files) {
         val note = originStatus(file)

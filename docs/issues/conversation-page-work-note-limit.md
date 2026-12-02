@@ -1,12 +1,15 @@
 # ordinary-turn work notes
 
-§6 calls for zero or one work note on an ordinary turn. §8 specifies a
-client-only change. the native publisher admits each distinct commentary
-item, and the main role instructions discourage ceremonial updates without
-giving an ordinary-turn limit. a turn can therefore produce multiple notes.
+the main role asks jarvis to send at most one work note (public progress)
+per ordinary turn. this guides generation. the publisher records each
+distinct valid commentary item, and both clients render committed notes in
+order. longer work can still produce useful progress.
 
-both clients render every committed note in order, including the long
-bursts exercised by §9. resolving the ordinary-turn requirement needs a
-decision at the authoring layer and an observed ordinary turn with the
-intended note behavior. preserve the transcript projection and the ability
-to report useful progress during longer work.
+the composed main instruction reached the native session request for all
+three provider bindings in a recording transport. an isolated local codex
+sample using that instruction and the main response schema returned one
+correct final and zero work notes.
+
+to close installed verification, send an ordinary question through jarvis
+with the revised main role and check that the turn commits at most one
+`native_progress` row and delivers its reply.

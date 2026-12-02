@@ -37,16 +37,14 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
     def home_client(
         self, root: Path, runner: NativeRunner | None = None
     ) -> AsyncClient:
-        async def submit(submission_id, body, ref, uploads, *, control=None):
+        async def submit(submission_id, body, uploads, *, control=None):
             result = await self.store.submit(
                 submission_id,
                 body,
-                ref,
                 uploads,
                 control=control,
                 scope=self.scope,
                 spool=root,
-                pages=root,
             )
             return result.message.id, result.inserted
 
@@ -66,7 +64,7 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
         return AsyncClient(
             transport=ASGITransport(app=app),
             base_url=HOME_ORIGIN,
-            headers={"origin": HOME_ORIGIN, "X-Jarvis-Viewer-Contract": "one-main-v3"},
+            headers={"origin": HOME_ORIGIN, "X-Jarvis-Viewer-Contract": "one-main-v4"},
         )
 
     async def test_owner_replay_and_host_event_keep_their_original_routes(self):

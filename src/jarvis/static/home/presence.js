@@ -88,7 +88,7 @@ function headerState(snapshot, you, stale, heard) {
   return ["none", "", "", ""];
 }
 
-export function bindPresence({ request, openOwed, keep, receiptPending }) {
+export function bindPresence({ request, findReceipt, openOwed, keep, receiptPending }) {
   const wordmark = document.querySelector(".wordmark");
   const workspace = wordmark.closest(".bar");
   const back = document.getElementById("chat-bar");
@@ -290,17 +290,20 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
 
   control.addEventListener("click", async () => {
     if (sending || control.hidden) return;
+    const retry = pending !== null;
     pending ??= { id: crypto.randomUUID(), kind: snapshot.state === "paused" ? "resume" : "pause" };
     sessionStorage.setItem(controlKey, JSON.stringify(pending));
     sending = true;
     paint();
     try {
-      const response = await request("/api/messages/" + pending.id, {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ control: pending.kind }), signal: AbortSignal.timeout(6000),
-      });
-      if (!response.ok && response.status !== 409 && response.status !== 422) throw Error();
-      if (!response.ok) announcer.textContent = pending.kind + " was refused.";
+      if (!retry || !await findReceipt(pending.id, AbortSignal.timeout(6000))) {
+        const response = await request("/api/messages/" + pending.id, {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ control: pending.kind }), signal: AbortSignal.timeout(6000),
+        });
+        if (!response.ok && response.status !== 409 && response.status !== 422) throw Error();
+        if (!response.ok) announcer.textContent = pending.kind + " was refused.";
+      }
       pending = null;
       sessionStorage.removeItem(controlKey);
     } catch {

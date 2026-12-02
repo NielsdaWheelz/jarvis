@@ -486,12 +486,12 @@ a {
   color: color-mix(in srgb, var(--ink) 58%, var(--rail));
   caret-color: transparent;
 }
-#compose-actions, #discard-choice, #context {
+#compose-actions, #discard-choice {
   display: flex;
   align-items: center;
   gap: .5rem;
 }
-#discard-choice, #context { min-height: 1.65rem; }
+#discard-choice { min-height: 1.65rem; }
 #receipt {
   flex: 1 1 auto;
   min-width: 0;
@@ -502,8 +502,8 @@ a {
 #sidebar.dragging { background: color-mix(in srgb, var(--accent) 8%, var(--rail)); }
 .dragging #receipt { font-size: 0; }
 .dragging #receipt::after { content: "drop to attach"; font-size: 1.06rem; }
-#discard-choice span, #ref-label { flex: 1 1 auto; }
-#context, #file-list, #file-problem, #draft-choice, #discard-choice {
+#discard-choice span { flex: 1 1 auto; }
+#context, #file-list, #file-problem, #discard-choice {
   font-size: .875rem;
   overflow-wrap: anywhere;
 }
@@ -531,7 +531,7 @@ a {
   font-variant-caps: all-small-caps;
 }
 .draft-thumbnail canvas { max-width: 100%; max-height: 2.5rem; object-fit: contain; }
-#draft-choice button { margin-inline: .4rem; }
+
 .approval-form {
   border-block-start: 1px solid var(--line);
   padding-block-start: .45rem;
@@ -646,7 +646,7 @@ a {
 }
 .todo-head:not([hidden]) {
   display: grid;
-  grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
+  grid-template-columns: auto minmax(0, 1fr) 2.75rem;
   align-items: center;
 }
 .todo-quick,
@@ -659,6 +659,7 @@ a {
   color: var(--muted);
   border: 0;
 }
+.todo-quick[hidden] { display: none; }
 .todo-quick { grid-column: 1; font-size: 0.9rem; }
 .todo-nexus { grid-column: 3; }
 .todo-nexus svg { width: 1.25rem; fill: currentColor; }
@@ -676,6 +677,7 @@ a {
   padding: 0.65rem 0;
   border: 0;
 }
+.todo-head:has(.todo-quick[hidden]) .todo-summary { grid-column: 1 / 3; }
 .todo-summary::before {
   content: "";
   width: 0.45rem;
@@ -698,7 +700,7 @@ a {
   font-size: 0.85rem;
 }
 .todo-body {
-  padding: 0 0 0.8rem 4.15rem;
+  padding: 0 0 0.8rem 1.4rem;
 }
 .todo-body button,
 .todo-body > a {
@@ -712,21 +714,10 @@ a {
   color: var(--muted);
   margin-top: 0.5rem;
 }
-#draft-choice {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  flex-wrap: wrap;
-}
-.todo-body .linked-results {
+
+.todo-body .todo-links {
   margin-top: 1.4rem;
-}
-.todo-body .linked-results ul {
   padding-inline-start: 1.25rem;
-}
-.todo-body .linked-results time {
-  display: block;
-  color: var(--muted);
 }
 .apparatus-kind { white-space: nowrap; }
 .apparatus-row small { font-size: inherit; color: var(--muted); }

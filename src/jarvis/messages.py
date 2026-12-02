@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,14 +39,11 @@ from jarvis.db import (
     workspace_approval,
 )
 from jarvis.home_notices import enqueue_notice
-from jarvis.home_pages import DEFAULT_EXPORT
-from jarvis.home_refs import HOME_REF_ADAPTER, DriveFileRef, TodoRef
 from jarvis.ownership import Database, lock_conversation, memory_is_admitted
 from jarvis.parked import releasable
 
 if TYPE_CHECKING:
     from jarvis.attachments import WebUpload
-    from jarvis.workspace_host import WorkspaceHost
 
 MessageRole = Literal["owner", "assistant", "host"]
 OwnerControl = Literal["pause", "resume"]
@@ -108,10 +103,6 @@ class IngressUnavailable(RuntimeError):
 
 class SubmissionConflict(ValueError):
     """A submission id was reused for a different owner message."""
-
-
-class InvalidReference(ValueError):
-    """The submitted reference is unavailable in this owner conversation."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,27 +422,9 @@ async def cancel_unentered_actions(
     )
 
 
-def _whole_drive_file(ref: object) -> DriveFileRef | None:
-    fields = cast(dict[str, object], ref) if isinstance(ref, dict) else {}
-    if fields.get("kind") == "drive_file" and fields.get("page") is None:
-        try:
-            return DriveFileRef.model_validate(fields)
-        except ValueError:
-            pass  # Opaque committed references retain exact fingerprint matching.
-    return None
-
-
 class MessageStore:
-    def __init__(
-        self,
-        engine: Database,
-        *,
-        workspace: WorkspaceHost | None = None,
-        work_available: Callable[[UUID], Awaitable[bool]] | None = None,
-    ) -> None:
+    def __init__(self, engine: Database) -> None:
         self._engine = engine
-        self._workspace = workspace
-        self._work_available = work_available
 
     async def initialize_paused(self, source_conversation_id: str) -> None:
         """Prepare one empty conversation's canonical pause without delivery."""
@@ -484,60 +457,30 @@ class MessageStore:
         self,
         submission_id: UUID,
         text: str,
-        ref: object,
         uploads: tuple[WebUpload, ...],
         *,
         control: OwnerControl | None = None,
         scope: str,
         spool: Path,
-        pages: Path = DEFAULT_EXPORT,
     ) -> InboundInsert:
         from jarvis.attachments import ingress_manifest, register_ingress
 
         if control is not None and (
-            control not in ("pause", "resume")
-            or text != control
-            or ref is not None
-            or uploads
+            control not in ("pause", "resume") or text != control or uploads
         ):
             raise ValueError("invalid owner control")
 
-        def fingerprint(reference: object) -> str | None:
-            try:
-                return hashlib.sha256(
-                    canonical_json_bytes(
-                        {
-                            "text": text,
-                            "ref": reference,
-                            **({"control": control} if control is not None else {}),
-                            "files": [
-                                [item.filename, item.size, item.sha256]
-                                for item in uploads
-                            ],
-                        }
-                    )
-                ).hexdigest()
-            except (ValueError, RecursionError):
-                return None
-
-        whole_file = _whole_drive_file(ref)
-        digest = fingerprint(whole_file.model_dump() if whole_file is not None else ref)
-        live_work = False
-        if isinstance(ref, dict) and cast(dict[str, object], ref).get("kind") == "todo":
-            try:
-                target = TodoRef.model_validate(ref)
-            except ValueError as exc:
-                raise InvalidReference("invalid work reference") from exc
-            # A committed submission may replay even when the work item vanished.
-            async with self._engine.connect() as connection:
-                already_submitted = await connection.scalar(
-                    select(message.c.id).where(
-                        message.c.source == "web",
-                        message.c.source_message_id == str(submission_id),
-                    )
-                )
-            if already_submitted is None and self._work_available is not None:
-                live_work = await self._work_available(UUID(target.id))
+        digest = hashlib.sha256(
+            canonical_json_bytes(
+                {
+                    "text": text,
+                    **({"control": control} if control is not None else {}),
+                    "files": [
+                        [item.filename, item.size, item.sha256] for item in uploads
+                    ],
+                }
+            )
+        ).hexdigest()
         async with self._engine.begin() as connection:
             await lock_conversation(connection, scope)
             existing = (
@@ -558,50 +501,10 @@ class MessageStore:
                 if (
                     existing["source_conversation_id"] == scope
                     and existing["role"] == "owner"
-                    and isinstance(committed, str)
-                    and (
-                        committed == digest
-                        or (
-                            whole_file is not None
-                            and committed
-                            == fingerprint(whole_file.model_dump(exclude_none=True))
-                        )
-                    )
+                    and committed == digest
                 ):
                     return InboundInsert(_stored_message(existing), False)
                 raise SubmissionConflict("submission id is already committed")
-            if digest is None:
-                raise InvalidReference("invalid reference")
-            home: dict[str, object] = {"request_sha256": digest, "ref": None}
-            if ref is not None:
-                from jarvis.home_reads import reference_context
-
-                try:
-                    validated = whole_file or HOME_REF_ADAPTER.validate_python(ref)
-                except ValueError as exc:
-                    raise InvalidReference("invalid reference") from exc
-                enrollment = None
-                if isinstance(validated, DriveFileRef) and self._workspace is not None:
-                    enrollment = await asyncio.to_thread(self._workspace.enrollment)
-                if isinstance(validated, TodoRef):
-                    context = (
-                        {"ref": validated.model_dump(mode="json")}
-                        if live_work
-                        else None
-                    )
-                else:
-                    context = await reference_context(
-                        connection,
-                        scope,
-                        validated.model_dump(mode="json"),
-                        pages,
-                        drive_subject=None
-                        if enrollment is None
-                        else enrollment.subject,
-                    )
-                if context is None:
-                    raise InvalidReference("that reference is no longer available")
-                home.update(context)
             selection = None
             if control is None:
                 selection = (
@@ -623,7 +526,7 @@ class MessageStore:
                 source_message_id=str(submission_id),
                 created_at=datetime.now(UTC),
                 attachment_manifest=ingress_manifest(uploads),
-                home=home,
+                home={"request_sha256": digest},
                 route_owner="main" if selection is None else "antigravity_personal",
             )
             if selection is not None:

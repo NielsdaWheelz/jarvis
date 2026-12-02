@@ -1,0 +1,25 @@
+# todo cutover
+
+use the [work contract](todo-completion.md) to qualify the paired builds on macbook. stage the signed android update with the installed package identity. reserve a short maintenance window for the owner’s tab and phone. keep the browser tab open until its actual file bytes have been secured.
+
+## freeze the old writers
+
+let in-progress attachment copies and draft writes finish, then force-stop the android app without clearing its data. keep the old browser tab out of its work views and block its sends. drain entered jarvis actions and native outputs, then fence mutations while taking verified backups. leave the authenticated submission and drive receipt reads available. record the current releases and receipts. keep the viewer in maintenance until the paired server and phone are ready.
+
+inventory pending commands and held submissions on each surface. check a retired command by its exact id in jarvis’s `work_command` journal and the nexus integration receipt for that id. a durable success or refusal settles it. a missing receipt establishes non-entry only after the responsible writers have drained. current todo state establishes neither admission nor authorship. keep unresolved ids and their original data and stop the switch until they settle. only a valid dated habit check can be carried as a pending command.
+
+read a held owner send by its original id at `GET /api/submissions/<id>` with the active viewer contract. an exact receipt means its accepted words and files are already in the conversation. a 404 after the old writer drains allows review for a new send. a timeout leaves the original pending.
+
+## stage local state once
+
+in each quiesced browser tab, run [the cutover script](../deploy/todo-viewer-cutover.js) from developer tools. `todoViewerCutover.inspect()` shows the old ids, text, references and file hashes. save any originals with their exact bytes before reloading. the old browser keeps attachment bytes in the tab. for a pasted blob with no saved original, pause the old `home.js` at its `save()` call and export the relevant `draft.files` entry’s `file` from that paused scope. compare the exported files with the stored hashes. use the existing file reattachment action after the reload.
+
+await `todoViewerCutover.stage({retiredReceipts, held, reviewedWords, originals})` before reloading. `retiredReceipts` maps command ids to `confirmed`, `refused` or `not_entered`. `held` has the exact original `id` and either `accepted` or `not_entered` as its `status`. supply reviewed plain words for an addressed or previously held unsent draft. `originals` is an array of saved browser `File` objects, selected with the file picker. the script verifies their bytes against the old hashes. staging writes only current keys. the old keys remain available for readback until the active browser has accepted the staged state.
+
+use [the one-shot android instrument](../deploy/todo-android-cutover/build) before either app opens. build it with the android platform jar and build-tools directory, then sign its aligned apk with the same signer as the installed app. install the separate `dev.niels.jarvis.cutover` package. use `adb shell am instrument -w dev.niels.jarvis.cutover/.Cutover` to inspect old ids, dates, words and subject locally. keep this private output out of shared evidence. then rerun with `-e stage true` and `-e receipts '<json>'` before the component name. give the receipt object the same retired command dispositions and map a held draft id to `accepted` or `not_entered`. after reviewing any unsent addressed or held words, give `-e reviewed <draft-id>`. finish reviewing the undelivered words in ordinary chat before sending. staging copies exact frozen habit command bytes and verifies draft bytes before publishing the plain manifest into a separate directory. the instrument never sends a message or writes a todo. verify the staged state before opening the new app. do not rerun staging after opening it. remove the instrument's package after readback. leave the installed app and pairing in place.
+
+## move explicit links and activate
+
+run `uv run python scripts/cutover-todo-history.py plan MANIFEST` against the drained archive and the authorized nexus work account. run it on the jarvis host with the runtime database read grant and the private jarvis home socket available for drive metadata. pass the existing runtime configuration without printing credentials. review the ids, links and unavailable originals before running `apply`, then `verify`, over that same manifest. inspect a changed item and use `plan --replan <id>` to update only that item. keep the manifest and receipt evidence outside the checkout. old message and action records retain their original bytes.
+
+activate the paired nexus and jarvis code. enforce the new viewer contract, reload the prepared browser and update the existing android package in place. verify the pending habit check, ordinary draft and reachable originals before setting aside old local state. after a new write, repair from current state and exact receipts. restoring a pre-cut backup can discard accepted work.

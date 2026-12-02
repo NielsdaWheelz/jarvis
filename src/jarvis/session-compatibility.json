@@ -49,7 +49,7 @@
     "main": {
       "effort": "max",
       "model": "gpt-6.2-astra",
-      "revision": "jarvis-main-one-main-v39"
+      "revision": "jarvis-main-one-main-v40"
     }
   },
   "schema_version": "jarvis-session-compatibility.v6"

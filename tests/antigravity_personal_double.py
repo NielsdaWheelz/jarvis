@@ -141,7 +141,6 @@ for line in sys.stdin:
             "response": {
                 "type": "answered",
                 "text": "answer to " + prompt,
-                "todo_result": None,
                 "send_request": None,
                 "present": None,
                 "artifact_links": [],

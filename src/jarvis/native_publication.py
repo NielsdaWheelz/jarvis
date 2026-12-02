@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from asyncio import to_thread
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4, uuid5
 
 from llm_agent_kernel import NativeDefect
 from llm_tools import canonical_json_bytes
 from pydantic import ValidationError
-from sqlalchemy import RowMapping, String, bindparam, func, select, update
+from sqlalchemy import RowMapping, String, bindparam, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.selectable import CTE
@@ -22,6 +21,7 @@ from jarvis.actions import ActionPersistenceDefect
 from jarvis.citation_sources import bind_sources
 from jarvis.db import (
     action,
+    attachment,
     message,
     native_input_delivery,
     native_invocation,
@@ -30,8 +30,7 @@ from jarvis.db import (
 )
 from jarvis.home_notices import enqueue_notice
 from jarvis.home_pages import DEFAULT_EXPORT, HomePages
-from jarvis.home_reads import draft_for_request, reference_context
-from jarvis.home_refs import SourceRef, TodoRef, ViewRef
+from jarvis.home_refs import NativeDriveFileRef, SourceRef, ViewRef
 from jarvis.mail_revisions import VerifiedWorkspaceDraft, read_verified_compose
 from jarvis.messages import (
     MAX_TRACE_BYTES,
@@ -54,7 +53,6 @@ from jarvis.native_protocol import (
     WorkspaceApprovalWait,
 )
 from jarvis.ownership import memory_is_admitted
-from jarvis.work_tools import WORK_CREATE_SPEC
 from jarvis.workspace_waits import (
     has_deferred_workspace_approval,
     resolve_workspace_approval_wait,
@@ -104,27 +102,6 @@ def _request_ancestors(scope: str, attempt_id: UUID, stopping: tuple[UUID, ...])
     )
 
 
-async def _created_work(
-    connection: AsyncConnection, request_id: UUID, item_id: UUID
-) -> bool:
-    return (
-        await connection.scalar(
-            select(action.c.id).where(
-                action.c.id == item_id,
-                action.c.origin_message_id == request_id,
-                action.c.tool_name == str(WORK_CREATE_SPEC.id),
-                action.c.status == "succeeded",
-                action.c.result.contains(
-                    {
-                        "type": "Success",
-                        "value": {"id": str(item_id), "operation": "created"},
-                    }
-                ),
-            )
-        )
-    ) is not None
-
-
 async def _delivery_home(
     connection: AsyncConnection,
     scope: str,
@@ -159,20 +136,15 @@ async def _delivery_home(
     if present is None:
         return home
     ancestors = _request_ancestors(scope, attempt_id, stopping)
-    request = (
-        (
-            await connection.execute(
-                select(message.c.id, message.c.home)
-                .join(ancestors, ancestors.c.id == message.c.id)
-                .where(
-                    message.c.id == UUID(present.request_id),
-                    message.c.role == "owner",
-                    message.c.source == "web",
-                )
-            )
+    request = await connection.scalar(
+        select(message.c.id)
+        .join(ancestors, ancestors.c.id == message.c.id)
+        .where(
+            message.c.id == UUID(present.request_id),
+            message.c.role == "owner",
+            message.c.source == "web",
         )
-        .mappings()
-        .one_or_none()
+        .limit(1)
     )
     if request is None:
         reason = "unproven_lineage"
@@ -181,21 +153,17 @@ async def _delivery_home(
             available = source_bound
         elif isinstance(present.ref, ViewRef):
             available = present.ref in admitted
-        elif isinstance(present.ref, TodoRef):
-            context = cast(dict[str, object], request["home"] or {})
-            available = context.get("ref") == present.ref.model_dump(
-                mode="json"
-            ) or await _created_work(
-                connection, UUID(present.request_id), UUID(present.ref.id)
-            )
+        elif isinstance(present.ref, NativeDriveFileRef):
+            available = present.ref.subject == drive_subject
         else:
             available = (
-                await reference_context(
-                    connection,
-                    scope,
-                    present.ref.model_dump(mode="json"),
-                    DEFAULT_EXPORT,
-                    drive_subject=drive_subject,
+                await connection.scalar(
+                    select(attachment.c.id)
+                    .join(message, message.c.id == attachment.c.origin_message_id)
+                    .where(
+                        attachment.c.id == UUID(present.ref.id),
+                        message.c.source_conversation_id == scope,
+                    )
                 )
                 is not None
             )
@@ -207,85 +175,6 @@ async def _delivery_home(
         "native presentation omitted: attempt=%s reason=%s", attempt_id, reason
     )
     return home
-
-
-async def _todo_result_home(
-    connection: AsyncConnection,
-    scope: str,
-    attempt_id: UUID,
-    response: Answered | Partial,
-    named: tuple[UUID, ...],
-    stopping: tuple[UUID, ...],
-    *,
-    drive_subject: str | None,
-) -> dict[str, object] | None:
-    target = response.todo_result
-    if target is None or not named:
-        return None
-    request_id = UUID(target.request_id)
-    todo_id = UUID(target.todo_id)
-    ancestors = _request_ancestors(scope, attempt_id, stopping)
-    matching = (
-        select(func.count())
-        .select_from(ancestors)
-        .where(ancestors.c.id == request_id, ancestors.c.input_id.in_(named))
-        .scalar_subquery()
-    )
-    origin = (
-        (
-            await connection.execute(
-                select(
-                    message.c.role, message.c.source, message.c.text, message.c.home
-                ).where(
-                    message.c.id == request_id,
-                    matching == len(named),
-                )
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if origin is None:
-        return None
-    typed_ref = origin["role"] == "owner" and cast(
-        dict[str, object], origin["home"] or {}
-    ).get("ref") == {"kind": "todo", "id": target.todo_id}
-    from_wake = False
-    if origin["role"] == "host" and origin["source"] == "work_wake":
-        try:
-            from_wake = json.loads(origin["text"])["record"]["id"] == target.todo_id
-        except (ValueError, KeyError, TypeError):
-            pass
-    if not (
-        typed_ref or from_wake or await _created_work(connection, request_id, todo_id)
-    ):
-        return None
-
-    related: dict[str, object] = {"draft_ref": None}
-    if target.file_ref is not None and target.file_ref.subject == drive_subject:
-        related["file_ref"] = target.file_ref.model_dump(mode="json")
-    if target.draft_ref is not None:
-        try:
-            saved = await draft_for_request(
-                connection, request_id, UUID(target.draft_ref)
-            )
-        except ActionPersistenceDefect:
-            LOGGER.error(
-                "saved draft receipt failed integrity checks: attempt=%s", attempt_id
-            )
-            related["draft_error"] = "integrity"
-        else:
-            if saved is not None:
-                related["draft_ref"] = target.draft_ref
-    label = next(
-        (line.strip()[:120] for line in response.text.splitlines() if line.strip()), ""
-    )
-    return {
-        "todo_id": target.todo_id,
-        "request_id": target.request_id,
-        "label": label,
-        **related,
-    }
 
 
 async def _draft_result_home(
@@ -521,18 +410,6 @@ async def publish_product(
             source_bound=source_bound,
         )
         home["sources_v1"] = sources
-    if isinstance(final.response, Answered | Partial):
-        link = await _todo_result_home(
-            connection,
-            owner.scope_id,
-            UUID(attempt_id),
-            final.response,
-            tuple(statuses),
-            stopping,
-            drive_subject=drive_subject,
-        )
-        if link is not None:
-            home["todo_result"] = link
     if rendered.content is not None:
         send_request = (
             final.response.send_request

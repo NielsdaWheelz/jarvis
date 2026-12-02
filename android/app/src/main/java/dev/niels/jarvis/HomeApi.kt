@@ -60,7 +60,7 @@ internal class HomeApi(context: Context) {
         val request = Request.Builder().url(url).method(method, payload)
         for ((name, value) in headers) request.header(name, value)
         request.header("Cache-Control", "no-store")
-        request.header("X-Jarvis-Viewer-Contract", "one-main-v3")
+        request.header("X-Jarvis-Viewer-Contract", "one-main-v4")
         if (method != "GET" && method != "HEAD") request.header("Origin", Routes.origin)
         var bearer = access.currentBearer() ?: throw SignInRequired()
         var response = execute(transport, request.header("Authorization", "Bearer $bearer").build(), timeoutMillis, bufferReceipt)
@@ -115,8 +115,38 @@ internal class HomeApi(context: Context) {
     suspend fun workIndex(): HomeWorkIndex =
         HomeWorkIndex.decode(read("/api/todos?all=true") ?: throw IOException("missing todo list"))
 
-    suspend fun workDetail(id: String): HomeWorkDetail? =
-        read("/api/todos/$id")?.let { HomeWorkDetail.decode(id, it) }
+    suspend fun workDetail(id: String, previous: HomeWorkDetail?): HomeWorkDetail? {
+        val path = "/api/todos/$id"
+        val first = read(path)?.let { HomeWorkDetail.decode(id, it) } ?: return null
+        suspend fun continuation(field: String, cursor: String): HomeWorkDetail =
+            read("$path?${field}_cursor=${Uri.encode(cursor)}")?.let { HomeWorkDetail.decode(id, it) }
+                ?: throw IOException("work continuation unavailable")
+        val body = if (first.firstTextCursor != null && first.firstTextCursor == previous?.firstTextCursor) previous.body
+        else buildString {
+            append(first.body)
+            val seen = mutableSetOf<String>()
+            var cursor = first.firstTextCursor
+            while (cursor != null) {
+                if (!seen.add(cursor)) throw IOException("work text continuation repeated")
+                val next = continuation("text", cursor)
+                append(next.body)
+                cursor = next.firstTextCursor
+            }
+        }
+        val links = if (first.firstLinksCursor != null && first.firstLinksCursor == previous?.firstLinksCursor) previous.links
+        else buildList {
+            addAll(first.links)
+            val seen = mutableSetOf<String>()
+            var cursor = first.firstLinksCursor
+            while (cursor != null) {
+                if (!seen.add(cursor)) throw IOException("work link continuation repeated")
+                val next = continuation("links", cursor)
+                addAll(next.links)
+                cursor = next.firstLinksCursor
+            }
+        }
+        return first.copy(body = body, links = links)
+    }
 
     suspend fun ownerCommand(path: String, json: String): JSONObject = withContext(Dispatchers.IO) {
         val body = json.toRequestBody("application/json".toMediaType())
@@ -139,9 +169,9 @@ internal class HomeApi(context: Context) {
             }
     }
 
-    suspend fun workCommand(command: WorkCommand) {
+    suspend fun checkHabit(command: HabitCheck) {
         val receipt = ownerCommand("/api/todos/${command.itemId}/commands", command.body)
-        if (receipt.string("command_id") != command.id || receipt.string("id") != command.itemId) {
+        if (receipt.string("command_id") != command.id || receipt.string("id") != command.itemId || receipt.string("operation") != "set_check") {
             throw IOException("invalid work receipt")
         }
     }
@@ -213,11 +243,11 @@ internal class HomeApi(context: Context) {
             }
     }
 
-    suspend fun selectedHome(): DiscussionRef.Artifact? {
+    suspend fun selectedHome(): HomeRef.Artifact? {
         val data = read("/api/home") ?: throw HttpFailure(404)
         val view = data.get("view")
         if (view == JSONObject.NULL) return null
-        return DiscussionRef.parse(view as? JSONObject) as? DiscussionRef.Artifact
+        return HomeRef.parse(view as? JSONObject) as? HomeRef.Artifact
             ?: throw JSONException("invalid home selection")
     }
 
@@ -293,41 +323,31 @@ internal fun JSONObject.objects(key: String): List<JSONObject> = optJSONArray(ke
 internal fun JSONArray?.objects(): List<JSONObject> =
     if (this == null) emptyList() else List(length()) { getJSONObject(it) }
 
-internal sealed interface DiscussionRef {
-    fun json(): JSONObject
+internal sealed interface HomeRef {
     fun route(): Route
     val label: String
 
-    data class Todo(val id: String) : DiscussionRef {
-        override fun json() = JSONObject().put("kind", "todo").put("id", id)
+    data class Todo(val id: String) : HomeRef {
         override fun route() = Route.Todo(id)
         override val label = "todo"
     }
 
-    data class Proposal(val messageId: String, val actionId: String) : DiscussionRef {
-        override fun json() = JSONObject().put("kind", "proposal")
-            .put("message_id", messageId).put("action_id", actionId)
+    data class Proposal(val messageId: String, val actionId: String) : HomeRef {
         override fun route() = Route.Message(messageId)
         override val label = "proposal"
     }
 
-    data class File(val id: String, val page: Long?) : DiscussionRef {
-        override fun json() = JSONObject().put("kind", "file").put("id", id).apply {
-            page?.let { put("page", it) }
-        }
+    data class File(val id: String, val page: Long?) : HomeRef {
         override fun route() = Route.File(id, page)
         override val label = if (page == null) "original file" else "page $page"
     }
 
-    data class DriveFile(val subject: String, val id: String, val page: Long?) : DiscussionRef {
-        override fun json() = JSONObject().put("kind", "drive_file").put("subject", subject)
-            .put("id", id).apply { page?.let { put("page", it) } }
+    data class DriveFile(val subject: String, val id: String, val page: Long?) : HomeRef {
         override fun route() = Route.DriveFile(subject, id, page)
         override val label = if (page == null) "drive file" else "page $page"
     }
 
-    data class Artifact(val slug: String, val revision: String) : DiscussionRef {
-        override fun json() = JSONObject().put("kind", "view").put("slug", slug).put("rev", revision)
+    data class Artifact(val slug: String, val revision: String) : HomeRef {
         override fun route() = Route.Artifact(slug, revision)
         override val label get() = labelAmong(emptyList())
 
@@ -341,7 +361,7 @@ internal sealed interface DiscussionRef {
     }
 
     companion object {
-        fun parse(value: JSONObject?): DiscussionRef? = when (value?.string("kind")) {
+        fun parse(value: JSONObject?): HomeRef? = when (value?.string("kind")) {
             "todo" -> Todo(value.getString("id"))
             "proposal" -> Proposal(value.getString("message_id"), value.getString("action_id"))
             "file" -> File(value.getString("id"), (value.opt("page") as? Number)?.toLong())

@@ -99,8 +99,8 @@ class WorkCreateInput(ClosedModel):
             self.state != "backlog" or self.due_date is not None
         ):
             raise ValueError("habits have no todo state or deadline")
-        if (self.state == "done") != (self.completed_on is not None):
-            raise ValueError("state done needs the intended account date")
+        if self.state != "done" and self.completed_on is not None:
+            raise ValueError("only done can have a completion date")
         return self
 
 
@@ -124,8 +124,8 @@ class StateChange(ClosedModel):
 
     @model_validator(mode="after")
     def completion_day(self) -> StateChange:
-        if (self.value == "done") != (self.completed_on is not None):
-            raise ValueError("state done needs the intended account date")
+        if self.value != "done" and self.completed_on is not None:
+            raise ValueError("only done can have a completion date")
         return self
 
 
@@ -165,6 +165,7 @@ class WorkUpdateInput(ClosedModel):
 class WorkGetInput(ClosedModel):
     id: CanonicalUuid
     date: CalendarDate | None = None
+    links_cursor: str | None = None
 
 
 class WorkDeleteInput(ClosedModel):
@@ -232,6 +233,7 @@ class WorkRecord(WorkSummary):
     next_text_cursor: str | None
     atoms: list[WorkAtom]
     links: list[WorkLink]
+    next_links_cursor: str | None
     wake_id: CanonicalUuid | None = None
     wake_at: HostUtc | None = None
     repeat: RepeatRule | None = None
@@ -322,6 +324,7 @@ _CREATE_HELP = (
     "is requested, ask for the exact Nexus page link or use the requested daily "
     "date. a deadline never schedules a wake. a habit has dated checks and may "
     "have a reminder with a separate recurrence and literal delivery wording. "
+    "done accepts completed_on=null when the day is unknown. "
     "confirm each item and reminder effect only from its committed receipt."
 )
 WORK_CREATE_SPEC = request_spec(
@@ -339,11 +342,19 @@ WORK_UPDATE_SPEC = request_spec(
     documentation=PromptDocument(
         "for a title change use the title field. for a body change get the current "
         "text revision and replace one half-open range measured in Unicode code "
-        "points. read every "
-        "relevant text page and preserve formatting, embeds, and unrequested text. "
-        "done needs the intended account date. reopen sets backlog. omitted fields "
-        "stay unchanged. null clears due_date or the wake. item and scheduling "
-        "receipts can succeed separately. say exactly which effects happened."
+        "points. read every relevant text page and preserve formatting, embeds, "
+        "and unrequested text. place relevant facts and canonical absolute links "
+        "in the existing text. use the original's exact address, including a page "
+        "or source slot when relevant. jarvis messages use /m/<id> and memory "
+        "records use /memory/<store>/<id> on the jarvis origin. names, links and "
+        "ids do not establish access or evidence. reuse an existing link to the "
+        "same target and reread before reapplying a conflicted edit. "
+        "done can have an unknown day (completed_on=null). use the source event's "
+        "timestamp in the Nexus account timezone for relative days, including a "
+        "delayed report. preserve an existing completion date unless correcting it. "
+        "reopen to backlog or the intended active state with completed_on=null. "
+        "omitted fields stay unchanged. null clears due_date or the wake. item "
+        "and scheduling receipts can succeed separately."
     ),
     input_type=WorkUpdateInput,
     success_type=WorkMutationSuccess,
@@ -355,7 +366,7 @@ WORK_DELETE_SPEC = request_spec(
     summary="delete the underlying Nexus todo or habit from every page.",
     documentation=PromptDocument(
         "delete everywhere only when requested. the old reminder is cancelled. "
-        "past discussions and results remain. an unseen offline edit can restore "
+        "original records remain. an unseen offline edit can restore "
         "the note without restoring its old reminder."
     ),
     input_type=WorkDeleteInput,
@@ -391,7 +402,8 @@ WORK_GET_SPEC = ToolSpec[WorkGetInput, WorkGetSuccess, WorkError](
     summary="observe one item's current text, lifecycle or dated check, and reminder.",
     documentation=PromptDocument(
         "date defaults to the current Nexus account day. continue long text via "
-        "work.text and next_text_cursor. report a reminder only if present in this "
+        "work.text and next_text_cursor. continue links with next_links_cursor and the "
+        "same item and date. report a reminder only if present in this "
         "fresh read. an unavailable item is not evidence that work was completed."
     ),
     input_type=WorkGetInput,
@@ -457,7 +469,11 @@ WORK_READ_IDS = frozenset(spec.id for spec in WORK_READS)
 
 class WorkToolStore(Protocol):
     async def get(
-        self, work_id: UUID, day: CalendarDate | None = None
+        self,
+        work_id: UUID,
+        day: CalendarDate | None = None,
+        *,
+        cursor: str | None = None,
     ) -> WorkGetSuccess: ...
     async def list(self, value: WorkListInput) -> WorkListSuccess: ...
     async def text(self, value: WorkTextInput) -> WorkTextSuccess: ...
@@ -490,7 +506,12 @@ def work_family(store: WorkToolStore) -> ToolFamily:
     ) -> HandlerSuccess[Any]:
         try:
             if isinstance(value, WorkGetInput):
-                return HandlerSuccess(await store.get(UUID(value.id), value.date), 1)
+                return HandlerSuccess(
+                    await store.get(
+                        UUID(value.id), value.date, cursor=value.links_cursor
+                    ),
+                    1,
+                )
             if isinstance(value, WorkListInput):
                 return HandlerSuccess(await store.list(value), 1)
             if isinstance(value, WorkTextInput):

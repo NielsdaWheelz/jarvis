@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.niels.jarvis.cutover">
+    <application android:hasCode="true" android:label="jarvis todo cutover" />
+    <instrumentation android:name=".Cutover" android:targetPackage="dev.niels.jarvis" />
+</manifest>

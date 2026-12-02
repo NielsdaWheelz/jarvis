@@ -52,19 +52,44 @@ import org.commonmark.node.*
 import org.commonmark.node.Text as MdText
 import org.json.JSONObject
 
-private val bare = Regex("""https?://[^\s<>]+|/(?:[mft]/|mail/|files\b|artifacts\b|todos\b)[^\s<>]*|attachment:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}""", RegexOption.IGNORE_CASE)
+internal val bare = Regex("""https?://[^\s<>]+|/(?:[mft]/|mail/|files\b|memory/|artifacts\b|todos\b)[^\s<>]*|attachment:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}""", RegexOption.IGNORE_CASE)
+
+internal val todoBare = Regex(bare.pattern + """|/[a-z0-9][^\s<>]*""", RegexOption.IGNORE_CASE)
+
+/** Return the ranges of plain addresses that the reader will render. */
+internal inline fun forEachBareLink(value: String, todo: Boolean, consume: (Int, String) -> Unit) {
+    for (match in (if (todo) todoBare else bare).findAll(value)) {
+        val previous = value.getOrNull(match.range.first - 1)
+        if (previous != null && (previous.isLetterOrDigit() || previous in "_:/")) continue
+        var href = match.value.trimEnd('.', ',', ';', ':', '!', '?', '\'', '"', ']', '}', '”', '’')
+        while (href.endsWith(")") && href.count { it == ')' } > href.count { it == '(' }) href = href.dropLast(1)
+        consume(match.range.first, href)
+    }
+}
 
 internal fun gmailFileDownload(uri: Uri): Boolean = uri.scheme == "https" && uri.encodedAuthority == Uri.parse(Routes.origin).encodedAuthority &&
     uri.encodedQuery == null && uri.encodedFragment == null &&
     Regex("""/gmail/attachments/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}""").matches(uri.encodedPath.orEmpty())
 
 internal class Reader(
-    val message: JSONObject?, val navigate: (Route) -> Unit, val chat: Boolean, val external: (Uri) -> Unit,
+    val message: JSONObject?, val navigate: (Route) -> Unit, val chat: Boolean, val nexus: Uri?, val external: (Uri) -> Unit,
 ) {
     val owner = chat && message?.string("role") == "owner"
 
-    fun destination(href: String): (() -> Unit)? {
-        if (href.startsWith("//") || href.any { it <= ' ' || it == '\\' }) return null
+    fun address(href: String): String? {
+        if (href.isEmpty() || href.startsWith("//") || href.any { it <= ' ' || it == '\\' }) return null
+        if (href.startsWith("attachment:", ignoreCase = true)) {
+            val id = href.substringAfter(':').lowercase()
+            return (Routes.origin + "/f/" + id).takeIf { canonicalUuid(id) }
+        }
+        if (nexus != null && !Uri.parse(href).isAbsolute) {
+            return runCatching { java.net.URI.create(nexus.toString()).resolve(href).toASCIIString() }.getOrNull()
+        }
+        return href
+    }
+
+    fun destination(raw: String): (() -> Unit)? {
+        val href = address(raw) ?: return null
         val uri = Uri.parse(href).normalizeScheme()
         val origin = Uri.parse(Routes.origin)
         val authority = uri.encodedAuthority
@@ -74,7 +99,7 @@ internal class Reader(
         if (href.startsWith("/") || internal) {
             val route = if (internal) Routes.parse(uri.buildUpon().encodedAuthority(origin.encodedAuthority).build()) else hrefRoute(href)
             if (route == null) return null
-            if (route is Route.Source || route is Route.Table) return null
+            if (route is Route.Source && nexus == null || route is Route.Table) return null
             return { navigate(route) }
         }
         if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank() || uri.userInfo != null) return null
@@ -84,11 +109,11 @@ internal class Reader(
 
 @Composable
 internal fun reader(
-    message: JSONObject?, navigate: (Route) -> Unit, onExternal: () -> Unit = {}, chat: Boolean = false,
+    message: JSONObject?, navigate: (Route) -> Unit, onExternal: () -> Unit = {}, chat: Boolean = false, nexus: Uri? = null,
 ): Reader {
     val context = LocalContext.current
     val (_, report) = LocalProblem.current
-    return Reader(message, navigate, chat) { uri ->
+    return Reader(message, navigate, chat, nexus) { uri ->
         onExternal()
         openOutside(context, uri, "the browser", report)
     }
@@ -122,6 +147,11 @@ internal fun MessageMarkdown(
             MarkdownBlocks(markdown.root, markdown, reader, style, if (reader.owner) 0.dp else 24.dp, endTime)
         }
     }
+}
+
+@Composable
+internal fun TodoText(document: MessageDocument, reader: Reader) {
+    MarkdownBlocks(document.root, document, reader, type.body, 0.dp, null)
 }
 
 @Composable
@@ -248,16 +278,12 @@ private fun Inline(node: Node, reader: Reader, modifier: Modifier = Modifier, st
         }
         fun literal(value: String) {
             var end = 0
-            for (match in bare.findAll(value)) {
-                val previous = value.getOrNull(match.range.first - 1)
-                if (previous != null && (previous.isLetterOrDigit() || previous in "_:/")) continue
-                var href = match.value.trimEnd('.', ',', ';', ':', '!', '?', '\'', '"', ']', '}', '”', '’')
-                while (href.endsWith(")") && href.count { it == ')' } > href.count { it == '(' }) href = href.dropLast(1)
+            forEachBareLink(value, reader.nexus != null) { start, href ->
                 val attachment = href.startsWith("attachment:", ignoreCase = true)
-                val action = reader.destination(if (attachment) "/f/" + href.substringAfter(':') else href) ?: continue
-                append(value.substring(end, match.range.first))
+                val action = reader.destination(href) ?: return@forEachBareLink
+                append(value.substring(end, start))
                 link(href, action) { append(if (attachment) "original file" else href) }
-                end = match.range.first + href.length
+                end = start + href.length
             }
             append(value.substring(end))
         }

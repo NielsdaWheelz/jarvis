@@ -9,33 +9,38 @@ markdown.block.ruler.before("paragraph", "end_empty_table_row", (state, line, en
   silent && state.parentType === "table" &&
   state.src.slice(state.bMarks[line] + state.tShift[line], state.eMarks[line]).trim() === "|",
   { alt: ["blockquote"] });
-// Keep even a rejected destination's label. Only destination() below can create a link.
+// Keep even a rejected destination's label. Only linkDestination() below can create a link.
 markdown.validateLink = () => true;
 const literalLinks = new MarkdownIt("zero").enable("link");
 literalLinks.validateLink = markdown.validateLink;
-function destination(raw) {
-  if (/[\\\u0000-\u0020]/.test(raw) || raw.startsWith("//") || !/^(?:https?:\/\/|\/)/i.test(raw)) return null;
+export function linkDestination(raw, { todo = false, nexusHref } = {}) {
+  if (!raw || /[\\\u0000-\u0020]/.test(raw) || raw.startsWith("//")) return null;
+  const attachment = /^attachment:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.exec(raw);
+  if (attachment) return "/f/" + attachment[1].toLowerCase();
+  if (!nexusHref && !/^(?:https?:\/\/|\/)/i.test(raw)) return null;
   let url;
-  try { url = new URL(raw, location.origin); } catch { return null; }
-  if (!url.hostname || url.username || url.password) return null;
+  try { url = new URL(raw, nexusHref || location.origin); } catch { return null; }
+  if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password) return null;
   if (url.origin !== location.origin) return url.href;
   if (raw.includes("#") || (raw.includes("?") && !url.search)) return null;
   const path = url.pathname + url.search;
   if (/^\/gmail\/attachments\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(path)) return url.href;
-  const route = address(raw);
-  return route && !["source", "table"].includes(route.kind) ? path : null;
+  const route = address(url.href);
+  if (!route || route.kind === "table" || (route.kind === "source" && !todo)) return null;
+  return route.kind === "memory" ? url.href : path;
 }
 
-const bare = /https?:\/\/[^\s<>]+|attachment:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|\/(?:(?:[mft]|artifacts|files|mail)\/[^\s<>]+|(?:artifacts|files|todos)(?![\w/]))/gi;
-function addPlainLinks(parent, value) {
+const bare = /https?:\/\/[^\s<>]+|attachment:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|\/(?:(?:[mft]|artifacts|files|mail|memory)\/[^\s<>]+|(?:artifacts|files|todos)(?![\w/]))/gi;
+const todoBare = new RegExp(bare.source + "|/[a-z0-9][^\\s<>]*", bare.flags);
+function addPlainLinks(parent, value, options) {
   let end = 0;
-  for (const match of value.matchAll(bare)) {
+  for (const match of value.matchAll(options?.nexusHref ? todoBare : bare)) {
     if (match.index && /[\w:/]/.test(value[match.index - 1])) continue;
     let target = match[0].replace(/[.,;:!?'”"’\]}]+$/, "");
     const opens = (target.match(/\(/g) || []).length, closes = (target.match(/\)/g) || []).length;
     for (let extra = closes - opens; extra > 0 && target.endsWith(")"); --extra) target = target.slice(0, -1);
-    const file = target.startsWith("attachment:");
-    const href = destination(file ? "/f/" + target.slice(11) : target);
+    const file = target.toLowerCase().startsWith("attachment:");
+    const href = linkDestination(target, options);
     if (!href) continue;
     const anchor = link(file ? "original file" : target, href);
     if (!href.startsWith("/")) { anchor.target = "_blank"; anchor.rel = "noopener noreferrer"; }
@@ -44,9 +49,9 @@ function addPlainLinks(parent, value) {
   }
   parent.append(value.slice(end));
 }
-export function linkedText(value) {
+export function linkedText(value, options) {
   const p = el("p", undefined, "prose");
-  inline(p, literalLinks.parseInline(value, {})[0].children, null, "");
+  inline(p, literalLinks.parseInline(value, {})[0].children, null, "", options);
   return p;
 }
 
@@ -90,7 +95,7 @@ export async function resolveTable(text, tables, route) {
   }) };
 }
 
-function inline(parent, tokens, m, prefix) {
+function inline(parent, tokens, m, prefix, options) {
   const stack = [parent];
   let linkDepth = 0;
   for (const [i, token] of tokens.entries()) {
@@ -105,7 +110,7 @@ function inline(parent, tokens, m, prefix) {
       const raw = token.attrGet("href");
       const slot = /^#source-([1-9][0-9]*)$/.exec(raw);
       const citation = slot && m?.role === "assistant" && Array.isArray(m.sources);
-      const href = slot ? null : destination(raw);
+      const href = slot ? null : linkDestination(raw, options);
       const node = href ? link(undefined, href) : el(citation ? "a" : "span");
       if (href && !href.startsWith("/")) { node.target = "_blank"; node.rel = "noopener noreferrer"; }
       current.append(node);
@@ -119,7 +124,7 @@ function inline(parent, tokens, m, prefix) {
       const node = el(token.tag);
       current.append(node);
       stack.push(node);
-    } else if (token.type === "text" && !linkDepth) addPlainLinks(current, token.content);
+    } else if (token.type === "text" && !linkDepth) addPlainLinks(current, token.content, options);
     else if (token.type === "code_inline") current.append(el("code", token.content));
     else if (token.type === "softbreak" || token.type === "hardbreak") current.append(el("br"));
     else if (token.type === "image") current.append(markdown.renderer.renderInlineAsText(token.children || [], markdown.options, {}));

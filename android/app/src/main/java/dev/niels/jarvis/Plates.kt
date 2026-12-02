@@ -541,7 +541,7 @@ private fun TablePlate(route: Route.Table, nav: Nav, api: HomeApi, reload: Pair<
 // the work
 
 internal data class Edition(
-    val ref: DiscussionRef.Artifact, val title: String, val description: String?, val change: String?,
+    val ref: HomeRef.Artifact, val title: String, val description: String?, val change: String?,
     val published: Instant?, val current: Boolean,
 ) {
     fun label(pin: String?, zone: ZoneId, spoken: Boolean = false) = listOfNotNull(
@@ -553,7 +553,7 @@ internal data class Edition(
 }
 
 internal data class Work(val historyDigest: String?, val editions: List<Edition>) {
-    fun pins(zone: ZoneId): Map<DiscussionRef.Artifact, String> {
+    fun pins(zone: ZoneId): Map<HomeRef.Artifact, String> {
         fun day(edition: Edition) = edition.published?.atZone(zone)?.toLocalDate()
         val counts = editions.groupingBy(::day).eachCount()
         if (counts.size == editions.size && null !in counts) return emptyMap()
@@ -575,7 +575,7 @@ internal suspend fun HomeApi.work(slug: String): Work? {
     val current = data.getString("current")
     return Work(data.historyDigest(), data.getJSONArray("editions").objects().map {
         val revision = it.getString("rev")
-        Edition(DiscussionRef.Artifact(slug, revision), it.getString("title"), it.string("description"),
+        Edition(HomeRef.Artifact(slug, revision), it.getString("title"), it.string("description"),
             it.string("change"), it.string("published_at")?.let(Instant::parse), revision == current)
     })
 }
@@ -614,15 +614,14 @@ private fun WorkPlate(route: Route.Artifact, nav: Nav, api: HomeApi, reload: Pai
     val pins = remember(work, zone) { work?.pins(zone).orEmpty() }
     val edition = work?.editions?.find { it.ref.revision == route.revision }
     val pin = edition?.ref?.route()
-    val path = edition?.ref?.let { "/api/artifacts/${it.slug}/${it.revision}/discussion" }
-    val discussion = remember(path) { ReadState<JSONObject>() }
-    if (path != null) discussion.load(path, reload) { api.read(path) }
-    val messageId = discussion.data?.string("message_id")?.takeIf(::canonicalUuid)
+    val path = edition?.ref?.let { "/api/artifacts/${it.slug}/${it.revision}/delivery" }
+    val delivery = remember(path) { ReadState<JSONObject>() }
+    if (path != null) delivery.load(path, reload) { api.read(path) }
+    val messageId = delivery.data?.string("message_id")?.takeIf(::canonicalUuid)
     val message = remember(messageId) { ReadState<JSONObject>() }
     if (messageId != null) message.load(messageId, reload) { api.read("/api/messages/$messageId")?.also { ChatMessage(it) } }
     Plate("work", edition?.title, LocalDismissPlate.current, keys = {
         if (edition != null && pin != null) {
-            SortButton(Sort.About, "write to jarvis about this edition", { nav.about(edition.ref) })
             SortButton(Sort.Exit, "open this edition in the browser", {
                 if (!nav.openInBrowser(pin)) problem("could not open the browser")
             })
@@ -641,7 +640,7 @@ private fun WorkPlate(route: Route.Artifact, nav: Nav, api: HomeApi, reload: Pai
                             Title(edition.title, pin)
                             edition.description?.let { BasicText(it, style = type.body) }
                             edition.change?.let { BasicText(it, style = type.row) }
-                            DeliveringMessage(discussion, messageId, message, nav)
+                            DeliveringMessage(delivery, messageId, message, nav)
                             if (work.editions.size > 1) BasicText("other editions", Modifier.padding(top = 12.dp).semantics { heading() }, type.caps)
                         }
                     }
@@ -656,8 +655,8 @@ private fun WorkPlate(route: Route.Artifact, nav: Nav, api: HomeApi, reload: Pai
 
 // the edition's chat message as one line: it follows to the message (shelf copy, work).
 @Composable
-private fun DeliveringMessage(discussion: ReadState<JSONObject>, id: String?, message: ReadState<JSONObject>, nav: Nav) {
-    val delivery = discussion.data
+private fun DeliveringMessage(delivery: ReadState<JSONObject>, id: String?, message: ReadState<JSONObject>, nav: Nav) {
+    val result = delivery.data
     val row = message.data
     @Composable fun line(words: String, retry: (() -> Unit)? = null) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         BasicText("message", style = type.caps)
@@ -665,9 +664,9 @@ private fun DeliveringMessage(discussion: ReadState<JSONObject>, id: String?, me
         if (retry != null) SortButton(Sort.Again, TryAgain, retry)
     }
     when {
-        discussion.received && delivery == null -> line("this edition is no longer published")
-        delivery == null -> discussion.error?.takeUnless { discussion.authorityLost }?.let {
-            line(it, discussion::retry.takeIf { discussion.retryable })
+        delivery.received && result == null -> line("this edition is no longer published")
+        result == null -> delivery.error?.takeUnless { delivery.authorityLost }?.let {
+            line(it, delivery::retry.takeIf { delivery.retryable })
         }
         id == null -> Unit
         message.received && row == null -> line("a reply · this message is no longer available")
@@ -692,9 +691,6 @@ private fun DeliveringMessage(discussion: ReadState<JSONObject>, id: String?, me
 }
 
 // a drive item: a file until it reads as a folder
-
-private val ReadState<JSONObject>.canAttachDriveFile: Boolean
-    get() = error == null && data?.opt("can_attach") == true
 
 @Composable
 private fun DrivePlate(route: Route.DriveFile, nav: Nav, api: HomeApi, reload: Pair<Int, Int>) {
@@ -727,8 +723,6 @@ private fun FolderPlate(route: Route.DriveFile, item: JSONObject, meta: ReadStat
     val exit = driveDestination(item.string("url"))
     val listing = rememberListing(api, "folder=${route.id}", reload, route.subject)
     Sheet("folder", name, keys = {
-        if (meta.canAttachDriveFile)
-            SortButton(Sort.About, "write to jarvis about this folder", { nav.about(DiscussionRef.DriveFile(route.subject, route.id, null)) })
         if (exit != null) SortButton(Sort.Exit, "open in drive", { openOutside(context, exit.first, "drive", problem) })
     }) {
         val trail = item.objects("trail")
@@ -817,12 +811,6 @@ private fun FilePlate(route: Route.DriveFile, item: JSONObject?, meta: ReadState
             if (missing) SortButton(Sort.Before, "show page 1", { page = 1 })
             else if (page > 1) SortButton(Sort.Before, "show page ${page - 1}", { page-- })
             if (!missing && page < pages) SortButton(Sort.After, "show page ${page + 1}", { page++ })
-        }
-        if (meta.canAttachDriveFile) {
-            val paged = pdf && pages > 1 && !missing
-            SortButton(Sort.About, if (paged) "write to jarvis about page $page" else "write to jarvis about this file", {
-                nav.about(DiscussionRef.DriveFile(route.subject, route.id, if (paged) page else null))
-            })
         }
         if (exit != null) SortButton(Sort.Exit, "open in ${exit.second}", { openOutside(context, exit.first, exit.second, problem) })
     }) {
@@ -961,7 +949,6 @@ private fun UploadPlate(route: Route.File, nav: Nav, api: HomeApi, reload: Pair<
     }
     Sheet("upload", name, keys = {
         if (keeps) SortButton(Sort.Save, "keep a copy", { destination.launch(name.orEmpty()) })
-        if (origin != null) SortButton(Sort.About, "write to jarvis about this file", { nav.about(DiscussionRef.File(route.id, null)) })
     }) {
         val failure = read.failure
         when {

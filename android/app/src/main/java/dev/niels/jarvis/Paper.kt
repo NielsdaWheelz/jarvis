@@ -246,7 +246,6 @@ internal sealed interface Mark {
     data object Owed : Mark
 
     /** §: the composer is bound to this. */
-    data object About : Mark
 
     /** a todo on hours: a still ring before its title, open or unfolded alike. */
     data object Todo : Mark
@@ -263,7 +262,6 @@ internal fun MarkGlyph(mark: Mark, line: TextStyle, modifier: Modifier = Modifie
     val glyph = line.copy(fontStyle = FontStyle.Normal, fontWeight = FontWeight(400))
     when (mark) {
         Mark.Owed -> BasicText("¶", silent, glyph.copy(color = inks.rubric))
-        Mark.About -> BasicText("§", silent, glyph.copy(color = inks.ink))
         Mark.Todo -> {
             val ink = inks.ink
             // the hours board's ring beside 17: 8 inside a 1.25 line, so 10.5 across its outer edge.
@@ -299,7 +297,7 @@ internal fun Hanging(mark: Mark, line: TextStyle, modifier: Modifier = Modifier,
     // a glyph alone in the margin reads small beside its line, so it hangs 2sp larger, in that size's own cut: 19
     // beside body, 17 beside a row. drawn marks are cut to their line already.
     val set = when (mark) {
-        Mark.Owed, Mark.About -> {
+        Mark.Owed -> {
             val size = line.fontSize.value.roundToInt() + 2
             line.copy(fontFamily = Literata.getValue(size), fontSize = size.sp)
         }

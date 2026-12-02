@@ -17,19 +17,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 /** one case per row of the spec's section 8. one sort, one meaning; no sort without its row. */
-internal enum class Sort { Send, Add, Remove, Clear, Undo, Exit, Again, Find, Save, Before, After, Hours, Conversation, Shelf, About, Pause, Resume }
+internal enum class Sort { Send, Add, Remove, Clear, Undo, Exit, Again, Find, Save, Before, After, Hours, Conversation, Shelf, Pause, Resume }
 
 /** a sort stands alone at 24dp (foot, index, plate keys) and at 20dp in a row of type. it never grows with font scale. */
 internal enum class SortSize(val side: Dp) { Alone(24.dp), InRow(20.dp) }
@@ -40,9 +35,9 @@ internal const val StemWidth = 1.75f
 
 /**
  * a sort's state is its stems' weight, in grid units: hair-thin when inert, a stem at rest, 2.2 pressed. hairs
- * never change. the §, being type, takes the matching font weight.
+ * never change.
  */
-internal enum class SortState(val stem: Float, val weight: Int) { Inert(HairWidth, 300), Rest(StemWidth, 400), Pressed(2.2f, 600) }
+internal enum class SortState(val stem: Float) { Inert(HairWidth), Rest(StemWidth), Pressed(2.2f) }
 
 private enum class Nib { Stem, Hair }
 
@@ -68,7 +63,6 @@ private val Paths: Map<Sort, List<Pair<Nib, Path>>> = Sort.entries.associateWith
         Sort.Hours -> listOf(Nib.Hair to "M4.25 12a7.75 7.75 0 1 0 15.5 0a7.75 7.75 0 1 0 -15.5 0", Nib.Stem to "M12 12l4.2-2.4")
         Sort.Conversation -> listOf(Nib.Stem to "M12 5.5 18.5 12 12 18.5 5.5 12Z")
         Sort.Shelf -> listOf(Nib.Stem to "M7.5 5.5V19M11.5 7.5V19", Nib.Hair to "M14.6 19 17.6 7", Nib.Hair to "M5 20.3h14")
-        Sort.About -> emptyList()
     }.map { (nib, path) -> nib to PathParser().parsePathString(path).toPath() }
 }
 
@@ -92,34 +86,19 @@ internal fun SortGlyph(
 // [filled] is the conversation's lozenge while anything is new, and nothing else: only [LeafSort] asks for it.
 @Composable
 private fun Drawing(sort: Sort, ink: Color, modifier: Modifier, size: SortSize, state: SortState, filled: Boolean) {
-    if (sort == Sort.About) {
-        val measurer = rememberTextMeasurer()
-        val face = with(LocalDensity.current) { 19.dp.toSp() }
-        // the wordmark is set in literata's 19 cut, the §'s own size; its tracking is the wordmark's alone.
-        val style = type.wordmark.copy(fontSize = face, fontWeight = FontWeight(state.weight), color = ink, letterSpacing = 0.sp)
-        Spacer(modifier.size(size.side).drawBehind {
-            val set = measurer.measure("§", style)
-            // the §'s ink runs from .156em below its baseline to .714em above, so its middle is .279em up.
-            drawText(set, topLeft = Offset(
-                (this.size.width - set.size.width) / 2,
-                this.size.height / 2 + .279f * face.toPx() - set.firstBaseline,
-            ))
-        })
-    } else {
-        val strokes = Paths.getValue(sort)
-        Spacer(modifier.size(size.side).drawBehind {
-            scale(this.size.width / 24f, pivot = Offset.Zero) {
-                for ((nib, path) in strokes) {
-                    if (filled) drawPath(path, ink)
-                    val width = when (nib) {
-                        Nib.Stem -> state.stem
-                        Nib.Hair -> HairWidth
-                    }
-                    drawPath(path, ink, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    val strokes = Paths.getValue(sort)
+    Spacer(modifier.size(size.side).drawBehind {
+        scale(this.size.width / 24f, pivot = Offset.Zero) {
+            for ((nib, path) in strokes) {
+                if (filled) drawPath(path, ink)
+                val width = when (nib) {
+                    Nib.Stem -> state.stem
+                    Nib.Hair -> HairWidth
                 }
+                drawPath(path, ink, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
-        })
-    }
+        }
+    })
 }
 
 /**

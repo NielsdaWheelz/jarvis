@@ -25,7 +25,7 @@ from jarvis.read_tools import ATTACHMENT_MAX_BYTES
 
 BODY_LIMIT = 90 * 1024 * 1024
 TEXT_LIMIT = 16 * 1024
-# A fully escaped 16 kib text and its typed reference fit in this envelope.
+# A fully escaped 16 kib text fits in this envelope.
 MESSAGE_PART_LIMIT = 128 * 1024
 FILE_LIMIT = 10
 _UPLOAD_LIMIT = "upload exceeds 90 mib"
@@ -77,7 +77,7 @@ class CompleteMultipartParser(MultiPartParser):
 @asynccontextmanager
 async def read_submission(
     request: Request, submission_id: UUID
-) -> AsyncGenerator[tuple[str, object, tuple[WebUpload, ...], OwnerControl | None]]:
+) -> AsyncGenerator[tuple[str, tuple[WebUpload, ...], OwnerControl | None]]:
     async def limited() -> AsyncGenerator[bytes]:
         size = 0
         async for chunk in request.stream():
@@ -143,11 +143,11 @@ async def read_submission(
                 ):
                     raise HTTPException(422, "invalid owner control")
                 control = kind
-                text, ref = control, None
+                text = control
             else:
-                text, ref = fields.get("text"), fields.get("ref")
+                text = fields.get("text")
                 if (
-                    set(fields) - {"text", "ref"}
+                    set(fields) != {"text"}
                     or not isinstance(text, str)
                     or "\0" in text
                     or (not text.strip() and not files)
@@ -166,7 +166,7 @@ async def read_submission(
             raise HTTPException(422, "invalid multipart message") from exc
         except ValueError as exc:
             raise HTTPException(422, "invalid message body") from exc
-        yield text, ref, uploads, control
+        yield text, uploads, control
     finally:
         if form is not None:
             await form.close()

@@ -115,7 +115,6 @@ async def check(url: str) -> None:
                 return await store.submit(
                     submission_id,
                     text,
-                    None,
                     (),
                     scope=owner.scope_id,
                     spool=Path("/nonexistent"),

@@ -67,7 +67,6 @@ internal class DraftFile(
 internal data class Draft(
     val id: String = UUID.randomUUID().toString(),
     val text: String = "",
-    val ref: DiscussionRef? = null,
     val files: List<DraftFile> = emptyList(),
     val held: Boolean = false,
 ) {
@@ -77,7 +76,7 @@ internal data class Draft(
 }
 
 internal class Drafts private constructor(private val context: Context) {
-    private val store = File(context.noBackupFilesDir, "draft")
+    private val store = File(context.noBackupFilesDir, "plain-draft")
     private val manifest = AtomicFile(File(store, "draft.json"))
     private val process = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val writes = Mutex()
@@ -125,22 +124,6 @@ internal class Drafts private constructor(private val context: Context) {
                     problem = null
                 } catch (_: IOException) {
                     problem = "could not save these words"
-                }
-            }
-        }
-    }
-
-    fun reference(ref: DiscussionRef?) {
-        process.launch {
-            ready.join()
-            writes.withLock {
-                val current = draft ?: return@withLock
-                if (locked || current.ref == ref) return@withLock
-                try {
-                    save(current.copy(ref = ref))
-                    problem = null
-                } catch (_: IOException) {
-                    problem = "could not save this reference"
                 }
             }
         }
@@ -336,7 +319,7 @@ internal class Drafts private constructor(private val context: Context) {
                                 problem = when (code) {
                                     400 -> "use the private home address to send."
                                     413 -> "message or files are too large."
-                                    else -> "check the message, files and reference."
+                                    else -> "check the message and files."
                                 }
                             }
                         }
@@ -452,7 +435,7 @@ internal class Drafts private constructor(private val context: Context) {
     }
 
     private fun encode(draft: Draft): RequestBody {
-        val json = JSONObject().put("text", draft.text).put("ref", draft.ref?.json() ?: JSONObject.NULL)
+        val json = JSONObject().put("text", draft.text)
         if (draft.files.isEmpty()) return json.toString().toRequestBody(Json)
         return MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("message", json.toString()).apply {
@@ -467,7 +450,6 @@ internal class Drafts private constructor(private val context: Context) {
         Draft(
             id = data.getString("id"),
             text = data.getString("text"),
-            ref = DiscussionRef.parse(data.optJSONObject("ref")),
             files = data.objects("files").map {
                 DraftFile(it.getInt("slot"), it.getString("name"), it.getLong("size"), it.string("sha256"), it.string("problem"))
             },
@@ -480,7 +462,7 @@ internal class Drafts private constructor(private val context: Context) {
     }
 
     private fun write(draft: Draft) {
-        val data = JSONObject().put("id", draft.id).put("text", draft.text).put("ref", draft.ref?.json())
+        val data = JSONObject().put("id", draft.id).put("text", draft.text)
             .put("held", draft.held).put("files", JSONArray().also { files ->
                 for (file in draft.files) {
                     files.put(JSONObject().put("slot", file.slot).put("name", file.name)

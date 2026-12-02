@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val initial = intent.data?.let(Routes::parse) ?: Route.Home
-        if (savedInstanceState == null && (initial is Route.Mail || intent.getBooleanExtra("chat", false))) {
+        if (savedInstanceState == null && (initial is Route.Mail || initial is Route.Memory || intent.getBooleanExtra("chat", false))) {
             destinations.trySend(intent)
         }
         val visits = ViewModelProvider(this)[HomeVisits::class.java]

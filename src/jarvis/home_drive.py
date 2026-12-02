@@ -45,7 +45,6 @@ class DriveGrant:
     subject: str
     generation: str
     access_token: str
-    can_attach: bool
 
 
 class _Origin(Protocol):
@@ -405,10 +404,9 @@ class DriveReader:
                 parent = ancestor.parent
             else:
                 path_partial = True
-        current = await self._check_grant(grant)
+        await self._check_grant(grant)
         return {
             **item.public(),
-            "can_attach": current.can_attach,
             "version": item.version,
             "preview": item.mimeType in _PREVIEWS
             and bool(item.capabilities and item.capabilities.canDownload),

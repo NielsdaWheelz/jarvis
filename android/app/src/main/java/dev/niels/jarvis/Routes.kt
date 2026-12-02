@@ -17,6 +17,7 @@ internal sealed interface Route {
     data object Artifacts : Route
     data object Todos : Route
     data object Files : Route
+    data class Memory(val store: String, val id: String) : Route
     data class Message(val id: String) : Route
     data class Source(val reply: String, val slot: Int) : Route
     data class Table(val message: String, val source: TableSource) : Route
@@ -54,6 +55,9 @@ internal object Routes {
         }
         val segments = path.removePrefix("/").split('/')
         val name = segments.getOrNull(1) ?: return null
+        if (segments.size == 3 && segments[0] == "memory" && query == null &&
+            name in setOf("source_record", "memory_log", "memory_summary") && uuid.matches(segments[2])
+        ) return Route.Memory(name, segments[2])
         if (segments[0] == "m" && segments.size >= 4 && uuid.matches(name) && query == null) {
             val position = segments[3]
             return when {
@@ -103,6 +107,7 @@ internal object Routes {
             Route.Todos -> appendPath("todos")
             Route.Artifacts -> appendPath("artifacts")
             Route.Files -> appendPath("files")
+            is Route.Memory -> appendPath("memory").appendPath(route.store).appendPath(route.id)
             is Route.Message -> appendPath("m").appendPath(route.id)
             is Route.Source -> appendPath("m").appendPath(route.reply).appendPath("source").appendPath(route.slot.toString())
             is Route.Table -> appendPath("m").appendPath(route.message).appendPath("table").appendPath(route.source.lines).appendPath(route.source.digest)
@@ -125,7 +130,7 @@ internal object Routes {
     }.build()
 
     fun openInBrowser(activity: Activity, route: Route): Boolean {
-        if (route !is Route.Mail && !(route is Route.Artifact && route.revision != null)) return false
+        if (route !is Route.Mail && route !is Route.Memory && !(route is Route.Artifact && route.revision != null)) return false
         val destination = url(route)
         if (parse(destination) != route) return false
         val browser = BrowserSelector.select(activity) { it.useCustomTab } ?: return false
@@ -178,7 +183,7 @@ internal class Trail private constructor(routes: List<Route>) {
             Route.Home, Route.Todos, Route.Artifacts -> listOf(route)
             is Route.Source -> listOf(Route.Home, Route.Message(route.reply), route)
             is Route.Table -> listOf(Route.Home, Route.Message(route.message), route)
-            is Route.Mail -> listOf(Route.Home)
+            is Route.Mail, is Route.Memory -> listOf(Route.Home)
             is Route.Todo -> listOf(Route.Todos, route)
             Route.Files, is Route.Artifact, is Route.DriveFile, is Route.File -> listOf(Route.Artifacts, route)
             is Route.Message -> listOf(Route.Home, route)

@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, cast
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from llm_tools import canonical_json_bytes
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -22,6 +22,9 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
+from universal_memory import MemoryStore
+from universal_memory.policy import CURSOR_CHARACTERS
+from universal_memory.types import Store
 
 from jarvis._stream import read_body
 from jarvis.antigravity_personal import PermissionChoiceConflict, Permissions
@@ -31,6 +34,7 @@ from jarvis.connectors import GoogleCredentialDefect
 from jarvis.db import agy_chat_turn, message
 from jarvis.home_drive import DriveReader, mount_drive
 from jarvis.home_gmail import mount_gmail_files
+from jarvis.home_memory import memory_page
 from jarvis.home_pages import (
     HOME_ORIGIN,
     PAGE_CSP,
@@ -39,7 +43,7 @@ from jarvis.home_pages import (
     HomePages,
 )
 from jarvis.home_reads import (
-    artifact_discussion,
+    artifact_delivery,
     clear_shown,
     conversation_attention,
     conversation_page,
@@ -47,7 +51,6 @@ from jarvis.home_reads import (
     record_shown,
     shown_totals,
     source_slot,
-    todo_results,
     visible_messages,
 )
 from jarvis.home_uploads import attachment_response, read_submission
@@ -55,7 +58,6 @@ from jarvis.mail_editor import MailEditor
 from jarvis.mail_editor_http import build_mail_editor_router
 from jarvis.messages import (
     IngressUnavailable,
-    InvalidReference,
     OwnerControl,
     SubmissionConflict,
 )
@@ -71,6 +73,7 @@ from jarvis.phone import (
 )
 from jarvis.presence import Presence
 from jarvis.work import WorkRequestError, WorkStore
+from jarvis.work_tools import WorkCheckInput
 from jarvis.workspace_consent import WorkspaceApprovals
 from jarvis.workspace_enrollment import WorkspaceEnrollment
 from jarvis.workspace_reads import WorkspaceReads
@@ -88,7 +91,6 @@ class Submit(Protocol):
         self,
         submission_id: UUID,
         text: str,
-        ref: object,
         uploads: tuple[WebUpload, ...],
         *,
         control: OwnerControl | None = None,
@@ -107,14 +109,13 @@ class _ShownClear(BaseModel):
     through: CanonicalUUID
 
 
-class _WorkGesture(BaseModel):
+class _HabitCheck(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     command_id: CanonicalUUID
-    operation: Literal["complete", "reopen", "set_check", "undo"]
-    date: CivilDate | None = None
-    checked: bool | None = None
-    original_command_id: CanonicalUUID | None = None
+    operation: Literal["set_check"]
+    date: CivilDate
+    checked: bool
 
 
 class _FilingGuards(BaseModel):
@@ -160,6 +161,7 @@ def create_home_app(
     pages: Path,
     phone: PhoneSlot,
     presence: Presence,
+    memory: MemoryStore | None = None,
     drive_reader: DriveReader | None = None,
     mail_editor: MailEditor | None = None,
     source_enrollment: Callable[[], WorkspaceEnrollment | None] | None = None,
@@ -198,13 +200,19 @@ def create_home_app(
                 "/api/workspace/approvals",
                 "/api/home",
                 "/api/artifacts",
+                "/api/todos",
                 "/api/shown",
                 "/api/shown/clear",
             }
             or request.url.path.startswith(
-                ("/api/messages/", "/api/submissions/", "/api/artifacts/")
+                (
+                    "/api/messages/",
+                    "/api/submissions/",
+                    "/api/artifacts/",
+                    "/api/todos/",
+                )
             )
-        ) and request.headers.getlist("x-jarvis-viewer-contract") != ["one-main-v3"]:
+        ) and request.headers.getlist("x-jarvis-viewer-contract") != ["one-main-v4"]:
             response = JSONResponse(
                 {"detail": "reload the jarvis viewer or update the android app"},
                 status_code=426,
@@ -243,12 +251,11 @@ def create_home_app(
         try:
             async with read_submission(request, submission_id) as (
                 body,
-                raw_ref,
                 uploads,
                 control,
             ):
                 identifier, created = await submit(
-                    submission_id, body, raw_ref, uploads, control=control
+                    submission_id, body, uploads, control=control
                 )
         except IngressUnavailable as exc:
             raise HTTPException(503, "jarvis is offline") from exc
@@ -256,10 +263,6 @@ def create_home_app(
             raise HTTPException(413, "unfiled upload space is full") from exc
         except SubmissionConflict as exc:
             raise HTTPException(409, "submission id was already used") from exc
-        except InvalidReference as exc:
-            raise HTTPException(422, "invalid reference") from exc
-        except WorkRequestError as exc:
-            raise HTTPException(exc.status, exc.code) from None
         response.status_code = 201 if created else 200
         async with database.connect() as conn:
             return await receipt(conn, identifier)
@@ -549,59 +552,46 @@ def create_home_app(
         except WorkRequestError as exc:
             raise HTTPException(exc.status, exc.code) from None
 
-    async def todo(identifier: UUID) -> dict[str, Any]:
+    async def todo(
+        identifier: UUID,
+        text_cursor: str | None = None,
+        links_cursor: str | None = None,
+    ) -> dict[str, Any]:
+        if text_cursor is not None and links_cursor is not None:
+            raise HTTPException(422, "one continuation at a time")
         try:
-            result = await work.get(identifier)
+            result = await work.get(identifier, cursor=text_cursor or links_cursor)
         except WorkRequestError as exc:
             raise HTTPException(exc.status, exc.code) from None
         return result.model_dump(mode="json")
 
-    async def work_gesture(identifier: UUID, request: Request) -> dict[str, object]:
+    async def set_habit_check(identifier: UUID, request: Request) -> dict[str, object]:
         body = await read_body(
-            request.stream(), 2048, HTTPException(422, "invalid_work_gesture")
+            request.stream(), 2048, HTTPException(422, "invalid_habit_check")
         )
         try:
-            gesture = _WorkGesture.model_validate_json(body)
+            gesture = _HabitCheck.model_validate_json(body)
         except ValidationError:
-            raise HTTPException(422, "invalid_work_gesture") from None
-        required = {
-            "complete": ("date",),
-            "reopen": (),
-            "set_check": ("date", "checked"),
-            "undo": ("original_command_id",),
-        }[gesture.operation]
-        supplied = gesture.model_fields_set - {"command_id", "operation"}
-        if supplied != set(required) or any(
-            getattr(gesture, field) is None for field in required
-        ):
-            raise HTTPException(422, "invalid_work_gesture")
+            raise HTTPException(422, "invalid_habit_check") from None
         try:
-            return await work.quick(
+            return await work.set_check(
                 gesture.command_id,
-                gesture.operation,
-                identifier,
-                day=gesture.date,
-                checked=gesture.checked,
-                original_command_id=gesture.original_command_id,
+                WorkCheckInput(
+                    id=str(identifier), date=gesture.date, checked=gesture.checked
+                ),
             )
         except WorkRequestError as exc:
             raise HTTPException(exc.status, exc.code) from None
 
-    async def results(identifier: UUID, before: str | None = None) -> dict[str, Any]:
-        async with database.connect() as conn:
-            try:
-                page = await todo_results(conn, scope, identifier, before)
-            except ValueError as exc:
-                raise HTTPException(422, "invalid cursor") from exc
-        if page is None:
-            try:
-                available = await work.item_available(identifier)
-            except WorkRequestError as exc:
-                raise HTTPException(exc.status, exc.code) from None
-            if not available:
-                raise HTTPException(404)
-            return {"items": [], "next_before": None}
-        return page
+    async def open_memory(
+        store: Store,
+        identifier: UUID,
+        event: bool = False,
+        cursor: Annotated[str | None, Query(max_length=CURSOR_CHARACTERS)] = None,
+    ) -> HTMLResponse:
+        return await memory_page(
+            memory, store, identifier, event=event, cursor=cursor, csp=_SHELL_CSP
+        )
 
     async def phone_registration(request: Request) -> JSONResponse:
         if request.method == "GET":
@@ -653,13 +643,13 @@ def create_home_app(
             raise HTTPException(404)
         return {**item, "timezone": owner_timezone}
 
-    async def discussion(slug: str, rev: str) -> dict[str, UUID | None]:
+    async def delivery(slug: str, rev: str) -> dict[str, UUID | None]:
         snapshot = await run_in_threadpool(catalog.snapshot)
         ref = snapshot.view(slug, rev)
         if ref is None:
             raise HTTPException(404)
         async with database.connect() as conn:
-            return {"message_id": await artifact_discussion(conn, scope, ref)}
+            return {"message_id": await artifact_delivery(conn, scope, ref)}
 
     async def content(slug: str, rev: str) -> Response:
         body = await run_in_threadpool(catalog.content, slug, rev)
@@ -725,9 +715,8 @@ def create_home_app(
     )
     app.add_api_route("/api/todos", todo_list, methods=["GET"])
     app.add_api_route("/api/todos/{identifier}", todo, methods=["GET"])
-    app.add_api_route("/api/todos/{identifier}/results", results, methods=["GET"])
     app.add_api_route(
-        "/api/todos/{identifier}/commands", work_gesture, methods=["POST"]
+        "/api/todos/{identifier}/commands", set_habit_check, methods=["POST"]
     )
     app.add_api_route(
         "/api/drive/origin/{identifier}/content", file, methods=["GET", "HEAD"]
@@ -738,9 +727,7 @@ def create_home_app(
     app.add_api_route(_PHONE_ROUTE, phone_registration, methods=["GET", "PUT"])
     app.add_api_route("/api/artifacts", artifacts, methods=["GET"])
     app.add_api_route("/api/artifacts/{slug}", artifact, methods=["GET"])
-    app.add_api_route(
-        "/api/artifacts/{slug}/{rev}/discussion", discussion, methods=["GET"]
-    )
+    app.add_api_route("/api/artifacts/{slug}/{rev}/delivery", delivery, methods=["GET"])
     app.add_api_route("/content/{slug}/{rev}", content, methods=["GET"])
     app.add_api_route("/mail/{message_id}/revision/{action_id}", shell, methods=["GET"])
     app.add_api_route(
@@ -749,6 +736,7 @@ def create_home_app(
     app.add_api_route("/", shell, methods=["GET"])
     app.add_api_route("/t/{identifier}", shell, methods=["GET"])
     app.add_api_route("/m/{identifier}", shell, methods=["GET"])
+    app.add_api_route("/memory/{store}/{identifier}", open_memory, methods=["GET"])
     app.add_api_route("/m/{identifier}/source/{slot}", shell, methods=["GET"])
     app.add_api_route("/m/{identifier}/table/{lines}/{digest}", shell, methods=["GET"])
     app.add_api_route("/f/{identifier}", shell, methods=["GET"])

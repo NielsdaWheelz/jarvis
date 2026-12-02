@@ -37,17 +37,17 @@ function label(ref) {
 }
 const mobile = matchMedia("(max-width:720px)");
 const presence = bindPresence({
-  request,
+  request, findReceipt,
   receiptPending: () => Boolean(activeSend) || draft.uncertain,
   openOwed(href) {
     if (address(href)?.kind === "message") navigate(href);
   },
   keep: (change, quiet) => page.keep(change, quiet),
 });
-const draftKey = "jarvis.home.draft";
+const draftKey = "jarvis.home.plain-draft";
 let reloadReading = null;
 let chatReturn = null;
-const newDraft = () => ({ id: null, text: "", ref: null, files: [], uncertain: false });
+const newDraft = () => ({ id: null, text: "", files: [], uncertain: false });
 let draft = JSON.parse(sessionStorage.getItem(draftKey) || "null") || newDraft();
 let armed = null,
   activeSend = null,
@@ -158,8 +158,8 @@ function setPanel() {
   attention.update();
 }
 mobile.addEventListener("change", setPanel);
-function openSidebar(origin, keepPresentation = false) {
-  if (!keepPresentation) armed = null;
+function openSidebar(origin) {
+  armed = null;
   if (mobile.matches && !history.state?.panel) {
     todos.remember(origin);
     files.remember(origin);
@@ -188,10 +188,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.isComposing) return;
   if (dragDepth) clearDrag();
   else if (!$("discard-choice").hidden) $("keep").click();
-  else if (!$("draft-choice").hidden) {
-    $("draft-choice").hidden = true;
-    $("message").focus({ preventScroll: true });
-  } else if (mobile.matches && history.state?.panel) closeSidebar();
+  else if (mobile.matches && history.state?.panel) closeSidebar();
 });
 function canStage() {
   return !activeSend && (!draft.uncertain || receiptMissing) && $("discard-choice").hidden;
@@ -214,9 +211,6 @@ function updateComposer(rows) {
   $("composer").toggleAttribute("data-sending", Boolean(activeSend));
   $("composer").toggleAttribute("data-held", draft.uncertain && !activeSend);
   $("files").disabled = !canStage();
-  $("context").hidden = !draft.ref;
-  $("ref-label").textContent = draft.ref ? "about · " + (draft.refLabel || label(draft.ref)) : "";
-  $("remove-ref").hidden = !editable;
   for (const control of $("file-list").querySelectorAll("button")) {
     const restore = control.dataset.reselect !== undefined;
     control.hidden = !editable && !(restore && canStage());
@@ -230,12 +224,6 @@ function updateComposer(rows) {
   $("discard").disabled = selections.length > 0;
   fitMessage();
 }
-$("remove-ref").onclick = () => {
-  draft.ref = null;
-  delete draft.refLabel;
-  save();
-  updateComposer();
-};
 function showFiles() {
   const rows = draft.files.map((entry, index) => {
     const row = el("div", undefined, "draft-file");
@@ -423,43 +411,9 @@ for (const kind of ["dragover", "drop"]) document.addEventListener(kind, (e) => 
 });
 window.addEventListener("dragend", clearDrag);
 window.addEventListener("blur", clearDrag);
-function discuss(ref, title, origin) {
-  const blocked = activeSend || draft.uncertain;
-  openSidebar(origin, blocked);
-  if (blocked) {
-    $("file-problem").textContent = "settle the earlier message first.";
-    return;
-  }
-  const choice = $("draft-choice");
-  choice.hidden = true;
-  const use = () => {
-    draft.ref = ref;
-    draft.refLabel = title || label(ref);
-    save();
-    updateComposer();
-    choice.hidden = true;
-    $("message").focus({ preventScroll: true });
-  };
-  if (
-    !draft.ref ||
-    (objectPath(draft.ref) === objectPath(ref) && draft.ref.action_id === ref.action_id)
-  )
-    return use();
-  const keep = button("keep draft", () => {
-    choice.hidden = true;
-    $("message").focus({ preventScroll: true });
-  });
-  choice.replaceChildren(
-    "change the reference to " + (title || label(ref)) + "? ",
-    keep,
-    button("use this item", use),
-  );
-  choice.hidden = false;
-  keep.focus({ preventScroll: true });
-}
 async function request(path, { allowServerError = false, ...options } = {}) {
   const headers = new Headers(options.headers);
-  headers.set("X-Jarvis-Viewer-Contract", "one-main-v3");
+  headers.set("X-Jarvis-Viewer-Contract", "one-main-v4");
   const response = await fetch(path, { redirect: "manual", cache: "no-store", ...options, headers });
   if (response.type === "opaqueredirect" || [401, 403].includes(response.status)) {
     if (!loginRequired) {
@@ -539,7 +493,7 @@ function resetDraft() {
   picker.replaceWith(fresh);
   $("file-problem").textContent = "";
   $("receipt").textContent = "";
-  $("discard-choice").hidden = $("draft-choice").hidden = true;
+  $("discard-choice").hidden = true;
   $("compose-actions").hidden = false;
   showFiles();
 }
@@ -640,7 +594,6 @@ $("composer").onsubmit = async (event) => {
   draft.uncertain = true;
   receiptMissing = false;
   save();
-  $("draft-choice").hidden = true;
   $("file-problem").textContent = "";
   caption("");
   updateComposer();
@@ -655,7 +608,7 @@ $("composer").onsubmit = async (event) => {
   try {
     if (retry) receipt = await findReceipt(id, flight.signal);
     if (receipt) return;
-    const descriptor = JSON.stringify({ text: draft.text, ref: draft.ref });
+    const descriptor = JSON.stringify({ text: draft.text });
     const options = { method: "PUT", signal: flight.signal };
     if (draft.files.length) {
       const form = new FormData();
@@ -680,7 +633,7 @@ $("composer").onsubmit = async (event) => {
       if (!retry) releaseSubmission();
       $("file-problem").textContent = response.status === 400 ? "use the private home address to send."
         : response.status === 413 ? "message or files are too large."
-        : "check the message, files and reference.";
+        : "check the message and files.";
       caption(retry ? "checking whether your message arrived…" : "");
     } else throw new Error("send unavailable");
   } catch (error) {
@@ -1287,14 +1240,14 @@ function navigate(path, { origin, canvasSelection = path, filesSelector, replace
   startRoute();
 }
 const inspection = bindInspection({ object: $("object"), request, time, restore: restoreChatReturn, restoring: () => Boolean(chatReturn), refresh, changeState });
-const files = bindFiles({ $, navigate, changeState, request, time, attach: discuss });
+const files = bindFiles({ $, navigate, changeState, request, time });
 const todos = bindTodos({
-  $, read, request, changeState, discuss, objectPath, time, refresh,
+  $, read, request, changeState, time, refresh,
   generation: () => routeVersion,
   reading: () => history.state?.canvasSelection === "/todos" && !isDetail(location.pathname) &&
     !(mobile.matches && history.state.panel) && displayed === "/todos",
 });
-const artifacts = bindArtifacts({ $, read, refresh, objectPath, changeState, empty, discuss });
+const artifacts = bindArtifacts({ $, read, refresh, objectPath, changeState, empty });
 $("files-return").onclick = () => history.back();
 $("todo-return").onclick = () => {
   if (history.state.hasOrigin) history.back();
@@ -1316,7 +1269,8 @@ document.addEventListener("click", (e) => {
     e.button !== 0
   )
     return;
-  if (!address(a.getAttribute("href"))) return;
+  const route = address(a.getAttribute("href"));
+  if (!route) return;
   e.preventDefault();
   if (a.id === "artifact-return" && history.state.artifactBack) history.back();
   else navigate(a.pathname + a.search, { origin: a, replace: a.hasAttribute("data-file-page") });
@@ -1376,7 +1330,6 @@ function startRoute(previousEntry, filePage = false) {
   const saved = history.state.chatReturn;
   chatReturn = saved && saved.fromEntry === previousEntry
     ? { ...saved, focus: document.activeElement } : null;
-  $("draft-choice").hidden = true;
   $("message-unavailable").hidden = true;
   selectedMessage = null;
   document.querySelector(".selected")?.classList.remove("selected");

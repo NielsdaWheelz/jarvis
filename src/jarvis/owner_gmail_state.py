@@ -108,7 +108,6 @@ def owner_drive_reader(
             current.subject,
             str(current.grant_id),
             token.access_token,
-            can_attach=selected is not None,
         )
 
     key = settings.connector_encryption_secret.get_secret_value().encode()

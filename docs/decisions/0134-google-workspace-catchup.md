@@ -21,6 +21,11 @@ for a selected gmail attachment, an owner can also grant `gmail.readonly` to the
 
 ## product
 
+on the personal codex account, a gmail arrival opens the ordinary main turn
+on `gpt-6.2-sol` at medium effort. other personal main turns use
+`gpt-6.2-astra` at max effort. the host selects from the source of the
+waking event. each turn has main's tools and authority.
+
 every distinct event starts its own main turn with the same tools and standing authority. the ai decides what the event means, whether and how to act, and whether and how to respond. only sending email or creating, editing or deleting a calendar event involving another person requires the owner’s input on that action.
 
 this decision supersedes event batching, steering into active main, interactive google choices and route-dependent main authority in adrs 0086, 0107, 0111 and 0132. adr 0133 still governs each owner-operated send. the enrolled agent may edit drafts where google exposes that operation. historical effect and read receipts keep their original contracts.

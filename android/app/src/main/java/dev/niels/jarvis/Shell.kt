@@ -110,6 +110,7 @@ internal class Talk(private val trail: Trail, entered: MutableState<String?>, go
     var goTo by goTo
     var nextNew by mutableIntStateOf(0)
     var sent by mutableIntStateOf(0)
+    var armed by mutableStateOf<Int?>(null)
 }
 
 internal val LocalTodoReads = staticCompositionLocalOf<TodoReads> { error("no todo reads") }

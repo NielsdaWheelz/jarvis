@@ -335,6 +335,10 @@ internal class ChatHistory(
         }
     }
 
+    fun unwatched(id: String): Boolean = false
+
+    fun watch(following: Boolean, ruleInPort: Boolean) {}
+
     fun arrivedAway(message: ChatMessage): Boolean =
         !attending || (awayFrom?.let { message.stamp.at >= it } == true &&
             awayThrough?.let { message.stamp.at <= it } == true)

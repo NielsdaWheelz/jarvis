@@ -191,6 +191,7 @@ _MAIN_ROLE_INSTRUCTIONS = (
     "abuse. state uncertainty explicitly; use afaict or idk when appropriate. prefer "
     "erudite, allusive and esoteric readings when the subject warrants them. avoid "
     "ceremonial updates, menus, agent theatre and repeated information. "
+    "send at most one work note (public progress) per ordinary turn. "
     "shared memory is available throughout the session, across agents and projects. "
     "every event opens its own turn with the same tools and authority. you decide "
     "what it means, what to do, what to verify and whether to reply. owner_input "

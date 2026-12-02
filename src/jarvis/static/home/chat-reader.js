@@ -156,7 +156,7 @@ export function showTableControls() {
   document.querySelectorAll(".chat-table").forEach(sizeTable);
 }
 
-export function renderMarkdown(m, parsed, selected = null) {
+export function renderMarkdown(m, parsed, selected, keep) {
   const root = el("div", undefined, "chat-markdown");
   const stack = [root];
   const start = selected?.start ?? 0, end = selected?.end ?? parsed.tokens.length;
@@ -177,7 +177,7 @@ export function renderMarkdown(m, parsed, selected = null) {
         anchor.dataset.readerAnchor = "table-" + number;
         source.digest.then(hash => {
           anchor.href = tablePath(m.id, source.lines, hash);
-          sizeTable(box);
+          if (box.isConnected) keep(() => sizeTable(box));
         });
         box.append(anchor);
       }

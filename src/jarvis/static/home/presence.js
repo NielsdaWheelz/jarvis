@@ -126,7 +126,7 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
       const prior = el("span", words.textContent, "presence-prior");
       prior.setAttribute("aria-hidden", "true");
       words.after(prior);
-      fade(prior, 1, 0, 140).onfinish = () => prior.remove();
+      fade(prior, 1, 0, 140).onfinish = () => keep(() => prior.remove(), true);
       crossing?.cancel();
       crossing = fade(words, 0, 1, 220);
     }
@@ -277,23 +277,7 @@ export function bindPresence({ request, openOwed, keep, receiptPending }) {
   function chatChecked(readSnapshot, reply, arriving) {
     if (!readSnapshot || readSnapshot !== snapshot || readSnapshot.you || receipt || tail.hidden) return;
     tailFailures = 0;
-    if (reply && arriving && !document.hidden) keep(() => {
-      const reader = reply.reader;
-      const previous = el("p", words.textContent, "presence-previous");
-      previous.setAttribute("aria-hidden", "true");
-      reader.classList.add("presence-handoff");
-      for (const child of reader.children) {
-        const fadeIn = fade(child, 0, 1, 280);
-        fadeIn.onfinish = () => fadeIn.cancel();
-      }
-      reader.append(previous);
-      fade(previous, 1, 0, 160).onfinish = () => {
-        previous.remove();
-        reader.classList.remove("presence-handoff");
-      };
-      tail.hidden = true;
-    });
-    else if (document.hidden) keep(() => { tail.hidden = true; });
+    if ((reply && arriving) || document.hidden) keep(() => { tail.hidden = true; });
     else if (!exit) {
       exit = reply ? fade(caption, 1, 0, 160) : fade(tail, 1, 0, 200);
       exit.onfinish = () => {

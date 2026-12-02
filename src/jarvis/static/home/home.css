@@ -1094,11 +1094,9 @@ a {
 
 #message-unavailable { margin: .65rem 1.2rem; }
 #presence-tail[data-stale] time { opacity: .55; }
-.presence-caption, .presence-previous {
+.presence-caption {
   color: var(--muted);
   font: italic 1.14rem/1.32 var(--display);
-}
-.presence-caption {
   display: flex;
   align-items: baseline;
   position: relative;
@@ -1110,14 +1108,12 @@ a {
   height: .8em;
   margin-inline-end: .12rem;
 }
-.presence-prior, .presence-previous {
+.presence-prior {
   position: absolute;
   inset-block-start: 0;
+  inset-inline-start: .94rem;
   pointer-events: none;
 }
-.presence-prior { inset-inline-start: .94rem; }
-.presence-handoff { position: relative; }
-.presence-handoff > .presence-previous { inset-inline-start: .94rem; margin: 0; }
 
 @keyframes owner-beat-a {
   0% { transform: scale(1); animation-timing-function: cubic-bezier(.2,0,0,1); }

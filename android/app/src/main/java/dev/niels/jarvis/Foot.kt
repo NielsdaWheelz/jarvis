@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -60,6 +61,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isEditable
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -119,7 +121,10 @@ internal fun Foot(
     fun submit() {
         if (!ready || history.latest.authorityLost || confirmDiscard || asking != null || plateOpen) return
         field.requestFocus()
-        if (drafts.send(words, api, history, talk.recordShownOnSend)) talk.sent++
+        drafts.send(words, api, history) {
+            talk.armed = history.crossing
+            talk.recordShownOnSend()
+        }
     }
 
     LaunchedEffect(input, draft?.id) {
@@ -281,6 +286,7 @@ internal fun Foot(
                                 WordButton("keep", ::keepWords)
                                 WordButton("discard", {
                                     confirmDiscard = false
+                                    talk.armed = null
                                     drafts.discard()
                                     field.requestFocus()
                                 })
@@ -324,7 +330,15 @@ internal fun Foot(
                                 maxLines = 6, overflow = TextOverflow.Ellipsis,
                             )
                         } else BasicTextField(
-                            state = input, readOnly = drafts.locked,
+                            state = input, readOnly = held,
+                            // keep the IME session during a send while the held words reject edits.
+                            inputTransformation = remember(drafts, talk) {
+                                InputTransformation {
+                                    if (changes.changeCount > 0) {
+                                        if (drafts.locked) revertAllChanges() else talk.interruptCrossing()
+                                    }
+                                }
+                            },
                             textStyle = if (sending) hand.copy(color = inks.faded) else hand,
                             cursorBrush = SolidColor(if (drafts.locked) Color.Transparent else hand.color),
                             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
@@ -332,8 +346,10 @@ internal fun Foot(
                                 .onFocusChanged { fieldFocused = it.isFocused }
                                 .semantics {
                                     contentDescription = "to jarvis"
-                                    if (sending) stateDescription = "sending"
-                                    else if (held) stateDescription = "not confirmed"
+                                    if (sending) {
+                                        isEditable = false
+                                        stateDescription = "sending"
+                                    } else if (held) stateDescription = "not confirmed"
                                 }
                                 .then(if (drafts.locked) Modifier else Modifier.contentReceiver { content ->
                                     val uris = mutableListOf<android.net.Uri>()

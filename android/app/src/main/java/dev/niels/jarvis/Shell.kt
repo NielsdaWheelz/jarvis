@@ -18,6 +18,8 @@ import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,6 +71,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -102,14 +108,28 @@ internal class Nav(
     fun follow(route: Route, name: String? = null) = open(route, name)
 }
 
-internal class Talk(private val trail: Trail, entered: MutableState<String?>, goTo: MutableState<String?>) {
+internal class Talk(private val trail: Trail, entered: MutableState<String?>, private val destination: MutableState<String?>) {
     var entered by entered
     val bracketed get() = (trail.top as? Route.Message)?.id
     var onScreen by mutableStateOf(emptySet<String>())
     var recordShownOnSend: () -> Unit = {}
-    var goTo by goTo
-    var nextNew by mutableIntStateOf(0)
-    var sent by mutableIntStateOf(0)
+    var interruptCrossing: () -> Unit = {}
+    var armed by mutableStateOf<Int?>(null)
+
+    var goTo: String?
+        get() = destination.value
+        set(value) {
+            if (value != null) armed = null
+            destination.value = value
+        }
+
+    private val next = mutableIntStateOf(0)
+    var nextNew: Int
+        get() = next.intValue
+        set(value) {
+            armed = null
+            next.intValue = value
+        }
 }
 
 internal val LocalTodoReads = staticCompositionLocalOf<TodoReads> { error("no todo reads") }
@@ -351,7 +371,16 @@ internal fun Shell(
                     val budget = (maxHeight - keyboard) * .4f
                     val keyboardUp = WindowInsets.isImeVisible || WindowInsets.imeAnimationTarget.getBottom(density) > 0
                     CompositionLocalProvider(LocalOwed provides owed, LocalFootBudget provides budget) {
-                        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+                        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+                            .pointerInput(talk) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    talk.interruptCrossing()
+                                }
+                            }.onPreviewKeyEvent {
+                                if (it.type == KeyEventType.KeyDown) talk.interruptCrossing()
+                                false
+                            }) {
                             Head(presence, page,
                                 showIndex = !keyboardUp && !plateOpen && history.latest.failure !is ViewerUpdateRequired,
                                 onPage = ::leaf, onAdvance = { talk.nextNew++ })
@@ -457,7 +486,7 @@ private fun Head(presence: Presence, page: Page, showIndex: Boolean, onPage: (Pa
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (showIndex) {
-                val new = LocalHistory.current.newTotal
+                val new = LocalHistory.current.serverNewTotal
                 val onConversation = page == Page.Conversation
                 LeafSort(Sort.Hours, "hours", page == Page.Hours, { if (page != Page.Hours) onPage(Page.Hours) })
                 LeafSort(

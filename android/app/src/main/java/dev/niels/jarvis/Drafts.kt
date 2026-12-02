@@ -420,7 +420,9 @@ internal class Drafts private constructor(private val context: Context) {
                     reclaim(reset)
                 }
                 Snapshot.withMutableSnapshot {
-                    publish(reset)
+                    // Clear the accepted words without restarting the focused input connection.
+                    input.edit { replace(0, length, "") }
+                    draft = reset
                     problem = null
                     sendingSince = null
                     history.accept(receipt.message)

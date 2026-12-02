@@ -37,12 +37,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
@@ -252,19 +248,9 @@ internal sealed interface Mark {
     /** §: the composer is bound to this. */
     data object About : Mark
 
-    /**
-     * 0125's lozenge beside a tracked reply. [wet] 1 is new, filled in ink; 0 is seen, hollow in faded; between,
-     * it dries; past either end it holds there, so a spring that overshoots draws the end. the caller moves it,
-     * as it holds it sticky beside a tall reply.
-     */
-    data class New(val wet: Float) : Mark
-
     /** a todo on hours: a still ring before its title, open or unfolded alike. */
     data object Todo : Mark
 }
-
-// 0125's lozenge, on an 11 grid.
-private val Lozenge = PathParser().parsePathString("M5.5 1 10 5.5 5.5 10 1 5.5Z").toPath()
 
 /**
  * [mark] set in [line], silent: its meaning is spoken in words by its caller. a glyph mark is the line's
@@ -278,17 +264,6 @@ internal fun MarkGlyph(mark: Mark, line: TextStyle, modifier: Modifier = Modifie
     when (mark) {
         Mark.Owed -> BasicText("¶", silent, glyph.copy(color = inks.rubric))
         Mark.About -> BasicText("§", silent, glyph.copy(color = inks.ink))
-        is Mark.New -> {
-            val wet = mark.wet.coerceIn(0f, 1f)
-            val fill = inks.ink.copy(alpha = wet)
-            val edge = lerp(inks.faded, inks.ink, wet)
-            Drawn(line, width = 11f / 17, height = 11f / 17, silent) {
-                scale(size.width / 11f, pivot = Offset.Zero) {
-                    drawPath(Lozenge, fill)
-                    drawPath(Lozenge, edge, style = Stroke(1.4f, join = StrokeJoin.Round))
-                }
-            }
-        }
         Mark.Todo -> {
             val ink = inks.ink
             // the hours board's ring beside 17: 8 inside a 1.25 line, so 10.5 across its outer edge.
@@ -328,7 +303,7 @@ internal fun Hanging(mark: Mark, line: TextStyle, modifier: Modifier = Modifier,
             val size = line.fontSize.value.roundToInt() + 2
             line.copy(fontFamily = Literata.getValue(size), fontSize = size.sp)
         }
-        is Mark.New, Mark.Todo -> line
+        Mark.Todo -> line
     }
     Layout({ Box { content() }; MarkGlyph(mark, set) }, modifier) { (body, glyph), constraints ->
         val placedBody = body.measure(constraints)

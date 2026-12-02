@@ -2,6 +2,7 @@ package dev.niels.jarvis
 
 import android.animation.ValueAnimator
 import android.os.SystemClock.elapsedRealtime
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -23,19 +24,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -43,11 +45,54 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import java.time.Instant
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+
+internal val RuleAir = 30.dp
+
+@Composable
+private fun drying(wet: Boolean) = animateFloatAsState(
+    if (wet) 1f else 0f,
+    if (wet || !ValueAnimator.areAnimatorsEnabled()) snap()
+    else tween(700, easing = CubicBezierEasing(.22f, .61f, .36f, 1f)),
+    label = "drying new ink",
+)
+
+@Composable
+internal fun NewRule(
+    since: Instant?, wet: Boolean, count: Int, pending: ChatHistory.Clear?, clear: () -> Unit, undo: () -> Unit,
+) {
+    val palette = inks
+    val ground by drying(wet)
+    val time = since?.let { "since ${clock(it)}" }
+    val label = listOfNotNull(if (count == 0) "none new" else "$count new", time).joinToString(" ")
+    Column(Modifier.fillMaxWidth().padding(top = RuleAir, bottom = 9.dp)) {
+        Spacer(Modifier.fillMaxWidth().height(3.dp).stock(palette.ink, 24.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Row(Modifier.weight(1f).clearAndSetSemantics { heading(); contentDescription = label }) {
+                BasicText("new", Modifier.stock(palette.ink.copy(alpha = ground), 24.dp, 0.dp).padding(end = 6.dp),
+                    style = type.caps.copy(color = lerp(palette.faded, palette.paper, ground),
+                        fontWeight = FontWeight(600), letterSpacing = .12.em), maxLines = 1)
+                if (time != null) BasicText(time, Modifier.padding(start = 8.dp), style = type.murmur,
+                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+            if (pending == null) {
+                SortButton(Sort.Clear, if (count == 0) "clear the rule" else "clear new replies", clear)
+            } else {
+                BasicText("${pending.count} cleared", Modifier.align(Alignment.CenterVertically), style = type.caps,
+                    maxLines = 1, softWrap = false)
+                SortButton(Sort.Undo, "undo the clear", undo, enabled = !pending.sending)
+            }
+        }
+    }
+}
 
 @Composable
 internal fun MessagePlate(
@@ -77,8 +122,7 @@ internal fun MessagePlate(
                 history.canObserve(row, detached = true), sampling = history.attending, detached = true)
             Column(Modifier.weight(1f, fill = false).onGloballyPositioned { viewport.viewport = it }
                 .verticalScroll(scroll).padding(start = 24.dp, end = 16.dp)) {
-                ChatCard(row, history, viewport, selected = true, detached = true,
-                    hiddenTop = { scroll.value.toFloat() }, navigate = nav::follow)
+                ChatCard(row, history, viewport, selected = true, detached = true, navigate = nav::follow)
             }
         }
     }
@@ -87,27 +131,31 @@ internal fun MessagePlate(
 @Composable
 internal fun ChatCard(
     row: ChatMessage, history: ChatHistory, viewport: ChatViewport, selected: Boolean = false,
-    detached: Boolean = false, hiddenTop: () -> Float, navigate: (Route, String?) -> Unit,
+    detached: Boolean = false, navigate: (Route, String?) -> Unit,
     deliveries: List<DiscussionRef> = row.json.deliveries(),
     editions: List<DiscussionRef.Artifact> = deliveries.filterIsInstance<DiscussionRef.Artifact>(),
 ) {
     val fresh = history.isNew(row)
-    LaunchedEffect(row.id, history.visit, fresh) {
-        if (fresh) {
-            delay((history.learnedAt(row.id) + 1_500 - elapsedRealtime()).coerceAtLeast(0))
-            if (history.isNew(row)) history.marked[row.id] = Unit
+    val unwatched = history.unwatched(row.id)
+    val since = if (fresh) history.learnedAt(row.id) else 0L
+    var aged by remember(row.id, since) { mutableStateOf(fresh && elapsedRealtime() - since >= 1_500) }
+    LaunchedEffect(since, unwatched) {
+        if (since != 0L && !unwatched && !aged) {
+            delay((since + 1_500 - elapsedRealtime()).coerceAtLeast(0))
+            aged = true
         }
     }
+    val marked = fresh && (unwatched || aged)
+    val opacity by drying(marked)
     DisposableEffect(row.id, viewport) { onDispose { viewport.cards.remove(row.id) } }
     val message = row.json
     val source = message.getString("source")
     val trace = source == "native_progress"
     val notice = source in setOf("native_control", "native_failure", "workspace_block") && !row.owner
     val owed = row.id in history.owed
-    val carried = row.id in history.marked
-    val ink = inks.ink
+    val palette = inks
     val time = if (detached) at(row.stamp.at) else clock(row.stamp.at)
-    val prefix = listOfNotNull("new".takeIf { fresh && carried }, row.speaker, if (detached) at(row.stamp.at, spoken = true) else time, "needs a reply".takeIf { owed }).joinToString(", ")
+    val prefix = listOfNotNull("new".takeIf { marked }, row.speaker, if (detached) at(row.stamp.at, spoken = true) else time, "needs a reply".takeIf { owed }).joinToString(", ")
     val style = when {
         row.owner -> type.owner
         trace -> type.row.copy(color = inks.faded)
@@ -123,25 +171,22 @@ internal fun ChatCard(
     val things = rows.isNotEmpty() || proposals.isNotEmpty() || block != null
     val closingTime = time.takeUnless { row.owner || trace }
     val axis = if (row.owner) ownerAxis() else 0.dp
-    var cardHeight by remember { mutableIntStateOf(0) }
-    val card = Modifier.fillMaxWidth().onSizeChanged { cardHeight = it.height }
+    val stock = when {
+        selected && !detached -> Modifier.stock(palette.wash, 24.dp)
+        notice -> Modifier.stock(palette.stock, 24.dp)
+        else -> Modifier
+    }
+    val card = Modifier.fillMaxWidth()
         .onGloballyPositioned { viewport.cards[row.id] = row to it }
         .semantics(mergeDescendants = selected) {
             contentDescription = prefix
             if (selected) this.selected = true
-        }.then(if (notice) Modifier.stock(inks.stock, 24.dp) else Modifier)
-        .drawBehind {
-            if (selected) drawLine(ink, Offset(-23.dp.toPx(), 0f), Offset(-23.dp.toPx(), size.height), 2.dp.toPx())
+        }.then(stock).drawWithContent {
+            drawContent()
+            if (opacity > 0f) drawRect(palette.ink, Offset(-21.dp.toPx(), 0f), Size(3.dp.toPx(), size.height), alpha = opacity)
         }
 
     Box(card) {
-        if (carried && !row.owner) {
-            val wet by animateFloatAsState(if (fresh) 1f else 0f,
-                if (fresh || !ValueAnimator.areAnimatorsEnabled()) snap() else tween(700), label = "drying lozenge")
-            MarkGlyph(Mark.New(wet), style, Modifier.offset(x = if (owed) (-24).dp else (-18).dp).graphicsLayer {
-                translationY = (hiddenTop() + 8.dp.toPx()).coerceIn(0f, (cardHeight - size.height).coerceAtLeast(0f))
-            })
-        }
         if (owed) MarkGlyph(Mark.Owed, type.body, Modifier.offset(x = (-15).dp))
         Row(Modifier.fillMaxWidth().padding(vertical = if (notice) 6.dp else 0.dp)) {
             if (row.owner) Box(Modifier.width(axis).alignByBaseline().clearAndSetSemantics {}) {

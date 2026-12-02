@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,12 +59,20 @@ import org.json.JSONObject
 internal val RuleAir = 30.dp
 
 @Composable
-private fun drying(wet: Boolean) = animateFloatAsState(
-    if (wet) 1f else 0f,
-    if (wet || !ValueAnimator.areAnimatorsEnabled()) snap()
-    else tween(700, easing = CubicBezierEasing(.22f, .61f, .36f, 1f)),
-    label = "drying new ink",
-)
+private fun drying(wet: Boolean): State<Float> {
+    var held by remember { mutableStateOf(wet) }
+    LaunchedEffect(wet) {
+        if (held && !wet) delay(1_000)
+        held = wet
+    }
+    val solid = wet || held
+    return animateFloatAsState(
+        if (solid) 1f else 0f,
+        if (solid || !ValueAnimator.areAnimatorsEnabled()) snap()
+        else tween(700, easing = CubicBezierEasing(.22f, .61f, .36f, 1f)),
+        label = "drying new ink",
+    )
+}
 
 @Composable
 internal fun NewRule(

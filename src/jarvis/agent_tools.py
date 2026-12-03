@@ -2350,6 +2350,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "queue requests a distinct turn, and queued means custody. "
             "freshContext starts a new provider context in this conversation. "
             "a busy session queues it. requires review-fresh-context/1. "
+            "type /compact to compact in its own turn. claude also accepts preservation instructions. "
             "compactBeforeSend takes the offered resumeCompaction.item. "
             "wantResult keeps a sealed result for collection through the skid cli. "
             "use agent.delegate with that target to receive the answer automatically. "

@@ -820,6 +820,7 @@ async def _serve(
                         observe_chat=runner.observe_owner,
                         permissions=runner.permissions,
                         workspace_approvals=composition.workspace_approvals,
+                        mcp_callbacks=agents.mcp_callbacks,
                     )
                     await run_service(service, app, settings.home_socket_path, shutdown)
             finally:

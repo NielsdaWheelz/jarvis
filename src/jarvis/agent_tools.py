@@ -184,6 +184,7 @@ TASK_REFERENCES_CAPABILITY = "review-task-references/1"
 THREAD_REFERENCES_CAPABILITY = "review-thread-references/1"
 FRESH_CONTEXT_CAPABILITY = "review-fresh-context/1"
 SIDE_CHAT_CAPABILITY = "review-side-chat/1"
+CLAUDE_MCP_COMPLETE = "claude.mcp.oauth.complete"
 SIDE_CHAT_OPERATION = "thread.side-chat"
 AGENT_IMPLEMENTATION_REVISION = "jarvis-agent-control-v14"
 AGENT_DELEGATION_REVISION = "jarvis-agent-control-v15"
@@ -387,6 +388,32 @@ class AgentActionInput(AgentTargetInput):
     operation: str = Field(min_length=1, max_length=128)
     targetId: str | None = Field(default=None, min_length=1, max_length=1024)
     arguments: tuple[AgentActionArgument, ...] = ()
+
+    @property
+    def callback_ref(self) -> UUID | None:
+        if (
+            self.operation != CLAUDE_MCP_COMPLETE
+            or not self.targetId
+            or len(self.arguments) != 1
+        ):
+            return None
+        argument = self.arguments[0]
+        if (
+            argument.key != "callbackRef"
+            or argument.text is None
+            or argument.integer is not None
+            or argument.boolean is not None
+            or argument.jsonValue is not None
+        ):
+            return None
+        try:
+            target = UUID(self.targetId)
+            reference = UUID(argument.text)
+        except ValueError:
+            return None
+        if self.targetId != str(target) or argument.text != str(reference):
+            return None
+        return reference
 
     def body(self) -> str:
         body: dict[str, object] = {"operation": self.operation}
@@ -2543,6 +2570,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "perform an available typed action from agent.info with its exact epoch, "
             "operation and targetId if offered. for each argument give its form field "
             "key and one of text, integer, boolean or jsonValue (JSON text). "
+            "for claude.mcp.oauth.complete, use the private handoff and pass its "
+            "callbackRef as text with the same targetId. "
             "when review-side-chat/1 is offered, thread.side-chat takes the target "
             "and epoch and returns the saved child. send any question separately "
             "to the returned child after the action is applied.",

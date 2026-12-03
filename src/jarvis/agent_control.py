@@ -29,6 +29,7 @@ from jarvis.agent_tools import (
     AGENT_REVIEW_LIMIT_BYTES,
     AGENT_UPLOAD_SECONDS,
     AGENT_WRITE_SECONDS,
+    CLAUDE_MCP_COMPLETE,
     FRESH_CONTEXT_CAPABILITY,
     JOB_ANSWER_BYTES,
     SIDE_CHAT_CAPABILITY,
@@ -36,6 +37,7 @@ from jarvis.agent_tools import (
     TASK_REFERENCES_CAPABILITY,
     THREAD_REFERENCES_CAPABILITY,
     AccountAttention,
+    AgentActionArgument,
     AgentActionEvidence,
     AgentActionInput,
     AgentAnswerInput,
@@ -120,6 +122,7 @@ from jarvis.agent_tools import (
     validate_stored_agent_evidence,
 )
 from jarvis.delegation import Delegations
+from jarvis.mcp_callbacks import McpCallbacks
 from jarvis.workspace_mcp import WorkspaceError
 
 if TYPE_CHECKING:
@@ -506,6 +509,7 @@ class AgentController:
         self.state_directory = state_directory
         self._actions = actions
         self._attachments = attachments
+        self.mcp_callbacks = McpCallbacks()
         self.source_conversation_id = source_conversation_id
         self.delegations = Delegations(self, actions, source_conversation_id)
 
@@ -702,6 +706,13 @@ class AgentController:
                 ):
                     return refused("ReviewThreadReferencesUnavailable")
             if isinstance(value, AgentActionInput):
+                # The stored pre-handoff shape remains decodable for observation.
+                # All new Claude completion writes require a private reference.
+                if (
+                    value.operation == CLAUDE_MCP_COMPLETE
+                    and value.callback_ref is None
+                ):
+                    return refused("mcp_callback_unavailable")
                 if value.operation == SIDE_CHAT_OPERATION:
                     if (
                         view.environmentId is None
@@ -890,15 +901,22 @@ class AgentController:
             )
         ):
             raise ValueError("allowance inspection substituted provider account")
+        managed = None
+        if view is not None:
+            public = view.model_dump(
+                exclude={"target", "availableActions"}, exclude_unset=True
+            )
+            offers = self.mcp_callbacks.offers(
+                view.target, view.epoch, view.availableActions
+            )
+            if "availableActions" in view.model_fields_set:
+                public["availableActions"] = offers
+            managed = AgentManagedView.model_validate(public)
         projected = AgentInfoResult(
             target=target,
             terminal=row,
             conversation=None if view is None else view.target.conversation,
-            managed=None
-            if view is None
-            else AgentManagedView.model_validate(
-                view.model_dump(exclude={"target"}, exclude_unset=True)
-            ),
+            managed=managed,
             managedError=None
             if result.managedError is None
             else result.managedError.code,
@@ -1686,6 +1704,35 @@ class AgentController:
                     write=not observe,
                 )
             argv = ["action", *address, "--id", str(action_id)]
+            if observe:
+                return await self.call([*argv, "--observe"], WireManagedReceipt)
+            if value.operation == CLAUDE_MCP_COMPLETE:
+                handoff = self.mcp_callbacks.reserve(
+                    actor, epoch, value.targetId, value.callback_ref, action_id
+                )
+                if handoff is None:
+                    return WireFailure(
+                        code="mcp_callback_unavailable", dispatch="not_sent"
+                    )
+                key, callback = handoff
+                not_sent = False
+                try:
+                    argument = AgentActionArgument(key="callbackUrl", text=callback)
+                    live = value.model_copy(update={"arguments": (argument,)})
+                    result = await self.call(
+                        [*argv, "--stdin"],
+                        WireManagedReceipt,
+                        text=live.body(),
+                        write=True,
+                    )
+                    not_sent = (
+                        isinstance(result, WireFailure)
+                        and result.dispatch == "not_sent"
+                        and result.actionId in (None, action_id)
+                    )
+                    return result
+                finally:
+                    self.mcp_callbacks.settle(key, action_id, not_sent=not_sent)
             text = value.body()
         else:
             argv = [

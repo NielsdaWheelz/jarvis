@@ -31,6 +31,7 @@ from pydantic import (
     ConfigDict,
     Field,
     RootModel,
+    StrictBool,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -1559,6 +1560,12 @@ LifecycleState = Literal["active", "settled", "snoozed", "archived"]
 
 
 class ConversationLifecycle(ClosedModel):
+    triageStamp: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    autoSettleDisabled: StrictBool = False
+    canQueueSettle: StrictBool = False
+    canQueueSnooze: StrictBool = False
+    read: StrictBool | None = None
+    completedRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     state: LifecycleState
     pinnedAt: AwareDatetime | None = None
     observedAt: AwareDatetime
@@ -1581,7 +1588,16 @@ class SavedConversationAddress(ClosedModel):
 
 
 class AgentLifecycleInput(SavedConversationAddress):
-    operation: Literal["pin", "unpin", "archive", "restore"]
+    operation: Literal[
+        "pin",
+        "unpin",
+        "archive",
+        "restore",
+        "mark-read",
+        "mark-unread",
+        "auto-settle-follow",
+        "auto-settle-never",
+    ]
 
 
 class SideChatLifecycle(ClosedModel):
@@ -2545,7 +2561,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "lifecycle",
-            "pin, unpin, archive or restore the exact saved app conversation. "
+            "change read state, auto-settlement, pin or archive for this conversation. "
             "use the same machineId and thread as agent.lifecycle_status. "
             "archive closes its idle writer and retains the draft. "
             "check an uncertain action with agent.lifecycle_observe.",

@@ -92,6 +92,9 @@ AGENT_WRITE_IDS = tuple(
 AGENT_DELEGATE_ID = ToolId("agent.delegate")
 AGENT_MANAGED_WRITES = frozenset({"send", "action", "answer"})
 AGENT_INPUT_LIMIT_BYTES = 262_144
+PROMPT_TEXT_LIMIT = 120_000
+# A JSON control escape takes six bytes per UTF-16 unit, in addition to target metadata.
+AGENT_PROMPT_INPUT_BYTES = 6 * PROMPT_TEXT_LIMIT + AGENT_INPUT_LIMIT_BYTES
 AGENT_CONTROL_LIMIT_BYTES = 65_536
 AGENT_INVENTORY_LIMIT_BYTES = 1_048_576
 AGENT_INFO_LIMIT_BYTES = AGENT_INVENTORY_LIMIT_BYTES + 1_048_576
@@ -285,6 +288,22 @@ def _literal_text(value: str) -> str:
     return value
 
 
+def _prompt_text(value: str) -> str:
+    # ECMAScript trim includes BOM and excludes NEL and the ASCII file separators.
+    counted = value.strip(
+        "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
+        "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+    )
+    if "\x00" in value or len(counted.encode("utf-16-le")) > 2 * PROMPT_TEXT_LIMIT:
+        raise ValueError(
+            "prompt exceeds 120,000 UTF-16 units after trimming or contains NUL"
+        )
+    return value
+
+
+PromptText = Annotated[str, AfterValidator(_prompt_text)]
+
+
 class AgentTextInput(AgentTargetInput):
     text: str = Field(min_length=1, max_length=32768)
     _literal = field_validator("text")(_literal_text)
@@ -332,8 +351,8 @@ SelectedThreads = Annotated[
 ]
 
 
-class AgentSendInput(AgentTextInput):
-    text: str = Field(default="", max_length=32768)
+class AgentSendInput(AgentTargetInput):
+    text: PromptText = ""
     attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
     mode: Literal["direct", "queue"] = "direct"
     wantResult: bool = False
@@ -461,7 +480,15 @@ class AgentActionInput(AgentTargetInput):
                 )
             if self.targetId is not None:
                 _review_work_id(self.targetId)
-        _literal_text(self.body())
+        body = self.body()
+        if self.operation == "queue.edit":
+            # Only the replacement prompt has the larger allowance.
+            payload = json.loads(body)
+            replacement = payload.get("arguments", {}).pop("text", None)
+            if isinstance(replacement, str):
+                _prompt_text(replacement)
+                body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        _literal_text(body)
         return self
 
 
@@ -609,14 +636,13 @@ class AgentDelegateInput(ClosedModel):
     cwd: str | None = Field(default=None, min_length=1, max_length=4096)
     after: UUID | None = None
     target: AgentTarget | None = None
-    brief: str = Field(default="", max_length=32768)
+    brief: PromptText = ""
     attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
     mode: Literal["direct", "queue"]
     model: str | None = Field(default=None, min_length=1, max_length=255)
     effort: str | None = Field(default=None, min_length=1, max_length=64)
     thread_references: SelectedThreads = ()
 
-    _brief = field_validator("brief")(_literal_text)
     _override = field_validator("model", "effort")(_launch_option)
 
     @model_validator(mode="after")
@@ -1066,7 +1092,7 @@ class AgentDraftEditInput(AgentConversationInput):
     expectedRevision: EditorRevision
     start: EditorOffset | None = None
     end: EditorOffset
-    text: str = Field(max_length=AGENT_RAW_LIMIT_BYTES)
+    text: PromptText
 
     @model_validator(mode="after")
     def ordered_offsets(self) -> AgentDraftEditInput:
@@ -1082,7 +1108,7 @@ class AgentDraftEditInput(AgentConversationInput):
             for char in value
         ):
             raise ValueError("draft text contains unsupported control characters")
-        return _literal_text(value)
+        return value
 
 
 class AgentFeedbackInput(AgentConversationInput):
@@ -1166,7 +1192,7 @@ class _WireReviewEditor(ReviewEditorStamp, _Wire):
 
 
 class PriorInput(ClosedModel):
-    text: str = Field(min_length=1, max_length=AGENT_RAW_LIMIT_BYTES)
+    text: str = Field(min_length=1, max_length=AGENT_REVIEW_LIMIT_BYTES)
     unavailable: str | None = None
 
 
@@ -1399,7 +1425,7 @@ class ReviewWorkInspection(ClosedModel):
 
 
 class QueuedMessage(ClosedModel):
-    text: str = Field(max_length=AGENT_RAW_LIMIT_BYTES)
+    text: str = Field(max_length=AGENT_REVIEW_LIMIT_BYTES)
     digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -2403,12 +2429,15 @@ def agent_tool_limits(verb: str) -> ToolLimits:
         "list": AGENT_INVENTORY_LIMIT_BYTES,
         "info": AGENT_INFO_LIMIT_BYTES,
         "work_inspect": AGENT_REVIEW_LIMIT_BYTES,
+        "input_history": AGENT_REVIEW_LIMIT_BYTES,
         "conversations": AGENT_REVIEW_LIMIT_BYTES,
         "worktrees": AGENT_REVIEW_LIMIT_BYTES,
         "workspace_reference": AGENT_REVIEW_LIMIT_BYTES,
     }.get(verb, AGENT_CONTROL_LIMIT_BYTES)
     return ToolLimits(
-        AGENT_INPUT_LIMIT_BYTES,
+        AGENT_PROMPT_INPUT_BYTES
+        if verb in {"action", "delegate", "draft_edit", "send"}
+        else AGENT_INPUT_LIMIT_BYTES,
         output_bytes,
         1,
         AGENT_DEADLINE_SECONDS[verb],

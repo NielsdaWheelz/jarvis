@@ -557,6 +557,7 @@ class AgentController:
                         in {
                             "conversations",
                             "draft-edit",
+                            "input-history",
                             "workspace-reference",
                             "worktrees",
                         }

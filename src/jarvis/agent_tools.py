@@ -1471,12 +1471,18 @@ class ReviewWorkInspection(ClosedModel):
         return self
 
 
+class CapturedWindow(ClosedModel):
+    appName: str | None = Field(default=None, max_length=255)
+    windowTitle: str | None = Field(default=None, max_length=1000)
+
+
 class QueuedAttachment(ClosedModel):
     kind: Literal["image", "document", "file"]
     mediaType: str
     name: str
     length: int = Field(gt=0, strict=True)
     sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    window: CapturedWindow | None = None
 
 
 class QueuedMessage(ClosedModel):

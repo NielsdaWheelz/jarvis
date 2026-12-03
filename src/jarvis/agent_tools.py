@@ -2573,7 +2573,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "info",
             "inspect terminal status and the managed session's work, qualified "
             "actions, commands, exact conversation and pending interactions. "
-            "attachmentTypes and attachmentLimits describe each offered input operation. "
+            "attachmentTypes and attachmentLimits describe each input operation. "
             "set usageLimits to read allowance windows for the selected account.",
             controller.info,
         ),
@@ -2677,7 +2677,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "send to the selected managed session. direct starts or steers a turn. "
             "queue requests a distinct turn, and queued means custody. "
             "attachments takes ordered upload ids from this conversation. "
-            "text may be omitted with files. agent.info reports limits for each offered operation. "
+            "text may be omitted with files. agent.info reports per-operation limits. "
             "freshContext starts a new provider context in this conversation. "
             "a busy session queues it. requires review-fresh-context/1. "
             "use agent.info with usageLimits for allowance and the offered "

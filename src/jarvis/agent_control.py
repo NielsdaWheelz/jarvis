@@ -313,7 +313,8 @@ def classify_agent_receipt(
                 or (
                     observed.state == "steered"
                     and (
-                        value.mode != "direct" or value.freshContext
+                        value.mode != "direct"
+                        or value.freshContext
                         or value.compactBeforeSend
                     )
                 )
@@ -644,7 +645,8 @@ class AgentController:
             ):
                 return refused("ReviewFreshContextUnavailable")
             if (
-                isinstance(value, AgentSendInput) and value.compactBeforeSend
+                isinstance(value, AgentSendInput)
+                and value.compactBeforeSend
                 and (
                     not view.resumeCompaction
                     or view.resumeCompaction.item != value.compactBeforeSend

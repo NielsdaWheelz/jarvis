@@ -170,7 +170,7 @@ SIDE_CHAT_CAPABILITY = "review-side-chat/1"
 SIDE_CHAT_OPERATION = "thread.side-chat"
 AGENT_IMPLEMENTATION_REVISION = "jarvis-agent-control-v14"
 AGENT_DELEGATION_REVISION = "jarvis-agent-control-v15"
-AGENT_MANAGED_REVISION = "jarvis-agent-control-v16"
+AGENT_MANAGED_REVISION = "jarvis-agent-control-v17"
 AGENT_POLICY_EPOCH = "jarvis-agent-control-v5"
 
 
@@ -1420,8 +1420,31 @@ class ReviewUnavailableMode(ClosedModel):
     reason: str
 
 
+class UsageLimitFailure(ClosedModel):
+    provider: Literal["codex", "claude"]
+    account: str
+    nativeThread: ScopedThreadId
+    runId: ScopedThreadId
+    stoppedAt: AwareDatetime
+    resetsAt: AwareDatetime | None = None
+
+
+class ConversationLifecycle(ClosedModel):
+    state: Literal["active", "settled", "snoozed"]
+    observedAt: AwareDatetime
+    latestRunId: ScopedThreadId | None = None
+    usageLimit: UsageLimitFailure | None = None
+    settledAt: AwareDatetime | None = None
+    unsettledAt: AwareDatetime | None = None
+    snoozedAt: AwareDatetime | None = None
+    snoozedUntil: AwareDatetime | None = None
+    lastSnoozeWakeAt: AwareDatetime | None = None
+    wokeAt: AwareDatetime | None = None
+
+
 class AgentManagedView(ClosedModel):
     epoch: UUID
+    lifecycle: ConversationLifecycle | None = None
     environmentId: ScopedThreadId | None = None
     currentRoot: str | None = None
     capabilities: tuple[str, ...] = ()

@@ -288,12 +288,15 @@ def _literal_text(value: str) -> str:
     return value
 
 
+# ECMAScript whitespace used by the provider prompt and composer command grammar.
+_PROMPT_SPACE = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
+    "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
 def _prompt_text(value: str) -> str:
-    # ECMAScript trim includes BOM and excludes NEL and the ASCII file separators.
-    counted = value.strip(
-        "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
-        "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-    )
+    counted = value.strip(_PROMPT_SPACE)
     if "\x00" in value or len(counted.encode("utf-16-le")) > 2 * PROMPT_TEXT_LIMIT:
         raise ValueError(
             "prompt exceeds 120,000 UTF-16 units after trimming or contains NUL"
@@ -363,15 +366,19 @@ class AgentSendInput(AgentTargetInput):
 
     @property
     def composer_command(self) -> str:
-        words = self.text.strip().split(maxsplit=1)
+        text = self.text.strip(_PROMPT_SPACE)
         if (
-            not words
+            not text.startswith("/")
             or self.attachments
             or self.task_references
             or self.thread_references
         ):
             return ""
-        name = words[0]
+        name = text
+        for index, char in enumerate(text):
+            if char in _PROMPT_SPACE:
+                name = text[:index]
+                break
         if name.casefold() == "/compact":
             return "compact"
         return "goal" if name == "/goal" else ""

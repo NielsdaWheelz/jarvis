@@ -312,7 +312,10 @@ def classify_agent_receipt(
                 or not isinstance(value, AgentSendInput)
                 or (
                     observed.state == "steered"
-                    and (value.mode != "direct" or value.freshContext)
+                    and (
+                        value.mode != "direct" or value.freshContext
+                        or value.compactBeforeSend
+                    )
                 )
                 or (
                     observed.state == "queued"
@@ -640,6 +643,14 @@ class AgentController:
                 and FRESH_CONTEXT_CAPABILITY not in view.capabilities
             ):
                 return refused("ReviewFreshContextUnavailable")
+            if (
+                isinstance(value, AgentSendInput) and value.compactBeforeSend
+                and (
+                    not view.resumeCompaction
+                    or view.resumeCompaction.item != value.compactBeforeSend
+                )
+            ):
+                return refused("ReviewCompactionUnavailable")
             if isinstance(value, AgentSendInput) and value.task_references:
                 if (
                     view.target.foreground.provider != "Codex"
@@ -1572,6 +1583,8 @@ class AgentController:
                     argv.append("--want-result")
                 if value.freshContext:
                     argv.append("--fresh-context")
+                if value.compactBeforeSend:
+                    argv.extend(["--compact-before-send", value.compactBeforeSend])
                 for thread in value.task_references:
                     argv.extend(["--task-reference", thread])
                 for thread in value.thread_references:

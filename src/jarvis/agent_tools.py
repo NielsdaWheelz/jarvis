@@ -315,6 +315,7 @@ class AgentSendInput(AgentTextInput):
     mode: Literal["direct", "queue"] = "direct"
     wantResult: bool = False
     freshContext: bool = False
+    compactBeforeSend: CanonicalUuid | None = None
     task_references: tuple[CanonicalUuid, ...] = Field(default=(), max_length=16)
     thread_references: SelectedThreads = ()
 
@@ -327,6 +328,8 @@ class AgentSendInput(AgentTextInput):
 
     @model_validator(mode="after")
     def reference_kind(self) -> Self:
+        if self.compactBeforeSend and self.freshContext:
+            raise ValueError("choose one context for this send")
         if self.task_references and self.thread_references:
             raise ValueError("choose one reference kind")
         return self
@@ -1446,8 +1449,16 @@ class ConversationLifecycle(ClosedModel):
     wokeAt: AwareDatetime | None = None
 
 
+class ResumeCompaction(ClosedModel):
+    item: CanonicalUuid
+    turn: CanonicalUuid
+    usedTokens: int = Field(ge=0)
+    updatedAt: AwareDatetime
+
+
 class AgentManagedView(ClosedModel):
     epoch: UUID
+    resumeCompaction: ResumeCompaction | None = None
     lifecycle: ConversationLifecycle | None = None
     environmentId: ScopedThreadId | None = None
     currentRoot: str | None = None
@@ -2329,6 +2340,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "queue requests a distinct turn, and queued means custody. "
             "freshContext starts a new provider context in this conversation. "
             "a busy session queues it. requires review-fresh-context/1. "
+            "compactBeforeSend takes the offered resumeCompaction.item. "
             "wantResult keeps a sealed result for collection through the skid cli. "
             "use agent.delegate with that target to receive the answer automatically. "
             "copy exact scoped rows from agent.conversations into thread_references. "

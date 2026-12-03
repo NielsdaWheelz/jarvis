@@ -1610,6 +1610,9 @@ class UsageLimitFailure(ClosedModel):
     stoppedAt: AwareDatetime
     resetsAt: AwareDatetime | None = None
     snoozed: bool = False
+    requestId: CanonicalUuid | None = None
+    retryId: CanonicalUuid | None = None
+    recoveryState: Literal["armed", "cancelled", "claimed"] | None = None
 
 
 LifecycleState = Literal["active", "settled", "snoozed", "archived"]

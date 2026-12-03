@@ -594,6 +594,7 @@ class AccountAttention(ClosedModel):
         "rate_limited",
         "quota_exhausted",
         "connection_lost",
+        "permission_denied",
         "provider_failed",
     ]
     resetsAt: _ResetTimestamp | None = None
@@ -609,6 +610,7 @@ class AccountAttention(ClosedModel):
             "quota_exhausted": "usage_limit",
             "connection_lost": "offline",
             "provider_failed": "work_failure",
+            "permission_denied": "work_failure",
         }[self.reason]
         if self.kind != expected_kind:
             raise ValueError("account attention kind and reason differ")
@@ -1421,12 +1423,14 @@ class ReviewUnavailableMode(ClosedModel):
 
 
 class UsageLimitFailure(ClosedModel):
+    reason: Literal["rate_limited", "quota_exhausted"]
     provider: Literal["codex", "claude"]
     account: str
     nativeThread: ScopedThreadId
     runId: ScopedThreadId
     stoppedAt: AwareDatetime
     resetsAt: AwareDatetime | None = None
+    snoozed: bool = False
 
 
 class ConversationLifecycle(ClosedModel):

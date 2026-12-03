@@ -1530,6 +1530,15 @@ class ReviewAttachmentTypes(ClosedModel):
     mediaTypes: tuple[str, ...]
 
 
+class ReviewAttachmentLimits(ClosedModel):
+    operation: Literal["send", "steer", "queue"]
+    maxCount: int
+    maxImageBytes: int | None = None
+    maxTotalImageBytes: int | None = None
+    maxFileBytes: int | None = None
+    maxEncodedFrameBytes: int | None = None
+
+
 class ReviewUnavailableMode(ClosedModel):
     mode: str
     reason: str
@@ -1681,6 +1690,7 @@ class AgentManagedView(ClosedModel):
         tuple[ReviewAttachmentTypes, ...],
         BeforeValidator(partial(_map_rows, key="operation", field="mediaTypes")),
     ] = ()
+    attachmentLimits: tuple[ReviewAttachmentLimits, ...] = ()
     work: tuple[ReviewWork, ...] = ()
     availableActions: tuple[ReviewAvailableAction, ...] = ()
     commands: tuple[ReviewCommand, ...] = ()
@@ -2491,6 +2501,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "info",
             "inspect terminal status and the managed session's work, qualified "
             "actions, commands, exact conversation and pending interactions. "
+            "attachmentTypes and attachmentLimits describe each offered input operation. "
             "set usageLimits to read allowance windows for the selected account.",
             controller.info,
         ),
@@ -2593,7 +2604,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "send to the selected managed session. direct starts or steers a turn. "
             "queue requests a distinct turn, and queued means custody. "
             "attachments takes ordered upload ids from this conversation. "
-            "text may be omitted with files. "
+            "text may be omitted with files. agent.info reports limits for each offered operation. "
             "freshContext starts a new provider context in this conversation. "
             "a busy session queues it. requires review-fresh-context/1. "
             "use agent.info with usageLimits for allowance and the offered "

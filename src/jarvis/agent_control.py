@@ -1656,20 +1656,33 @@ class AgentController:
         return HandlerSuccess(projected, actual_attempts=1)
 
     async def call_with_files[T: BaseModel](
-        self, argv: list[str], model: type[T], text: str, attachments: tuple[UUID, ...]
+        self,
+        argv: list[str],
+        model: type[T],
+        text: str,
+        attachments: tuple[int | UUID, ...],
     ) -> T | WireFailure:
         from jarvis.attachments import CustodyConflict
 
         async with AsyncExitStack() as opened:
-            try:
-                files = await opened.enter_async_context(
-                    self._attachments.selected_files(attachments)
-                )
-            except (CustodyConflict, OSError, WorkspaceError):
-                return WireFailure(code="attachment_unavailable", dispatch="not_sent")
+            uploads = tuple(part for part in attachments if isinstance(part, UUID))
+            files: list[Path] = []
+            if uploads:
+                try:
+                    files = await opened.enter_async_context(
+                        self._attachments.selected_files(uploads)
+                    )
+                except (CustodyConflict, OSError, WorkspaceError):
+                    return WireFailure(
+                        code="attachment_unavailable", dispatch="not_sent"
+                    )
             argv = list(argv)
-            for path in files:
-                argv.extend(("--file", str(path)))
+            paths = iter(files)
+            for part in attachments:
+                if isinstance(part, int):
+                    argv.extend(("--queue-part", str(part)))
+                else:
+                    argv.extend(("--file", str(next(paths))))
             return await self.call(
                 argv,
                 model,
@@ -1775,6 +1788,17 @@ class AgentController:
                 finally:
                     self.mcp_callbacks.settle(key, action_id, not_sent=not_sent)
             text = value.body()
+            parts = value.queue_parts()
+            if parts is not None:
+                body = json.loads(text)
+                del body["arguments"]["attachmentSources"]
+                if not parts:
+                    body["arguments"]["attachments"] = []
+                text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+                if parts:
+                    return await self.call_with_files(
+                        [*argv, "--stdin"], WireManagedReceipt, text, parts
+                    )
         else:
             argv = [
                 "send",
@@ -1854,7 +1878,10 @@ class AgentController:
     async def action(
         self, value: AgentActionInput, context: ExecutionContext
     ) -> HandlerSuccess[AgentManagedResult]:
-        return await self._managed_write("action", value, context)
+        async with asyncio.timeout(
+            None if value.queue_parts() else AGENT_WRITE_SECONDS
+        ):
+            return await self._managed_write("action", value, context)
 
     async def answer(
         self, value: AgentAnswerInput, context: ExecutionContext

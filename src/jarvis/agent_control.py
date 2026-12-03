@@ -850,17 +850,32 @@ class AgentController:
         self, value: AgentInfoInput, context: ExecutionContext | None = None
     ) -> HandlerSuccess[AgentInfoResult]:
         target = value.target
-        result = await self.call(
-            ["info", target.handle, "--machine", target.machine], ObservedSession
-        )
+        command = ["info", target.handle, "--machine", target.machine]
+        if value.usageLimits:
+            command.append("--usage-limits")
+        result = await self.call(command, ObservedSession)
         if isinstance(result, WireFailure):
             self._failure(result, target=target)
         row = _session(result.label, result.session)
         if row.target != target:
             raise ValueError("inspection substituted target")
         view = result.managed
+        if value.usageLimits and (view is None or view.usageLimits is None):
+            self._failure(
+                WireFailure(code="ReviewSourceOffline", dispatch="not_sent"),
+                target=target,
+            )
         if view is not None and not result.matches_managed_actor():
             raise ValueError("managed inspection substituted actor")
+        if (
+            view is not None
+            and view.usageLimits is not None
+            and (
+                view.usageLimits.key != view.target.profile
+                or view.usageLimits.provider != view.target.foreground.provider
+            )
+        ):
+            raise ValueError("allowance inspection substituted provider account")
         projected = AgentInfoResult(
             target=target,
             terminal=row,

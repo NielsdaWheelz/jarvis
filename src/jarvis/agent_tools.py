@@ -213,7 +213,10 @@ class AgentTargetInput(ClosedModel):
 
 
 class AgentInfoInput(AgentTargetInput):
-    pass
+    usageLimits: bool = Field(
+        default=False,
+        description="Read the allowance for this conversation's provider account.",
+    )
 
 
 class AgentListInput(ClosedModel):
@@ -1536,7 +1539,65 @@ class ProposedPlanSummary(ClosedModel):
     preview: str = Field(max_length=161)
 
 
+class AllowanceWindow(ClosedModel):
+    usedPercent: float
+    resetsAt: AwareDatetime | None = None
+
+
+class AllowanceMeterWindow(AllowanceWindow):
+    durationMinutes: int
+
+
+class AllowanceMeter(ClosedModel):
+    id: str | None = None
+    label: str
+    windows: tuple[AllowanceMeterWindow, ...]
+    measuredAt: AwareDatetime | None = None
+
+
+class ClaudeAllowanceAmount(ClosedModel):
+    usedPercent: float
+    fetchedAt: AwareDatetime
+
+
+class ClaudeAllowanceReset(ClosedModel):
+    resetsAt: AwareDatetime | None
+    fetchedAt: AwareDatetime
+
+
+class ClaudeAllowanceWindow(ClosedModel):
+    usage: ClaudeAllowanceAmount | None = None
+    reset: ClaudeAllowanceReset | None = None
+
+
+class ClaudeAllowance(ClosedModel):
+    fiveHour: ClaudeAllowanceWindow | None = None
+    sevenDay: ClaudeAllowanceWindow | None = None
+    fableSevenDay: ClaudeAllowanceWindow | None = None
+
+
+class AccountUsageLimits(ClosedModel):
+    key: str
+    label: str
+    provider: Literal["Codex", "Claude"]
+    state: Literal["ready", "unavailable", "account_conflict"]
+    accountLabel: str | None = None
+    workspaceLabel: str | None = None
+    plan: str | None = None
+    fiveHour: AllowanceWindow | None = None
+    sevenDay: AllowanceWindow | None = None
+    windowsAt: AwareDatetime | None = None
+    meters: tuple[AllowanceMeter, ...] = ()
+    bankedCount: int | None = None
+    countAt: AwareDatetime | None = None
+    expiryKnown: bool = False
+    nextExpiry: AwareDatetime | None = None
+    expiryAt: AwareDatetime | None = None
+    claudeUsage: ClaudeAllowance | None = None
+
+
 class AgentManagedView(ClosedModel):
+    usageLimits: AccountUsageLimits | None = None
     epoch: UUID
     proposedPlans: tuple[ProposedPlanSummary, ...] = ()
     resumeCompaction: ResumeCompaction | None = None
@@ -2354,7 +2415,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
         (
             "info",
             "inspect terminal status and the managed session's work, qualified "
-            "actions, commands, exact conversation and pending interactions.",
+            "actions, commands, exact conversation and pending interactions. "
+            "set usageLimits to read allowance windows for the selected account.",
             controller.info,
         ),
         (
@@ -2459,6 +2521,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "text may be omitted with files. "
             "freshContext starts a new provider context in this conversation. "
             "a busy session queues it. requires review-fresh-context/1. "
+            "use agent.info with usageLimits for allowance and the offered "
+            "feedback.upload action for confirmed codex feedback. "
             "type /compact to compact in its own turn. "
             "claude also accepts preservation instructions. "
             "compactBeforeSend takes the offered resumeCompaction.item. "

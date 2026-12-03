@@ -58,6 +58,8 @@ from jarvis.agent_tools import (
     AgentInputHistoryResult,
     AgentKeysInput,
     AgentLabel,
+    AgentLifecycleInput,
+    AgentLifecycleReceipt,
     AgentListInput,
     AgentListResult,
     AgentMachineId,
@@ -91,7 +93,9 @@ from jarvis.agent_tools import (
     AgentWorktreesResult,
     AgentWriteResult,
     AgentWriteTarget,
+    ConversationLifecycle,
     ObservedSession,
+    SavedConversationAddress,
     TerminalStatus,
     WireAnswerReceipt,
     WireConversationSearch,
@@ -131,6 +135,7 @@ def classify_agent_receipt(
     value: AgentStartInput
     | AgentTargetInput
     | AgentTrustGrantInput
+    | AgentLifecycleInput
     | AgentWorktreeRemoveInput,
     observed: AgentObservation | None,
     *,
@@ -144,6 +149,7 @@ def classify_agent_receipt(
     | AgentManagedResult
     | AgentTrustResult
     | AgentWorktreeRemovalReceipt
+    | AgentLifecycleReceipt
     | AgentDraftEditResult
     | AgentFeedbackResult
     | AgentError
@@ -156,6 +162,9 @@ def classify_agent_receipt(
     elif operation == "trust_grant":
         if not isinstance(value, AgentTrustGrantInput):
             raise ValueError("foreign workspace grant input")
+    elif operation == "lifecycle":
+        if not isinstance(value, AgentLifecycleInput):
+            raise ValueError("foreign saved conversation input")
     elif operation == "worktree_remove":
         if not isinstance(value, AgentWorktreeRemoveInput):
             raise ValueError("foreign worktree removal input")
@@ -234,6 +243,14 @@ def classify_agent_receipt(
             reason=observed.reason,
             trustedBy=observed.trustedBy,
         )
+    if isinstance(observed, AgentLifecycleReceipt):
+        if (
+            operation != "lifecycle"
+            or not isinstance(value, AgentLifecycleInput)
+            or not observed.matches(value, action_id)
+        ):
+            raise ValueError("saved conversation receipt differs from its action")
+        return observed
     if isinstance(observed, AgentWorktreeRemovalReceipt):
         if operation != "worktree_remove" or observed.actionId != action_id:
             raise ValueError("worktree removal receipt differs from its action")
@@ -794,6 +811,7 @@ class AgentController:
             AgentManagedResult
             | AgentTrustResult
             | AgentWorktreeRemovalReceipt
+            | AgentLifecycleReceipt
             | AgentDraftEditResult
             | AgentFeedbackResult,
         )
@@ -1078,6 +1096,68 @@ class AgentController:
             AgentWorktreesResult(target=target, **result.model_dump(exclude_none=True)),
             actual_attempts=1,
         )
+
+    async def lifecycle_status(
+        self, value: SavedConversationAddress, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[ConversationLifecycle]:
+        state = await self.call(value.lifecycle_args(), ConversationLifecycle)
+        if isinstance(state, WireFailure):
+            self._failure(state)
+        return HandlerSuccess(state, actual_attempts=1)
+
+    async def lifecycle(
+        self, value: AgentLifecycleInput, context: ExecutionContext
+    ) -> HandlerSuccess[AgentLifecycleReceipt]:
+        action_id = self._effect_id(context)
+        argv = [*value.lifecycle_args(), "--id", str(action_id)]
+        try:
+            observed = await self.call(
+                [*argv, "--operation", value.operation],
+                AgentLifecycleReceipt,
+                write=True,
+            )
+        except AgentOutcomeUnknown:
+            observed = WireFailure(code="unavailable", dispatch="unknown")
+        if isinstance(observed, WireFailure) and observed.dispatch == "unknown":
+            recovered = await self.call([*argv, "--observe"], AgentLifecycleReceipt)
+            if isinstance(recovered, AgentLifecycleReceipt):
+                observed = recovered
+        try:
+            projected = classify_agent_receipt(
+                "lifecycle", value, observed, action_id=action_id
+            )
+        except ValueError as exc:
+            raise AgentOutcomeUnknown("invalid saved conversation receipt") from exc
+        await self._stage(context, observed)
+        if projected is None:
+            raise AgentOutcomeUnknown("saved conversation change unconfirmed")
+        if isinstance(projected, AgentError):
+            raise DeclaredToolFailure(projected, actual_attempts=1)
+        assert isinstance(projected, AgentLifecycleReceipt)
+        return HandlerSuccess(projected, actual_attempts=1)
+
+    async def lifecycle_observe(
+        self, value: AgentObserveInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[AgentLifecycleReceipt]:
+        stored = await self._actions.get(
+            value.actionId, source_conversation_id=self.source_conversation_id
+        )
+        if (
+            stored is None
+            or stored.tool_name != "agent.lifecycle"
+            or not stored.attempts
+        ):
+            self._failure(WireFailure(code="action_not_found", dispatch="not_sent"))
+        original = AgentLifecycleInput.model_validate(stored.payload)
+        receipt = await self.call(
+            [*original.lifecycle_args(), "--id", str(value.actionId), "--observe"],
+            AgentLifecycleReceipt,
+        )
+        if isinstance(receipt, WireFailure):
+            self._failure(receipt)
+        if not receipt.matches(original, value.actionId):
+            self._failure(WireFailure(code="invalid_response", dispatch="not_sent"))
+        return HandlerSuccess(receipt, actual_attempts=1)
 
     async def worktree_remove(
         self, value: AgentWorktreeRemoveInput, context: ExecutionContext

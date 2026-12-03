@@ -28,6 +28,7 @@ from jarvis.agent_tools import (
     AGENT_MANAGED_WRITES,
     AGENT_REVIEW_LIMIT_BYTES,
     AGENT_UPLOAD_SECONDS,
+    AGENT_WRITE_SECONDS,
     FRESH_CONTEXT_CAPABILITY,
     JOB_ANSWER_BYTES,
     SIDE_CHAT_CAPABILITY,
@@ -1730,7 +1731,8 @@ class AgentController:
     async def send(
         self, value: AgentSendInput, context: ExecutionContext
     ) -> HandlerSuccess[AgentManagedResult]:
-        return await self._managed_write("send", value, context)
+        async with asyncio.timeout(None if value.attachments else AGENT_WRITE_SECONDS):
+            return await self._managed_write("send", value, context)
 
     async def action(
         self, value: AgentActionInput, context: ExecutionContext

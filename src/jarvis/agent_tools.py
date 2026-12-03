@@ -485,9 +485,10 @@ class AgentActionInput(AgentTargetInput):
             # Only the replacement prompt has the larger allowance.
             payload = json.loads(body)
             replacement = payload.get("arguments", {}).pop("text", None)
-            if isinstance(replacement, str):
-                _prompt_text(replacement)
-                body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            if not isinstance(replacement, str):
+                raise ValueError("queue edit requires replacement text")
+            _prompt_text(replacement)
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         _literal_text(body)
         return self
 
@@ -1099,17 +1100,6 @@ class AgentDraftEditInput(AgentConversationInput):
         if self.start is not None and self.start > self.end:
             raise ValueError("draft edit starts after its end")
         return self
-
-    @field_validator("text")
-    @classmethod
-    def editor_text(cls, value: str) -> str:
-        if any(
-            char not in "\n\t" and unicodedata.category(char) in {"Cc", "Cs"}
-            for char in value
-        ):
-            raise ValueError("draft text contains unsupported control characters")
-        return value
-
 
 class AgentFeedbackInput(AgentConversationInput):
     output: str = Field(min_length=1, max_length=4096)

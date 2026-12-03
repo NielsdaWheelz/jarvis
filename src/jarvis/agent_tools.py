@@ -342,15 +342,19 @@ class AgentSendInput(AgentTextInput):
     thread_references: SelectedThreads = ()
 
     @property
-    def compacts_conversation(self) -> bool:
+    def composer_command(self) -> str:
         words = self.text.strip().split(maxsplit=1)
-        return bool(
-            words
-            and words[0].casefold() == "/compact"
-            and not self.attachments
-            and not self.task_references
-            and not self.thread_references
-        )
+        if (
+            not words
+            or self.attachments
+            or self.task_references
+            or self.thread_references
+        ):
+            return ""
+        name = words[0]
+        if name.casefold() == "/compact":
+            return "compact"
+        return "goal" if name == "/goal" else ""
 
     @field_validator("task_references")
     @classmethod
@@ -2523,6 +2527,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "a busy session queues it. requires review-fresh-context/1. "
             "use agent.info with usageLimits for allowance and the offered "
             "feedback.upload action for confirmed codex feedback. "
+            "/goal uses the selected provider's goal control receipt. "
             "type /compact to compact in its own turn. "
             "claude also accepts preservation instructions. "
             "compactBeforeSend takes the offered resumeCompaction.item. "

@@ -324,30 +324,38 @@ def classify_agent_receipt(
             )
         if observed.actionId != action_id or observed.target != capture.managed_actor:
             raise ValueError("managed receipt changed action id or actor")
-        if observed.state in {"accepted", "steered", "queued"}:
+        goal = isinstance(value, AgentSendInput) and value.composer_command == "goal"
+        queued_clear = (
+            observed.state == "queued"
+            and operation == "action"
+            and isinstance(value, AgentActionInput)
+            and value.operation == "goal.clear"
+        )
+        if observed.state in {"accepted", "steered", "queued"} and not queued_clear:
             if (
                 operation != "send"
                 or not isinstance(value, AgentSendInput)
+                or (goal and observed.state != "queued")
                 or (
                     observed.state == "steered"
                     and (
                         value.mode != "direct"
                         or value.freshContext
                         or value.compactBeforeSend
-                        or value.compacts_conversation
+                        or value.composer_command
                     )
                 )
                 or (
                     observed.state == "queued"
                     and value.mode != "queue"
                     and not value.freshContext
-                    and not value.compacts_conversation
+                    and not value.composer_command
                 )
             ):
                 raise ValueError("receipt differs from requested delivery mode")
         elif (
             operation not in {"action", "send"}
-            or (observed.state == "applied" and operation != "action")
+            or (observed.state == "applied" and operation != "action" and not goal)
             or (
                 isinstance(value, AgentActionInput)
                 and value.operation == SIDE_CHAT_OPERATION
@@ -658,6 +666,12 @@ class AgentController:
                 view.target, view.epoch
             ):
                 return refused("ReviewStale")
+            if (
+                isinstance(value, AgentSendInput)
+                and value.composer_command == "goal"
+                and "review-composer-goal/1" not in view.capabilities
+            ):
+                return refused("ReviewComposerGoalUnavailable")
             if (
                 isinstance(value, AgentSendInput)
                 and value.freshContext

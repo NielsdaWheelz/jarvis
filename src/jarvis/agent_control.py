@@ -19,7 +19,6 @@ from pydantic import BaseModel
 
 from jarvis._json import decode_json
 from jarvis.agent_tools import (
-    AGENT_ANSWER_UPLOAD_SECONDS,
     AGENT_CALL_SECONDS,
     AGENT_CONTROL_LIMIT_BYTES,
     AGENT_FEEDBACK_SECONDS,
@@ -28,6 +27,7 @@ from jarvis.agent_tools import (
     AGENT_MANAGED_REVISION,
     AGENT_MANAGED_WRITES,
     AGENT_REVIEW_LIMIT_BYTES,
+    AGENT_UPLOAD_SECONDS,
     FRESH_CONTEXT_CAPABILITY,
     JOB_ANSWER_BYTES,
     SIDE_CHAT_CAPABILITY,
@@ -1486,6 +1486,29 @@ class AgentController:
         assert isinstance(projected, AgentControlResult)
         return HandlerSuccess(projected, actual_attempts=1)
 
+    async def call_with_files[T: BaseModel](
+        self, argv: list[str], model: type[T], text: str, attachments: tuple[UUID, ...]
+    ) -> T | WireFailure:
+        from jarvis.attachments import CustodyConflict
+
+        async with AsyncExitStack() as opened:
+            try:
+                files = await opened.enter_async_context(
+                    self._attachments.selected_files(attachments)
+                )
+            except (CustodyConflict, OSError, WorkspaceError):
+                return WireFailure(code="attachment_unavailable", dispatch="not_sent")
+            argv = list(argv)
+            for path in files:
+                argv.extend(("--file", str(path)))
+            return await self.call(
+                argv,
+                model,
+                text=text,
+                write=True,
+                deadline_seconds=AGENT_UPLOAD_SECONDS,
+            )
+
     async def _managed_call(
         self,
         value: AgentSendInput | AgentActionInput | AgentAnswerInput,
@@ -1520,26 +1543,9 @@ class AgentController:
                 {"answer": value.answer, "note": value.note}, ensure_ascii=False
             )
             if value.attachments:
-                from jarvis.attachments import CustodyConflict
-
-                async with AsyncExitStack() as opened:
-                    try:
-                        files = await opened.enter_async_context(
-                            self._attachments.selected_files(value.attachments)
-                        )
-                    except (CustodyConflict, OSError, WorkspaceError):
-                        return WireFailure(
-                            code="attachment_unavailable", dispatch="not_sent"
-                        )
-                    for path in files:
-                        argv.extend(("--file", str(path)))
-                    return await self.call(
-                        [*argv, "--stdin"],
-                        WireAnswerReceipt,
-                        text=text,
-                        write=True,
-                        deadline_seconds=AGENT_ANSWER_UPLOAD_SECONDS,
-                    )
+                return await self.call_with_files(
+                    [*argv, "--stdin"], WireAnswerReceipt, text, value.attachments
+                )
             if observe:
                 argv.append("--observe")
             return await self.call(
@@ -1593,6 +1599,13 @@ class AgentController:
                     argv.extend(["--task-reference", thread])
                 for thread in value.thread_references:
                     argv.extend(["--thread-reference", thread.model_dump_json()])
+                if value.attachments:
+                    return await self.call_with_files(
+                        [*argv, "--stdin"],
+                        WireManagedReceipt,
+                        value.text,
+                        value.attachments,
+                    )
             text = value.text
         return await self.call(
             [*argv, "--observe" if observe else "--stdin"],

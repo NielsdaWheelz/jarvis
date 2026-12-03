@@ -96,7 +96,7 @@ AGENT_REVIEW_LIMIT_BYTES = 1_048_576 + 32
 AGENT_RAW_LIMIT_BYTES = 32_768
 AGENT_CALL_SECONDS = 20.0
 # A selected batch shares a 1 GiB scratch budget; the CLI bounds each upload page.
-AGENT_ANSWER_UPLOAD_SECONDS = 3600.0
+AGENT_UPLOAD_SECONDS = 3600.0
 AGENT_FEEDBACK_SECONDS = 180.0
 AGENT_DEADLINE_SECONDS = {
     verb: 45.0
@@ -132,7 +132,8 @@ AGENT_DEADLINE_SECONDS = {
     )
 } | {
     "feedback": AGENT_FEEDBACK_SECONDS + 5.0,
-    "answer": AGENT_ANSWER_UPLOAD_SECONDS + 5.0,
+    "answer": AGENT_UPLOAD_SECONDS + 5.0,
+    "send": AGENT_UPLOAD_SECONDS + 5.0,
 }
 type AgentKey = Literal[
     "enter",
@@ -312,6 +313,8 @@ SelectedThreads = Annotated[
 
 
 class AgentSendInput(AgentTextInput):
+    text: str = Field(default="", max_length=32768)
+    attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
     mode: Literal["direct", "queue"] = "direct"
     wantResult: bool = False
     freshContext: bool = False
@@ -325,6 +328,7 @@ class AgentSendInput(AgentTextInput):
         return bool(
             words
             and words[0].casefold() == "/compact"
+            and not self.attachments
             and not self.task_references
             and not self.thread_references
         )
@@ -338,6 +342,8 @@ class AgentSendInput(AgentTextInput):
 
     @model_validator(mode="after")
     def reference_kind(self) -> Self:
+        if not self.text and not self.attachments:
+            raise ValueError("send requires text or an attachment")
         if self.compactBeforeSend and self.freshContext:
             raise ValueError("choose one context for this send")
         if self.task_references and self.thread_references:
@@ -553,7 +559,8 @@ class AgentDelegateInput(ClosedModel):
     cwd: str | None = Field(default=None, min_length=1, max_length=4096)
     after: UUID | None = None
     target: AgentTarget | None = None
-    brief: str = Field(min_length=1, max_length=32768)
+    brief: str = Field(default="", max_length=32768)
+    attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
     mode: Literal["direct", "queue"]
     model: str | None = Field(default=None, min_length=1, max_length=255)
     effort: str | None = Field(default=None, min_length=1, max_length=64)
@@ -564,6 +571,8 @@ class AgentDelegateInput(ClosedModel):
 
     @model_validator(mode="after")
     def placement(self) -> AgentDelegateInput:
+        if not self.brief and not self.attachments:
+            raise ValueError("an assignment requires a brief or an attachment")
         location = (self.machine, self.profile, self.cwd)
         if self.scratch and any(
             x is not None for x in (self.cwd, self.target, self.after)
@@ -2348,9 +2357,12 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "send",
             "send to the selected managed session. direct starts or steers a turn. "
             "queue requests a distinct turn, and queued means custody. "
+            "attachments takes ordered upload ids from this conversation. "
+            "text may be omitted with files. "
             "freshContext starts a new provider context in this conversation. "
             "a busy session queues it. requires review-fresh-context/1. "
-            "type /compact to compact in its own turn. claude also accepts preservation instructions. "
+            "type /compact to compact in its own turn. "
+            "claude also accepts preservation instructions. "
             "compactBeforeSend takes the offered resumeCompaction.item. "
             "wantResult keeps a sealed result for collection through the skid cli. "
             "use agent.delegate with that target to receive the answer automatically. "
@@ -2453,7 +2465,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "delegate",
-            "assign work in direct or queue mode. direct starts or steers a "
+            "assign work with a brief, ordered upload ids in attachments, or both. "
+            "choose uploads from this conversation. direct starts or steers a "
             "turn, queue requests a distinct turn. supply machine, profile "
             "and cwd or scratch for a new session, target for an existing "
             "managed session, or after for a follow-up to an assignment in "

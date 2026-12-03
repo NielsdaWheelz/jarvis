@@ -358,6 +358,7 @@ class WriteToolDispatcher:
                 AgentSendInput(
                     target=payload.target,
                     text=payload.brief,
+                    attachments=payload.attachments,
                     mode=payload.mode,
                     thread_references=payload.thread_references,
                 ),

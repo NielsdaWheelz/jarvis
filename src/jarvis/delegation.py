@@ -42,6 +42,9 @@ _PRIOR_DELEGATE_CONTRACT = (
 _DELEGATE_CONTRACT_WITHOUT_THREAD_REFERENCES = (
     "65711731ec08e41d0a70dfae189ccd19dc5a9885a3ab8d6492972bd91ce4d448"
 )
+_DELEGATE_CONTRACT_WITHOUT_ATTACHMENTS = (
+    "235fc33a625c013649314b5d05d4178aa32dcc55aa57ca792ab76e9eca2563e4"
+)
 
 
 def delegation_evidence(
@@ -139,14 +142,20 @@ class Delegations:
                         # registered assignments under the same effect policy.
                         if not (
                             (
-                                (
-                                    revision == _PRIOR_DELEGATE_CONTRACT
-                                    and stored.agent_target is None
+                                revision == _DELEGATE_CONTRACT_WITHOUT_ATTACHMENTS
+                                or (
+                                    "thread_references" not in stored.payload
+                                    and (
+                                        revision
+                                        == _DELEGATE_CONTRACT_WITHOUT_THREAD_REFERENCES
+                                        or (
+                                            revision == _PRIOR_DELEGATE_CONTRACT
+                                            and stored.agent_target is None
+                                        )
+                                    )
                                 )
-                                or revision
-                                == _DELEGATE_CONTRACT_WITHOUT_THREAD_REFERENCES
                             )
-                            and "thread_references" not in stored.payload
+                            and "attachments" not in stored.payload
                             and plan.grant(AGENT_DELEGATE_ID).policy_revision
                             == contract.policy_revision
                         ):
@@ -336,15 +345,18 @@ class Delegations:
         delay = 1.0
         while root is None and not cancellation.cancelled:
             try:
-                receipt = await _until_stopped(
-                    self._skid.call(
+                if first_send and request.attachments:
+                    call = self._skid.call_with_files(
+                        send, WireManagedReceipt, request.brief, request.attachments
+                    )
+                else:
+                    call = self._skid.call(
                         send if first_send else [*command, "--observe"],
                         WireManagedReceipt,
                         text=request.brief if first_send else None,
                         write=first_send,
-                    ),
-                    cancellation,
-                )
+                    )
+                receipt = await _until_stopped(call, cancellation)
             except AgentOutcomeUnknown:
                 receipt = WireFailure(code="unavailable", dispatch="unknown")
             if receipt is None:

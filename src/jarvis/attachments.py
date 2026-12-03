@@ -314,6 +314,38 @@ class AttachmentStore:
             # Same event loop as allocation, with no cancellable release step.
             self._scratch_reserved -= reserved
 
+    @asynccontextmanager
+    async def selected_files(self, ids: tuple[UUID, ...]) -> AsyncIterator[list[Path]]:
+        """Yield private, named copies of scoped uploads for one consumer."""
+        with ExitStack() as opened:
+            selections: list[tuple[str, BinaryIO, int, str]] = []
+            total = 0
+            for identifier in ids:
+                record, stream = await self._pin_pending(identifier)
+                opened.enter_context(stream)
+                name = record.filename or "attachment"
+                if (
+                    Path(name).name != name
+                    or name in (".", "..")
+                    or not record.size_bytes
+                    or not record.sha256
+                ):
+                    raise CustodyConflict("Unavailable")
+                selections.append((name, stream, record.size_bytes, record.sha256))
+                total += record.size_bytes
+            async with self.transfer_scratch(total) as scratch:
+                with tempfile.TemporaryDirectory(dir=scratch) as folder:
+                    paths: list[Path] = []
+                    for index, (name, stream, size, digest) in enumerate(selections):
+                        path = Path(folder) / str(index) / name
+                        path.parent.mkdir()
+                        with path.open("xb") as out:
+                            await joined_thread(
+                                copy_verified, stream, out.write, size, digest
+                            )
+                        paths.append(path)
+                    yield paths
+
     @contextmanager
     def _scratch_output(self) -> Iterator[tuple[BinaryIO, Path]]:
         # A private directory keeps the unfinished file outside the named quota

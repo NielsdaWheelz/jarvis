@@ -397,9 +397,12 @@ class AgentAnswerInput(AgentTargetInput):
     workId: str | None = Field(default=None, min_length=1)
     answer: str
     note: str = ""
+    attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
 
     @model_validator(mode="after")
     def bounded_answer(self) -> AgentAnswerInput:
+        if self.attachments and self.note:
+            raise ValueError("use files with a custom answer")
         _literal_text(self.answer + self.note)
         if (self.answer and not self.answer.strip()) or (self.note and not self.answer):
             raise ValueError("use an explicit empty answer to skip, with no note")
@@ -1396,6 +1399,7 @@ class ReviewInteraction(ClosedModel):
     workId: str | None = None
     choices: tuple[str, ...] = ()
     allowsText: bool = False
+    allowsAttachments: bool = False
     allowsNote: bool = False
     allowsSkip: bool = False
     answerUnavailableReason: str | None = None
@@ -2315,7 +2319,9 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "answer the named pending interaction from agent.info at its exact epoch. "
             "copy the prompt's workId when present. use an offered choice or allowed "
             "text, a note with an eligible choice, "
-            "or an empty answer only when skip is offered.",
+            "or an empty answer when skip is offered. when allowsAttachments is true, "
+            "attachments takes accepted upload ids from this conversation. "
+            "files may be the whole answer.",
             controller.answer,
         ),
         (

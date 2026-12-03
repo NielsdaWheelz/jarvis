@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Never, cast
 from uuid import UUID, uuid4
@@ -113,9 +114,11 @@ from jarvis.agent_tools import (
     validate_stored_agent_evidence,
 )
 from jarvis.delegation import Delegations
+from jarvis.workspace_mcp import WorkspaceError
 
 if TYPE_CHECKING:
     from jarvis.actions import ActionStore, StoredAction
+    from jarvis.attachments import AttachmentStore
 
 
 class AgentOutcomeUnknown(RuntimeError):
@@ -462,12 +465,14 @@ class AgentController:
         state_directory: Path,
         actions: ActionStore,
         source_conversation_id: str,
+        attachments: AttachmentStore,
     ) -> None:
         if not cli_path.is_absolute() or not state_directory.is_absolute():
             raise ValueError("agent CLI and installed state directory must be absolute")
         self.cli_path = cli_path
         self.state_directory = state_directory
         self._actions = actions
+        self._attachments = attachments
         self.source_conversation_id = source_conversation_id
         self.delegations = Delegations(self, actions, source_conversation_id)
 
@@ -679,7 +684,12 @@ class AgentController:
                     return refused("managed_interaction_unavailable")
                 choice = value.answer in interaction.choices
                 if (
-                    (not value.answer and not interaction.allowsSkip)
+                    (value.attachments and not interaction.allowsAttachments)
+                    or (
+                        not value.answer
+                        and not value.attachments
+                        and not interaction.allowsSkip
+                    )
                     or (value.answer and not choice and not interaction.allowsText)
                     or (value.note and (not choice or not interaction.allowsNote))
                 ):
@@ -1480,22 +1490,40 @@ class AgentController:
             actor.conversation.model_dump_json(),
         ]
         if isinstance(value, AgentAnswerInput):
+            argv = [
+                "answer",
+                *address,
+                "--id",
+                str(value.interactionId),
+                "--action-id",
+                str(action_id),
+            ]
+            if observe and value.attachments:
+                return await self.call([*argv, "--observe"], WireAnswerReceipt)
+            text = json.dumps(
+                {"answer": value.answer, "note": value.note}, ensure_ascii=False
+            )
+            if value.attachments:
+                from jarvis.attachments import CustodyConflict
+
+                async with AsyncExitStack() as opened:
+                    try:
+                        files = await opened.enter_async_context(
+                            self._attachments.selected_files(value.attachments)
+                        )
+                    except (CustodyConflict, OSError, WorkspaceError):
+                        return WireFailure(
+                            code="attachment_unavailable", dispatch="not_sent"
+                        )
+                    for path in files:
+                        argv.extend(("--file", str(path)))
+                    return await self.call(
+                        [*argv, "--stdin"], WireAnswerReceipt, text=text, write=True
+                    )
+            if observe:
+                argv.append("--observe")
             return await self.call(
-                [
-                    "answer",
-                    *address,
-                    "--id",
-                    str(value.interactionId),
-                    "--action-id",
-                    str(action_id),
-                    "--stdin",
-                    *(["--observe"] if observe else []),
-                ],
-                WireAnswerReceipt,
-                text=json.dumps(
-                    {"answer": value.answer, "note": value.note}, ensure_ascii=False
-                ),
-                write=not observe,
+                [*argv, "--stdin"], WireAnswerReceipt, text=text, write=not observe
             )
         if isinstance(value, AgentActionInput):
             if value.operation == SIDE_CHAT_OPERATION:

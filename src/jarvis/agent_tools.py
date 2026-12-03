@@ -64,6 +64,7 @@ AGENT_READ_IDS = tuple(
         "conversations",
         "worktrees",
         "worktree_removal",
+        "saved_conversations",
         "lifecycle_status",
         "lifecycle_observe",
         "workspace_reference",
@@ -79,6 +80,7 @@ AGENT_WRITE_IDS = tuple(
         "trust_grant",
         "worktree_remove",
         "lifecycle",
+        "triage",
         "send",
         "action",
         "answer",
@@ -116,6 +118,7 @@ AGENT_DEADLINE_SECONDS = {
         "trust_grant",
         "worktree_remove",
         "lifecycle",
+        "triage",
         "text",
         "keys",
         "stop",
@@ -131,6 +134,7 @@ AGENT_DEADLINE_SECONDS = {
         "conversations",
         "worktrees",
         "worktree_removal",
+        "saved_conversations",
         "lifecycle_status",
         "lifecycle_observe",
         "workspace_reference",
@@ -138,6 +142,7 @@ AGENT_DEADLINE_SECONDS = {
         "trust_grant",
         "worktree_remove",
         "lifecycle",
+        "triage",
         "send",
         "action",
         "answer",
@@ -1615,16 +1620,29 @@ class UsageLimitFailure(ClosedModel):
     recoveryState: Literal["armed", "cancelled", "claimed"] | None = None
 
 
-LifecycleState = Literal["active", "settled", "snoozed", "archived"]
+LifecycleState = Literal["active", "settled", "snoozed", "archived", "deleted"]
+LifecycleStamp = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+SavedOrderKey = Annotated[str, Field(pattern=r"^0?[a-z]*[b-z]$")]
+
+
+class SavedOrderScope(ClosedModel):
+    profile: AgentProfile
+    account: LifecycleStamp
+    cwd: str = Field(min_length=1)
 
 
 class ConversationLifecycle(ClosedModel):
-    triageStamp: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    title: str | None = Field(default=None, min_length=1)
+    triageStamp: LifecycleStamp | None = None
+    pinOrderKey: SavedOrderKey | None = None
+    activeOrderKey: SavedOrderKey | None = None
     autoSettleDisabled: StrictBool = False
     canQueueSettle: StrictBool = False
     canQueueSnooze: StrictBool = False
     read: StrictBool | None = None
-    completedRevision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    completedRevision: LifecycleStamp | None = None
     state: LifecycleState
     pinnedAt: AwareDatetime | None = None
     observedAt: AwareDatetime
@@ -1646,6 +1664,51 @@ class SavedConversationAddress(ClosedModel):
         return ["lifecycle", "--machine-id", self.machineId, "--thread-id", self.thread]
 
 
+class SavedConversationMove(ClosedModel):
+    thread: CanonicalUuid
+    neighbor: CanonicalUuid
+    visible: tuple[CanonicalUuid, ...] = Field(min_length=2, max_length=60)
+
+
+class SavedConversationsInput(ClosedModel):
+    machineId: AgentMachineId
+    profile: AgentProfile
+    cwd: str
+    query: str = Field(max_length=256)
+    move: SavedConversationMove | None = None
+
+
+class SavedConversationRow(ClosedModel):
+    conversation: ManagedConversation
+    cwd: str
+    updatedAt: AwareDatetime
+    archived: StrictBool
+    createdAt: AwareDatetime | None = None
+    name: str | None = None
+    project: str | None = None
+    tag: str | None = None
+    nativeArchived: StrictBool = False
+    appOnly: StrictBool = False
+    lifecycle: ConversationLifecycle | None = None
+    pinned: StrictBool | None = None
+    read: StrictBool | None = None
+    pinOperation: str | None = None
+    deleteArchived: StrictBool = False
+    readRevision: str | None = None
+
+
+class SavedOrderAssignment(ClosedModel):
+    thread: CanonicalUuid
+    key: SavedOrderKey
+    previous: str = Field(pattern=r"^(?:0?[a-z]*[b-z])?$")
+
+
+class SavedConversationsPage(ClosedModel):
+    conversations: tuple[SavedConversationRow, ...]
+    orderPlan: tuple[SavedOrderAssignment, ...] = ()
+    truncated: StrictBool = False
+
+
 class AgentLifecycleInput(SavedConversationAddress):
     operation: Literal[
         "pin",
@@ -1656,7 +1719,102 @@ class AgentLifecycleInput(SavedConversationAddress):
         "mark-unread",
         "auto-settle-follow",
         "auto-settle-never",
+        "regenerate-title",
+        "settle",
+        "unsettle",
+        "unsnooze",
     ]
+
+    def change_args(self) -> list[str]:
+        return ["--operation", self.operation]
+
+
+class AgentTriageInput(SavedConversationAddress):
+    operation: Literal[
+        "mark-read",
+        "mark-unread",
+        "settle",
+        "snooze",
+        "unsettle",
+        "unsnooze",
+        "pin",
+        "restore",
+        "delete",
+        "reorder-active",
+        "reorder-pinned",
+    ]
+    expectedTriage: LifecycleStamp | None = None
+    completedRevision: LifecycleStamp | None = None
+    expectedLatestRunId: ScopedThreadId | None = None
+    undoOf: CanonicalUuid | None = None
+    until: AwareDatetime | None = None
+    confirm: StrictBool = False
+    selection: SavedOrderScope | None = None
+    orderKey: SavedOrderKey | None = None
+    previousOrderKey: SavedOrderKey | None = None
+
+    @model_validator(mode="after")
+    def check_change(self) -> Self:
+        ordering = self.operation in ("reorder-active", "reorder-pinned")
+        if ordering != (self.orderKey is not None) or ordering != (
+            self.selection is not None
+        ):
+            raise ValueError("reordering requires the selected scope and order key")
+        if self.previousOrderKey is not None and not ordering:
+            raise ValueError("only reordering accepts a previous key")
+        if self.confirm != (self.operation == "delete"):
+            raise ValueError("app deletion requires explicit confirmation")
+        if (self.until is not None) != (self.operation == "snooze"):
+            raise ValueError("snooze requires a wake time")
+        if self.expectedTriage is not None and self.operation not in (
+            "settle",
+            "snooze",
+        ):
+            raise ValueError("only settle and snooze accept an observed triage stamp")
+        if self.completedRevision is not None and self.operation not in (
+            "mark-read",
+            "mark-unread",
+        ):
+            raise ValueError("only read marks accept a completion revision")
+        if self.expectedLatestRunId is not None and self.operation != "settle":
+            raise ValueError("only settle accepts an expected latest turn")
+        if self.undoOf is not None and self.operation not in (
+            "unsettle",
+            "unsnooze",
+            "pin",
+            "restore",
+        ):
+            raise ValueError("the operation has no matching undo")
+        return self
+
+    def change_args(self) -> list[str]:
+        args = ["--operation", self.operation]
+        if self.selection is not None:
+            args.extend(
+                [
+                    "--profile",
+                    self.selection.profile,
+                    "--expected-account",
+                    self.selection.account,
+                    "--cwd",
+                    self.selection.cwd,
+                ]
+            )
+        if self.confirm:
+            args.append("--confirm")
+        if self.until is not None:
+            args.extend(["--until", self.until.isoformat()])
+        for flag, value in (
+            ("--order-key", self.orderKey),
+            ("--previous-order-key", self.previousOrderKey),
+            ("--expected-triage", self.expectedTriage),
+            ("--completed-revision", self.completedRevision),
+            ("--turn", self.expectedLatestRunId),
+            ("--undo-of", self.undoOf),
+        ):
+            if value is not None:
+                args.extend([flag, str(value)])
+        return args
 
 
 class SideChatLifecycle(ClosedModel):
@@ -1668,13 +1826,40 @@ class SideChatLifecycle(ClosedModel):
 class AgentLifecycleReceipt(ClosedModel):
     id: UUID
     thread: CanonicalUuid
-    state: Literal["applied", "refused"]
+    state: Literal["pending", "applied", "refused"]
+    titleOutcome: (
+        Literal["pending", "renamed", "unchanged", "failed", "stale"] | None
+    ) = None
     lifecycle: ConversationLifecycle
     sideChats: tuple[SideChatLifecycle, ...] = ()
     reason: str | None = None
 
-    def matches(self, original: AgentLifecycleInput, action_id: UUID | None) -> bool:
-        return self.thread == original.thread and self.id == action_id
+    @model_validator(mode="after")
+    def check_title_outcome(self) -> Self:
+        if self.titleOutcome is None:
+            if self.state == "pending":
+                raise ValueError("only title generation can be pending")
+        elif (
+            self.state
+            != {
+                "pending": "pending",
+                "renamed": "applied",
+                "unchanged": "applied",
+                "failed": "refused",
+                "stale": "refused",
+            }[self.titleOutcome]
+        ):
+            raise ValueError("title outcome differs from receipt state")
+        return self
+
+    def matches(
+        self, original: AgentLifecycleInput | AgentTriageInput, action_id: UUID | None
+    ) -> bool:
+        return (
+            self.thread == original.thread
+            and self.id == action_id
+            and (self.titleOutcome is None or original.operation == "regenerate-title")
+        )
 
 
 class ResumeCompaction(ClosedModel):
@@ -2421,10 +2606,10 @@ def validate_stored_agent_evidence(
         "stop",
     }:
         raise ValueError("foreign write evidence")
-    if (
-        isinstance(evidence.observed, AgentLifecycleReceipt)
-        and operation != "lifecycle"
-    ):
+    if isinstance(evidence.observed, AgentLifecycleReceipt) and operation not in {
+        "lifecycle",
+        "triage",
+    }:
         raise ValueError("foreign saved conversation evidence")
     if isinstance(evidence.observed, WireTrustReceipt) and operation != "trust_grant":
         raise ValueError("foreign workspace consent evidence")
@@ -2450,7 +2635,9 @@ AGENT_INPUT_TYPES: dict[str, type[BaseModel]] = {
     "read": AgentReadInput,
     "input_history": AgentInputHistoryInput,
     "conversations": AgentConversationsInput,
+    "saved_conversations": SavedConversationsInput,
     "lifecycle": AgentLifecycleInput,
+    "triage": AgentTriageInput,
     "lifecycle_status": SavedConversationAddress,
     "lifecycle_observe": AgentObserveInput,
     "worktrees": AgentTargetInput,
@@ -2482,7 +2669,9 @@ AGENT_SUCCESS_TYPES: dict[str, type[BaseModel]] = {
     "read": AgentReadResult,
     "input_history": AgentInputHistoryResult,
     "conversations": AgentConversationsResult,
+    "saved_conversations": SavedConversationsPage,
     "lifecycle": AgentLifecycleReceipt,
+    "triage": AgentLifecycleReceipt,
     "lifecycle_status": ConversationLifecycle,
     "lifecycle_observe": AgentLifecycleReceipt,
     "worktrees": AgentWorktreesResult,
@@ -2514,6 +2703,7 @@ def agent_tool_limits(verb: str) -> ToolLimits:
         "work_inspect": AGENT_REVIEW_LIMIT_BYTES,
         "input_history": AGENT_REVIEW_LIMIT_BYTES,
         "conversations": AGENT_REVIEW_LIMIT_BYTES,
+        "saved_conversations": AGENT_REVIEW_LIMIT_BYTES,
         "worktrees": AGENT_REVIEW_LIMIT_BYTES,
         "workspace_reference": AGENT_REVIEW_LIMIT_BYTES,
     }.get(verb, AGENT_CONTROL_LIMIT_BYTES)
@@ -2540,7 +2730,9 @@ def agent_implementation(tool: ToolId) -> str:
         "worktrees",
         "worktree_remove",
         "lifecycle",
+        "triage",
         "worktree_removal",
+        "saved_conversations",
         "lifecycle_status",
         "lifecycle_observe",
         "workspace_reference",
@@ -2612,6 +2804,13 @@ def agent_family(controller: AgentController) -> ToolFamily:
             controller.conversations,
         ),
         (
+            "saved_conversations",
+            "list active saved rows by machine and profile, including dormant threads. "
+            "to plan a move, supply the exact visible section, thread and adjacent "
+            "neighbor. apply each returned order assignment with agent.triage.",
+            controller.saved_conversations,
+        ),
+        (
             "lifecycle_status",
             "read saved conversation visibility and pin. copy machineId from the "
             "thread reference environmentId or managed target session.machine, "
@@ -2621,15 +2820,22 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "lifecycle",
-            "change read state, auto-settlement, pin or archive for this conversation. "
-            "use the same machineId and thread as agent.lifecycle_status. "
-            "archive closes its idle writer and retains the draft. "
-            "check an uncertain action with agent.lifecycle_observe.",
+            "change read state, pin, archive, settle or regenerate the title of a "
+            "conversation. archive retains its draft. copy machineId and thread from "
+            "agent.lifecycle_status. observe a pending or uncertain action by its id.",
+            controller.lifecycle,
+        ),
+        (
+            "triage",
+            "apply a saved conversation change with the displayed completion, triage "
+            "stamp, wake time, order assignment or original undo id as applicable. "
+            "delete requires confirm and includes attached side chats. inspect the "
+            "original receipt with agent.lifecycle_observe.",
             controller.lifecycle,
         ),
         (
             "lifecycle_observe",
-            "read this conversation's original agent.lifecycle receipt by actionId.",
+            "read the original saved lifecycle or triage receipt by actionId.",
             controller.lifecycle_observe,
         ),
         (

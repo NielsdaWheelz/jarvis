@@ -63,6 +63,7 @@ from jarvis.agent_tools import (
     AgentStartInput,
     AgentTarget,
     AgentTargetInput,
+    AgentTriageInput,
     AgentTrustGrantInput,
     AgentTrustResult,
     AgentWorktreeRemovalReceipt,
@@ -2119,7 +2120,12 @@ def _check_action_progress(stored: StoredAction) -> None:
                     if isinstance(
                         worker_receipt, AgentLifecycleReceipt
                     ) and not worker_receipt.matches(
-                        AgentLifecycleInput.model_validate(stored.payload), stored.id
+                        (
+                            AgentTriageInput
+                            if verb == "triage"
+                            else AgentLifecycleInput
+                        ).model_validate(stored.payload),
+                        stored.id,
                     ):
                         raise ValueError("lifecycle receipt differs from its action")
                     if isinstance(
@@ -2407,6 +2413,7 @@ def _agent_receipt_resolution(
         | AgentTargetInput
         | AgentTrustGrantInput
         | AgentLifecycleInput
+        | AgentTriageInput
         | AgentWorktreeRemoveInput,
     ):
         raise ActionPersistenceDefect("worker receipt has foreign input")

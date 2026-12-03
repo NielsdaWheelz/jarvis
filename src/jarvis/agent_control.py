@@ -82,6 +82,7 @@ from jarvis.agent_tools import (
     AgentTarget,
     AgentTargetInput,
     AgentTextInput,
+    AgentTriageInput,
     AgentTrustGrantInput,
     AgentTrustInspectInput,
     AgentTrustInspection,
@@ -99,6 +100,8 @@ from jarvis.agent_tools import (
     ConversationLifecycle,
     ObservedSession,
     SavedConversationAddress,
+    SavedConversationsInput,
+    SavedConversationsPage,
     TerminalStatus,
     WireAnswerReceipt,
     WireConversationSearch,
@@ -141,6 +144,7 @@ def classify_agent_receipt(
     | AgentTargetInput
     | AgentTrustGrantInput
     | AgentLifecycleInput
+    | AgentTriageInput
     | AgentWorktreeRemoveInput,
     observed: AgentObservation | None,
     *,
@@ -167,8 +171,8 @@ def classify_agent_receipt(
     elif operation == "trust_grant":
         if not isinstance(value, AgentTrustGrantInput):
             raise ValueError("foreign workspace grant input")
-    elif operation == "lifecycle":
-        if not isinstance(value, AgentLifecycleInput):
+    elif operation in {"lifecycle", "triage"}:
+        if not isinstance(value, AgentLifecycleInput | AgentTriageInput):
             raise ValueError("foreign saved conversation input")
     elif operation == "worktree_remove":
         if not isinstance(value, AgentWorktreeRemoveInput):
@@ -250,8 +254,8 @@ def classify_agent_receipt(
         )
     if isinstance(observed, AgentLifecycleReceipt):
         if (
-            operation != "lifecycle"
-            or not isinstance(value, AgentLifecycleInput)
+            operation not in {"lifecycle", "triage"}
+            or not isinstance(value, AgentLifecycleInput | AgentTriageInput)
             or not observed.matches(value, action_id)
         ):
             raise ValueError("saved conversation receipt differs from its action")
@@ -1186,6 +1190,36 @@ class AgentController:
             actual_attempts=1,
         )
 
+    async def saved_conversations(
+        self, value: SavedConversationsInput, context: ExecutionContext | None = None
+    ) -> HandlerSuccess[SavedConversationsPage]:
+        args = [
+            "saved-conversations",
+            "--machine-id",
+            value.machineId,
+            "--profile",
+            value.profile,
+        ]
+        if value.cwd:
+            args.extend(["--cwd", value.cwd])
+        if value.query:
+            args.append(f"--query={value.query}")
+        if move := value.move:
+            args.extend(
+                [
+                    "--move",
+                    move.thread,
+                    "--neighbor",
+                    move.neighbor,
+                    "--visible",
+                    ",".join(move.visible),
+                ]
+            )
+        page = await self.call(args, SavedConversationsPage)
+        if isinstance(page, WireFailure):
+            self._failure(page)
+        return HandlerSuccess(page, actual_attempts=1)
+
     async def lifecycle_status(
         self, value: SavedConversationAddress, context: ExecutionContext | None = None
     ) -> HandlerSuccess[ConversationLifecycle]:
@@ -1195,13 +1229,13 @@ class AgentController:
         return HandlerSuccess(state, actual_attempts=1)
 
     async def lifecycle(
-        self, value: AgentLifecycleInput, context: ExecutionContext
+        self, value: AgentLifecycleInput | AgentTriageInput, context: ExecutionContext
     ) -> HandlerSuccess[AgentLifecycleReceipt]:
         action_id = self._effect_id(context)
         argv = [*value.lifecycle_args(), "--id", str(action_id)]
         try:
             observed = await self.call(
-                [*argv, "--operation", value.operation],
+                [*argv, *value.change_args()],
                 AgentLifecycleReceipt,
                 write=True,
             )
@@ -1213,7 +1247,10 @@ class AgentController:
                 observed = recovered
         try:
             projected = classify_agent_receipt(
-                "lifecycle", value, observed, action_id=action_id
+                "triage" if isinstance(value, AgentTriageInput) else "lifecycle",
+                value,
+                observed,
+                action_id=action_id,
             )
         except ValueError as exc:
             raise AgentOutcomeUnknown("invalid saved conversation receipt") from exc
@@ -1233,11 +1270,16 @@ class AgentController:
         )
         if (
             stored is None
-            or stored.tool_name != "agent.lifecycle"
+            or stored.tool_name not in {"agent.lifecycle", "agent.triage"}
             or not stored.attempts
         ):
             self._failure(WireFailure(code="action_not_found", dispatch="not_sent"))
-        original = AgentLifecycleInput.model_validate(stored.payload)
+        model = (
+            AgentTriageInput
+            if stored.tool_name == "agent.triage"
+            else AgentLifecycleInput
+        )
+        original = model.model_validate(stored.payload)
         receipt = await self.call(
             [*original.lifecycle_args(), "--id", str(value.actionId), "--observe"],
             AgentLifecycleReceipt,

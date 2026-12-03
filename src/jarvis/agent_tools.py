@@ -95,6 +95,8 @@ AGENT_INFO_LIMIT_BYTES = AGENT_INVENTORY_LIMIT_BYTES + 1_048_576
 AGENT_REVIEW_LIMIT_BYTES = 1_048_576 + 32
 AGENT_RAW_LIMIT_BYTES = 32_768
 AGENT_CALL_SECONDS = 20.0
+# A selected batch shares a 1 GiB scratch budget; the CLI bounds each upload page.
+AGENT_ANSWER_UPLOAD_SECONDS = 3600.0
 AGENT_FEEDBACK_SECONDS = 180.0
 AGENT_DEADLINE_SECONDS = {
     verb: 45.0
@@ -128,7 +130,10 @@ AGENT_DEADLINE_SECONDS = {
         "close",
         "delegate",
     )
-} | {"feedback": AGENT_FEEDBACK_SECONDS + 5.0}
+} | {
+    "feedback": AGENT_FEEDBACK_SECONDS + 5.0,
+    "answer": AGENT_ANSWER_UPLOAD_SECONDS + 5.0,
+}
 type AgentKey = Literal[
     "enter",
     "escape",

@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from jarvis._json import decode_json
 from jarvis.agent_tools import (
+    AGENT_ANSWER_UPLOAD_SECONDS,
     AGENT_CALL_SECONDS,
     AGENT_CONTROL_LIMIT_BYTES,
     AGENT_FEEDBACK_SECONDS,
@@ -1518,7 +1519,11 @@ class AgentController:
                     for path in files:
                         argv.extend(("--file", str(path)))
                     return await self.call(
-                        [*argv, "--stdin"], WireAnswerReceipt, text=text, write=True
+                        [*argv, "--stdin"],
+                        WireAnswerReceipt,
+                        text=text,
+                        write=True,
+                        deadline_seconds=AGENT_ANSWER_UPLOAD_SECONDS,
                     )
             if observe:
                 argv.append("--observe")

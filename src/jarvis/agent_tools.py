@@ -1403,6 +1403,23 @@ class QueuedMessage(ClosedModel):
     digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+class PromptAddress(ClosedModel):
+    turn: ReviewWorkID
+    item: ReviewWorkID
+
+
+class PromptEditOffer(ClosedModel):
+    attachmentCount: int = Field(ge=0, strict=True)
+    restoreFiles: bool = Field(strict=True)
+
+
+class WirePromptOffer(ClosedModel):
+    target: ManagedTarget
+    epoch: UUID
+    prompt: PromptAddress
+    editFromHere: PromptEditOffer | None = None
+
+
 class WireWorkInspectionPage(ClosedModel):
     # Only these fields from the generic ReviewPage can reach this tool.
     model_config = ConfigDict(extra="ignore")
@@ -2570,6 +2587,9 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "perform an available typed action from agent.info with its exact epoch, "
             "operation and targetId if offered. for each argument give its form field "
             "key and one of text, integer, boolean or jsonValue (JSON text). "
+            "for message.edit, take targetId from the selected prompt's acceptedItem "
+            "and turnId from its actualRoot. choose restoreFiles explicitly. the "
+            "original prompt returns to the draft without sending. "
             "for claude.mcp.oauth.complete, use the private handoff and pass its "
             "callbackRef as text with the same targetId. "
             "when review-side-chat/1 is offered, thread.side-chat takes the target "

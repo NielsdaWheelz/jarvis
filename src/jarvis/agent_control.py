@@ -110,6 +110,7 @@ from jarvis.agent_tools import (
     WireInventory,
     WireManagedLaunch,
     WireManagedReceipt,
+    WirePromptOffer,
     WireReadResult,
     WireSideChatReceipt,
     WireStartResult,
@@ -717,6 +718,45 @@ class AgentController:
                     if (
                         view.environmentId is None
                         or SIDE_CHAT_CAPABILITY not in view.capabilities
+                    ):
+                        return refused("managed_action_unavailable")
+                elif value.operation == "message.edit":
+                    args = json.loads(value.body()).get("arguments", {})
+                    turn, files = args.get("turnId"), args.get("restoreFiles")
+                    if (
+                        not value.targetId
+                        or not isinstance(turn, str)
+                        or type(files) is not bool
+                    ):
+                        return refused("invalid_input")
+                    offer = await self.call(
+                        [
+                            "info",
+                            target.handle,
+                            "--machine",
+                            target.machine,
+                            "--conversation",
+                            view.target.conversation.model_dump_json(),
+                            "--epoch",
+                            str(view.epoch),
+                            "--turn",
+                            turn,
+                            "--item",
+                            value.targetId,
+                        ],
+                        WirePromptOffer,
+                    )
+                    if isinstance(offer, WireFailure):
+                        return refused(offer.code)
+                    if (
+                        offer.target != view.target
+                        or offer.epoch != view.epoch
+                        or offer.prompt.turn != turn
+                        or offer.prompt.item != value.targetId
+                    ):
+                        return refused("ReviewStale")
+                    if not offer.editFromHere or (
+                        files and not offer.editFromHere.restoreFiles
                     ):
                         return refused("managed_action_unavailable")
                 elif value.operation == "request.answer" or not any(

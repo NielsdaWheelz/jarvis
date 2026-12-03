@@ -316,12 +316,14 @@ def classify_agent_receipt(
                         value.mode != "direct"
                         or value.freshContext
                         or value.compactBeforeSend
+                        or value.compacts_conversation
                     )
                 )
                 or (
                     observed.state == "queued"
                     and value.mode != "queue"
                     and not value.freshContext
+                    and not value.compacts_conversation
                 )
             ):
                 raise ValueError("receipt differs from requested delivery mode")

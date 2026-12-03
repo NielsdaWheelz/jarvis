@@ -319,6 +319,16 @@ class AgentSendInput(AgentTextInput):
     task_references: tuple[CanonicalUuid, ...] = Field(default=(), max_length=16)
     thread_references: SelectedThreads = ()
 
+    @property
+    def compacts_conversation(self) -> bool:
+        words = self.text.strip().split(maxsplit=1)
+        return bool(
+            words
+            and words[0].casefold() == "/compact"
+            and not self.task_references
+            and not self.thread_references
+        )
+
     @field_validator("task_references")
     @classmethod
     def unique_references(cls, ids: tuple[str, ...]) -> tuple[str, ...]:

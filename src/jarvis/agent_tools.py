@@ -1625,6 +1625,7 @@ LifecycleStamp = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
 SavedOrderKey = Annotated[str, Field(pattern=r"^0?[a-z]*[b-z]$")]
+PreviousSavedOrderKey = Annotated[str, Field(pattern=r"^(?:0?[a-z]*[b-z])?$")]
 
 
 class SavedOrderScope(ClosedModel):
@@ -1700,7 +1701,7 @@ class SavedConversationRow(ClosedModel):
 class SavedOrderAssignment(ClosedModel):
     thread: CanonicalUuid
     key: SavedOrderKey
-    previous: str = Field(pattern=r"^(?:0?[a-z]*[b-z])?$")
+    previous: PreviousSavedOrderKey
 
 
 class SavedConversationsPage(ClosedModel):
@@ -1751,7 +1752,7 @@ class AgentTriageInput(SavedConversationAddress):
     confirm: StrictBool = False
     selection: SavedOrderScope | None = None
     orderKey: SavedOrderKey | None = None
-    previousOrderKey: SavedOrderKey | None = None
+    previousOrderKey: PreviousSavedOrderKey | None = None
 
     @model_validator(mode="after")
     def check_change(self) -> Self:
@@ -1806,7 +1807,7 @@ class AgentTriageInput(SavedConversationAddress):
             args.extend(["--until", self.until.isoformat()])
         for flag, value in (
             ("--order-key", self.orderKey),
-            ("--previous-order-key", self.previousOrderKey),
+            ("--previous-order-key", self.previousOrderKey or None),
             ("--expected-triage", self.expectedTriage),
             ("--completed-revision", self.completedRevision),
             ("--turn", self.expectedLatestRunId),
@@ -2807,7 +2808,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "saved_conversations",
             "list active saved rows by machine and profile, including dormant threads. "
             "to plan a move, supply the exact visible section, thread and adjacent "
-            "neighbor. apply each returned order assignment with agent.triage.",
+            "neighbor. apply each assignment with agent.triage. use its key and "
+            "previous, the request profile and the row's conversation.account and cwd.",
             controller.saved_conversations,
         ),
         (

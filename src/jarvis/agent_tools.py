@@ -1525,8 +1525,20 @@ class ResumeCompaction(ClosedModel):
     updatedAt: AwareDatetime
 
 
+class ProposedPlanDetail(ClosedModel):
+    sourceThreadId: ScopedThreadId
+    sourceItemId: str = Field(min_length=1)
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ProposedPlanSummary(ClosedModel):
+    detail: ProposedPlanDetail
+    preview: str = Field(max_length=161)
+
+
 class AgentManagedView(ClosedModel):
     epoch: UUID
+    proposedPlans: tuple[ProposedPlanSummary, ...] = ()
     resumeCompaction: ResumeCompaction | None = None
     lifecycle: ConversationLifecycle | None = None
     environmentId: ScopedThreadId | None = None

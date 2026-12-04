@@ -2434,6 +2434,7 @@ def _agent_receipt_resolution(
         result is None
         or (
             isinstance(result, AgentManagedResult)
+            and result.responseMode != "message"
             and result.state in {"claimed", "unknown"}
         )
         or (isinstance(result, AgentTrustResult) and result.state == "unknown")

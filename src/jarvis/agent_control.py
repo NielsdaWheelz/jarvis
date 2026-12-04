@@ -113,6 +113,7 @@ from jarvis.agent_tools import (
     WireInventory,
     WireManagedLaunch,
     WireManagedReceipt,
+    WireMessageAnswerReceipt,
     WirePromptOffer,
     WireReadResult,
     WireSideChatReceipt,
@@ -297,7 +298,9 @@ def classify_agent_receipt(
             childEpoch=observed.readyEpoch,
             reason=observed.reason,
         )
-    if isinstance(observed, WireManagedReceipt | WireAnswerReceipt):
+    if isinstance(
+        observed, WireManagedReceipt | WireAnswerReceipt | WireMessageAnswerReceipt
+    ):
         if (
             capture is None
             or capture.managed_actor is None
@@ -307,7 +310,7 @@ def classify_agent_receipt(
             raise ValueError("managed receipt lacks captured authority")
         if observed.epoch != capture.managed_epoch or value.target != capture.target:
             raise ValueError("managed receipt differs from its capture")
-        if isinstance(observed, WireAnswerReceipt):
+        if isinstance(observed, WireAnswerReceipt | WireMessageAnswerReceipt):
             if (
                 operation != "answer"
                 or not isinstance(value, AgentAnswerInput)
@@ -316,6 +319,41 @@ def classify_agent_receipt(
                 raise ValueError("foreign interaction receipt")
             if observed.actionId != action_id:
                 raise ValueError("interaction receipt changed its action id")
+            attachments = observed.attachments
+            if attachments and not (
+                value.attachments or any(field.attachments for field in value.fields)
+            ):
+                attachments = None
+            if isinstance(observed, WireMessageAnswerReceipt):
+                if value.responseMode != "message":
+                    raise ValueError("unexpected message question receipt")
+                if observed.winnerActionId == action_id and (
+                    (
+                        value.decision == "dismiss"
+                        and observed.state
+                        in {"queued", "sent", "superseded", "removed"}
+                    )
+                    or (value.decision == "answer" and observed.state == "dismissed")
+                ):
+                    raise ValueError("message receipt changed the winning decision")
+                return AgentManagedResult(
+                    actionId=action_id,
+                    target=value.target,
+                    state=observed.state,
+                    interactionId=observed.interactionId,
+                    responseMode=observed.responseMode,
+                    winnerActionId=observed.winnerActionId,
+                    attachments=attachments
+                    if value.decision == "answer"
+                    and observed.state in {"sent", "queued"}
+                    and observed.winnerActionId == action_id
+                    else None,
+                    actualRoot=observed.actualRoot,
+                    acceptedItem=observed.acceptedItem,
+                    reason=observed.reason,
+                )
+            if value.responseMode is not None:
+                raise ValueError("unexpected native callback receipt")
             if (
                 observed.state in {"recorded", "submitted", "closed", "refused"}
                 and capture.managed_request_id is not None
@@ -328,6 +366,9 @@ def classify_agent_receipt(
                 state=observed.state,
                 interactionId=observed.interactionId,
                 nativeId=observed.nativeId,
+                attachments=attachments
+                if observed.state in {"recorded", "submitted", "closed"}
+                else None,
                 reason=observed.reason,
             )
         if observed.actionId != action_id or observed.target != capture.managed_actor:
@@ -339,6 +380,7 @@ def classify_agent_receipt(
             and isinstance(value, AgentActionInput)
             and value.operation == "goal.clear"
         )
+        attachments = None
         if observed.state in {"accepted", "steered", "queued"} and not queued_clear:
             if (
                 operation != "send"
@@ -361,6 +403,8 @@ def classify_agent_receipt(
                 )
             ):
                 raise ValueError("receipt differs from requested delivery mode")
+            if value.attachments or not observed.attachments:
+                attachments = observed.attachments
         elif (
             operation not in {"action", "send"}
             or (observed.state == "applied" and operation != "action" and not goal)
@@ -370,6 +414,12 @@ def classify_agent_receipt(
             )
         ):
             raise ValueError("foreign typed action receipt")
+        elif (
+            observed.state == "applied"
+            and isinstance(value, AgentActionInput)
+            and value.operation == "queue.edit"
+        ):
+            attachments = observed.attachments
         return AgentManagedResult(
             actionId=action_id,
             target=value.target,
@@ -378,6 +428,7 @@ def classify_agent_receipt(
             acceptedItem=observed.acceptedItem,
             nativeId=observed.nativeId,
             savedForkRoot=observed.savedForkRoot,
+            attachments=attachments,
             reason=observed.reason,
         )
     if isinstance(observed, WireStartResult):
@@ -559,9 +610,12 @@ class AgentController:
                         else AGENT_REVIEW_LIMIT_BYTES
                         if argv[0]
                         in {
+                            "action",
+                            "answer",
                             "conversations",
                             "draft-edit",
                             "input-history",
+                            "send",
                             "workspace-reference",
                             "worktrees",
                         }
@@ -783,22 +837,36 @@ class AgentController:
                 if (
                     interaction is None
                     or interaction.workId != value.workId
+                    or interaction.responseMode != value.responseMode
                     or interaction.answerUnavailableReason is not None
                 ):
                     return refused("managed_interaction_unavailable")
-                choice = value.answer in interaction.choices
-                if (
-                    (value.attachments and not interaction.allowsAttachments)
-                    or (
-                        not value.answer
-                        and not value.attachments
-                        and not interaction.allowsSkip
-                    )
-                    or (value.answer and not choice and not interaction.allowsText)
-                    or (value.note and (not choice or not interaction.allowsNote))
-                ):
-                    return refused("managed_answer_unavailable")
-                native_request_id = interaction.requestId
+                if value.responseMode == "message":
+                    if value.decision == "answer" and (
+                        len(value.fields) != len(interaction.fields)
+                        or any(
+                            field.ordinal != offer.ordinal
+                            or (field.attachments and not offer.allowsAttachments)
+                            for field, offer in zip(
+                                value.fields, interaction.fields, strict=True
+                            )
+                        )
+                    ):
+                        return refused("managed_answer_unavailable")
+                else:
+                    choice = value.answer in interaction.choices
+                    if (
+                        (value.attachments and not interaction.allowsAttachments)
+                        or (
+                            not value.answer
+                            and not value.attachments
+                            and not interaction.allowsSkip
+                        )
+                        or (value.answer and not choice and not interaction.allowsText)
+                        or (value.note and (not choice or not interaction.allowsNote))
+                    ):
+                        return refused("managed_answer_unavailable")
+                    native_request_id = interaction.requestId
         return AgentWriteTarget(
             target=target,
             ref=observed.session.ref,
@@ -1724,7 +1792,7 @@ class AgentController:
                 if isinstance(part, int):
                     argv.extend(("--queue-part", str(part)))
                 else:
-                    argv.extend(("--file", str(next(paths))))
+                    argv.extend(("--attach", str(next(paths))))
             return await self.call(
                 argv,
                 model,
@@ -1740,7 +1808,13 @@ class AgentController:
         action_id: UUID,
         *,
         observe: bool,
-    ) -> WireManagedReceipt | WireAnswerReceipt | WireSideChatReceipt | WireFailure:
+    ) -> (
+        WireManagedReceipt
+        | WireAnswerReceipt
+        | WireMessageAnswerReceipt
+        | WireSideChatReceipt
+        | WireFailure
+    ):
         actor, epoch = captured.managed_actor, captured.managed_epoch
         if actor is None or epoch is None:
             raise RuntimeError("managed operation lacks its exact actor")
@@ -1761,6 +1835,41 @@ class AgentController:
                 "--action-id",
                 str(action_id),
             ]
+            if value.responseMode == "message":
+                argv += ["--review-target", actor.model_dump_json()]
+                if observe:
+                    return await self.call(
+                        [*argv, "--observe", "--stdin"],
+                        WireMessageAnswerReceipt,
+                        text='{"responseMode":"message"}',
+                    )
+                message_answer: dict[str, object] = {
+                    "responseMode": "message",
+                    "decision": value.decision,
+                }
+                if value.decision == "answer":
+                    message_answer.update(
+                        mode=value.mode,
+                        fields=[
+                            {
+                                "ordinal": f.ordinal,
+                                "values": f.values,
+                                "attachmentCount": len(f.attachments),
+                            }
+                            for f in value.fields
+                        ],
+                    )
+                text = json.dumps(message_answer, ensure_ascii=False)
+                uploads = tuple(
+                    part for field in value.fields for part in field.attachments
+                )
+                if uploads:
+                    return await self.call_with_files(
+                        [*argv, "--stdin"], WireMessageAnswerReceipt, text, uploads
+                    )
+                return await self.call(
+                    [*argv, "--stdin"], WireMessageAnswerReceipt, text=text, write=True
+                )
             if observe and value.attachments:
                 return await self.call([*argv, "--observe"], WireAnswerReceipt)
             text = json.dumps(
@@ -1903,6 +2012,7 @@ class AgentController:
         await self._stage(context, observed)
         if projected is None or (
             isinstance(projected, AgentManagedResult)
+            and projected.responseMode != "message"
             and projected.state in {"claimed", "unknown"}
         ):
             raise AgentOutcomeUnknown("managed effect outcome unknown")
@@ -2024,13 +2134,20 @@ class AgentController:
             reason = "managed_receipt_mismatch"
         else:
             if isinstance(result, AgentManagedResult):
-                # Only the same native request can settle the recorded form.
-                if recorded is None or (
-                    result.state in {"submitted", "closed"}
-                    and result.nativeId == recorded.nativeId
-                ):
+                if recorded is None:
                     return HandlerSuccess(result, actual_attempts=1)
-                if result.state == "recorded" and result.nativeId == recorded.nativeId:
+                # Only the same native request can settle the recorded form.
+                if result.nativeId != recorded.nativeId or result.state not in {
+                    "recorded",
+                    "submitted",
+                    "closed",
+                }:
+                    return HandlerSuccess(recorded, actual_attempts=1)
+                if result.attachments is None and recorded.attachments is not None:
+                    result = result.model_copy(
+                        update={"attachments": recorded.attachments}
+                    )
+                if result.state == "recorded":
                     # The exact receipt can survive the worker that held the form.
                     live = await self.locate(ToolId("agent.info"), original)
                     if (
@@ -2043,10 +2160,10 @@ class AgentController:
                         and live.managed_epoch is not None
                         and live.managed_epoch != captured.managed_epoch
                     ):
-                        recorded = recorded.model_copy(
+                        result = result.model_copy(
                             update={"reason": "recorded_form_unconfirmed"}
                         )
-                return HandlerSuccess(recorded, actual_attempts=1)
+                return HandlerSuccess(result, actual_attempts=1)
             # A failed lookup says nothing about whether the original write ran.
             reason = observed.code if isinstance(observed, WireFailure) else None
         if recorded is not None:
@@ -2057,6 +2174,9 @@ class AgentController:
                 target=captured.target,
                 state="unknown",
                 interactionId=interaction_id,
+                responseMode=original.responseMode
+                if isinstance(original, AgentAnswerInput)
+                else None,
                 reason=reason,
             ),
             actual_attempts=1,

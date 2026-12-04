@@ -544,16 +544,58 @@ class AgentActionInput(AgentTargetInput):
         return self
 
 
+class MessageAnswerField(ClosedModel):
+    ordinal: int = Field(ge=0, strict=True)
+    values: tuple[str, ...] = Field(max_length=1)
+    attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
+
+    @model_validator(mode="after")
+    def has_answer(self) -> Self:
+        if self.values:
+            if not _prompt_text(self.values[0]).strip():
+                raise ValueError("supply nonempty text")
+        elif not self.attachments:
+            raise ValueError("supply a value or an offered file")
+        return self
+
+
 class AgentAnswerInput(AgentTargetInput):
     epoch: UUID
     interactionId: UUID
     workId: str | None = Field(default=None, min_length=1)
-    answer: str
+    answer: str | None = None
     note: str = ""
     attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
+    responseMode: Literal["message"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    decision: Literal["answer", "dismiss"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    mode: Literal["direct", "queue"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    fields: tuple[MessageAnswerField, ...] = Field(
+        default=(), exclude_if=lambda v: not v
+    )
 
     @model_validator(mode="after")
     def bounded_answer(self) -> AgentAnswerInput:
+        if self.responseMode == "message":
+            if self.answer or self.note or self.attachments or not self.workId:
+                raise ValueError("use ordered fields and the message question's workId")
+            if self.decision == "dismiss":
+                if self.fields or self.mode:
+                    raise ValueError("dismiss takes no answer or mode")
+            elif self.decision == "answer" and self.mode and self.fields:
+                if sum(len(field.attachments) for field in self.fields) > 100:
+                    raise ValueError("too many question attachments")
+                _prompt_text("".join(v for field in self.fields for v in field.values))
+            else:
+                raise ValueError("supply a decision and complete answer")
+            return self
+        if self.decision or self.mode or self.fields or self.answer is None:
+            raise ValueError("supply the native callback answer")
         if self.attachments and self.note:
             raise ValueError("use files with a custom answer")
         _literal_text(self.answer + self.note)
@@ -1483,6 +1525,20 @@ class QueuedAttachment(ClosedModel):
     length: int = Field(gt=0, strict=True)
     sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     window: CapturedWindow | None = None
+    animated: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def animation_marker(self) -> Self:
+        if self.animated is not None and (
+            not self.animated
+            or self.kind != "image"
+            or self.mediaType not in {"image/png", "image/webp", "image/gif"}
+        ):
+            raise ValueError("animated must be true on a PNG, WebP or GIF image")
+        return self
+
+
+type ReceiptAttachments = Annotated[tuple[QueuedAttachment, ...], Field(max_length=100)]
 
 
 class QueuedMessage(ClosedModel):
@@ -1578,7 +1634,16 @@ class ReviewCommand(ClosedModel):
     argumentHint: str | None = None
 
 
+class ReviewQuestionField(ClosedModel):
+    ordinal: int = Field(ge=0, strict=True)
+    question: str
+    choices: tuple[str, ...] = ()
+    allowsAttachments: bool = False
+
+
 class ReviewInteraction(ClosedModel):
+    responseMode: Literal["message"] | None = None
+    fields: tuple[ReviewQuestionField, ...] = ()
     id: UUID
     kind: str
     message: str
@@ -2024,6 +2089,7 @@ class WireManagedReceipt(_Wire):
     target: ManagedTarget
     epoch: UUID
     digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    attachments: ReceiptAttachments | None = None
     state: Literal[
         "accepted",
         "steered",
@@ -2115,11 +2181,49 @@ class WireSideChatReceipt(_Wire):
         return self
 
 
+type MessageQuestionState = Literal[
+    "claimed",
+    "queued",
+    "sent",
+    "dismissed",
+    "superseded",
+    "removed",
+    "refused",
+    "unknown",
+]
+
+
+class WireMessageAnswerReceipt(_Wire):
+    responseMode: Literal["message"]
+    actionId: UUID
+    interactionId: UUID
+    epoch: UUID
+    state: MessageQuestionState
+    attachments: ReceiptAttachments | None = None
+    winnerActionId: UUID | None = None
+    actualRoot: str | None = None
+    acceptedItem: str | None = None
+    reason: str | None = None
+
+    @model_validator(mode="after")
+    def bound_delivery(self) -> Self:
+        if self.state == "sent" and not (self.actualRoot and self.acceptedItem):
+            raise ValueError("sent answer requires the receiving turn and input")
+        if self.state in {"superseded", "removed"} and (
+            self.actualRoot is not None
+            or self.acceptedItem is not None
+            or self.attachments
+        ):
+            raise ValueError("edited queue entries have no original delivery proof")
+        return self
+
+
 class WireAnswerReceipt(_Wire):
     actionId: UUID
     interactionId: UUID
     epoch: UUID
     state: Literal["recorded", "submitted", "closed", "refused", "unknown"]
+    attachments: ReceiptAttachments | None = None
     nativeId: str | None = None
     reason: Literal["invalid", "unavailable", "changed"] | None = None
 
@@ -2393,6 +2497,10 @@ class AgentManagedResult(ClosedModel):
         "recorded",
         "submitted",
         "closed",
+        "sent",
+        "dismissed",
+        "superseded",
+        "removed",
         "claimed",
         "unknown",
         "not_sent",
@@ -2403,6 +2511,13 @@ class AgentManagedResult(ClosedModel):
         "conflict",
     ]
     interactionId: UUID | None = None
+    attachments: ReceiptAttachments | None = Field(
+        default=None,
+        description="Ordered parts confirmed by the receipt, when known. "
+        "A photo with kind=file is file only.",
+    )
+    responseMode: Literal["message"] | None = None
+    winnerActionId: UUID | None = None
     actualRoot: str | None = None
     acceptedItem: str | None = None
     nativeId: str | None = None
@@ -2410,6 +2525,19 @@ class AgentManagedResult(ClosedModel):
     child: AgentTarget | None = None
     childEpoch: UUID | None = None
     reason: str | None = None
+
+    @model_validator(mode="after")
+    def edited_question(self) -> Self:
+        if self.state in {"superseded", "removed"} and (
+            self.responseMode != "message"
+            or self.interactionId is None
+            or self.actualRoot is not None
+            or self.acceptedItem is not None
+            or self.nativeId is not None
+            or self.attachments
+        ):
+            raise ValueError("invalid edited message question receipt")
+        return self
 
 
 class AgentTrustInspection(ClosedModel):
@@ -2566,6 +2694,7 @@ type AgentObservation = (
     | WireManagedReceipt
     | WireSideChatReceipt
     | WireAnswerReceipt
+    | WireMessageAnswerReceipt
     | WireTrustReceipt
     | AgentLifecycleReceipt
     | AgentWorktreeRemovalReceipt
@@ -2602,7 +2731,9 @@ def validate_stored_agent_evidence(
         "action",
     }:
         raise ValueError("foreign managed review evidence")
-    if isinstance(evidence.observed, WireAnswerReceipt) and operation != "answer":
+    if isinstance(evidence.observed, WireAnswerReceipt | WireMessageAnswerReceipt) and (
+        operation != "answer"
+    ):
         raise ValueError("foreign managed answer evidence")
     if isinstance(evidence.observed, WireSideChatReceipt) and operation != "action":
         raise ValueError("foreign side chat evidence")
@@ -2707,6 +2838,10 @@ def agent_tool_limits(verb: str) -> ToolLimits:
     output_bytes = {
         "list": AGENT_INVENTORY_LIMIT_BYTES,
         "info": AGENT_INFO_LIMIT_BYTES,
+        "send": AGENT_REVIEW_LIMIT_BYTES,
+        "answer": AGENT_REVIEW_LIMIT_BYTES,
+        "action": AGENT_REVIEW_LIMIT_BYTES,
+        "observe": AGENT_REVIEW_LIMIT_BYTES,
         "work_inspect": AGENT_REVIEW_LIMIT_BYTES,
         "input_history": AGENT_REVIEW_LIMIT_BYTES,
         "conversations": AGENT_REVIEW_LIMIT_BYTES,
@@ -2716,7 +2851,7 @@ def agent_tool_limits(verb: str) -> ToolLimits:
     }.get(verb, AGENT_CONTROL_LIMIT_BYTES)
     return ToolLimits(
         AGENT_PROMPT_INPUT_BYTES
-        if verb in {"action", "delegate", "draft_edit", "send"}
+        if verb in {"action", "answer", "delegate", "draft_edit", "send"}
         else AGENT_INPUT_LIMIT_BYTES,
         output_bytes,
         1,
@@ -2936,7 +3071,12 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "text, a note with an eligible choice, "
             "or an empty answer when skip is offered. when allowsAttachments is true, "
             "attachments takes accepted upload ids from this conversation. "
-            "files may be the whole answer.",
+            "files may be the whole answer. for responseMode=message copy workId "
+            "and every field ordinal in order. set decision=answer, mode=direct or "
+            "queue, and supply one choice or free text in values per field. "
+            "use values=[] for files alone where offered. put upload ids in each "
+            "field's attachments in order. decision=dismiss takes no mode or fields. "
+            "use agent.observe with the original actionId to check status.",
             controller.answer,
         ),
         (
@@ -3115,7 +3255,29 @@ def validate_agent_success(
                     raise ValueError("applied side chat lacks a child")
             elif receipt.child is not None or receipt.childEpoch is not None:
                 raise ValueError("foreign side chat child")
-            if require_confirmed and receipt.state in {"unknown", "claimed"}:
+            if receipt.responseMode == "message":
+                if (
+                    operation != "answer"
+                    or arguments.get("responseMode") != "message"
+                    or str(receipt.interactionId) != arguments.get("interactionId")
+                    or receipt.state
+                    not in {
+                        "claimed",
+                        "queued",
+                        "sent",
+                        "dismissed",
+                        "superseded",
+                        "removed",
+                        "refused",
+                        "unknown",
+                    }
+                    or (
+                        receipt.state == "sent"
+                        and not (receipt.actualRoot and receipt.acceptedItem)
+                    )
+                ):
+                    raise ValueError("message answer differs from its action")
+            elif require_confirmed and receipt.state in {"unknown", "claimed"}:
                 raise ValueError("unconfirmed managed write cannot succeed")
         elif require_confirmed and (
             receipt.terminal != "closed"

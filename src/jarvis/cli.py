@@ -49,6 +49,7 @@ from jarvis.activation import (
 from jarvis.admission import JarvisOwner
 from jarvis.agent_control import AgentController
 from jarvis.antigravity_personal import HostConfig, recover_interactive
+from jarvis.attachments import AttachmentStore
 from jarvis.codex_config import NEON_CONTROL_SOCKET, CodexHostConfig
 from jarvis.commands import run
 from jarvis.config import ConfigurationError, StartupDefect
@@ -455,13 +456,22 @@ async def _compose_main(
     )
     if qualify_neon and host.google_neon.socket.is_socket():
         await resolve_neon_provider(agent_runtime)
+    attachments = AttachmentStore(
+        owner.database,
+        settings.owner_scope,
+        spool_directory=settings.runtime_state_directory / "uploads",
+        scratch_directory=settings.file_scratch_directory,
+    )
+
     agents = AgentController(
         cli_path=settings.agent_cli_path,
+        attachments=attachments,
         state_directory=settings.agent_state_directory,
         actions=actions,
         source_conversation_id=settings.owner_scope,
     )
     composition = build_tool_composition(
+        attachments=attachments,
         owner=owner,
         settings=settings,
         tokens=tokens,
@@ -810,6 +820,7 @@ async def _serve(
                         observe_chat=runner.observe_owner,
                         permissions=runner.permissions,
                         workspace_approvals=composition.workspace_approvals,
+                        mcp_callbacks=agents.mcp_callbacks,
                     )
                     await run_service(service, app, settings.home_socket_path, shutdown)
             finally:

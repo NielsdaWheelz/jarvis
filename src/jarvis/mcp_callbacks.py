@@ -1,4 +1,4 @@
-"""Keep a managed Claude thread's browser handoff outside durable tool arguments."""
+"""Keep a managed thread's browser handoff outside durable tool arguments."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse
 
 from jarvis._stream import read_body
 from jarvis.agent_tools import (
-    CLAUDE_MCP_COMPLETE,
+    MCP_CALLBACK_OPERATIONS,
     ManagedTarget,
     ReviewActionField,
     ReviewActionForm,
@@ -28,6 +28,7 @@ _MAX_ADDRESS = 16_384
 class _Offer:
     actor: ManagedTarget
     epoch: UUID
+    operation: str
     target: str
     url: str
     label: str
@@ -69,14 +70,14 @@ class McpCallbacks:
     ) -> tuple[ReviewAvailableAction, ...]:
         self._expire()
         prior = {
-            (offer.target, offer.url): key
+            (offer.operation, offer.target, offer.url): key
             for key, offer in self._offers.items()
             if offer.actor == actor and offer.epoch == epoch
         }
         active: set[UUID] = set()
         projected: list[ReviewAvailableAction] = []
         for action in actions:
-            if action.operation != CLAUDE_MCP_COMPLETE:
+            if action.operation not in MCP_CALLBACK_OPERATIONS:
                 projected.append(action)
                 continue
             url = action.current
@@ -91,11 +92,17 @@ class McpCallbacks:
                     )
                 )
                 continue
-            key = prior.get((action.target, url))
+            key = prior.get((action.operation, action.target, url))
             if key is None:
                 key = uuid4()
                 self._offers[key] = _Offer(
-                    actor, epoch, action.target, url, action.label or "mcp sign-in", 0
+                    actor,
+                    epoch,
+                    action.operation,
+                    action.target,
+                    url,
+                    action.label or "mcp sign-in",
+                    0,
                 )
             offer = self._offers[key]
             # Refreshing a live offer renews its private page. Native expiry is
@@ -139,6 +146,7 @@ class McpCallbacks:
         self,
         actor: ManagedTarget,
         epoch: UUID,
+        operation: str,
         target: str | None,
         reference: UUID | None,
         action_id: UUID,
@@ -148,8 +156,14 @@ class McpCallbacks:
             if (
                 offer.sending is None
                 and offer.callback is not None
-                and (offer.reference, offer.actor, offer.epoch, offer.target)
-                == (reference, actor, epoch, target)
+                and (
+                    offer.reference,
+                    offer.actor,
+                    offer.epoch,
+                    offer.operation,
+                    offer.target,
+                )
+                == (reference, actor, epoch, operation, target)
             ):
                 offer.sending = action_id
                 return key, offer.callback

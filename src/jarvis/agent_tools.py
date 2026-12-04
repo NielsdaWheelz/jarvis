@@ -195,7 +195,9 @@ TASK_REFERENCES_CAPABILITY = "review-task-references/1"
 THREAD_REFERENCES_CAPABILITY = "review-thread-references/1"
 FRESH_CONTEXT_CAPABILITY = "review-fresh-context/1"
 SIDE_CHAT_CAPABILITY = "review-side-chat/1"
-CLAUDE_MCP_COMPLETE = "claude.mcp.oauth.complete"
+MCP_CALLBACK_OPERATIONS = frozenset(
+    {"claude.mcp.oauth.complete", "codex.mcp.oauth.complete"}
+)
 SIDE_CHAT_OPERATION = "thread.side-chat"
 AGENT_IMPLEMENTATION_REVISION = "jarvis-agent-control-v14"
 AGENT_DELEGATION_REVISION = "jarvis-agent-control-v15"
@@ -442,7 +444,7 @@ class AgentActionInput(AgentTargetInput):
     @property
     def callback_ref(self) -> UUID | None:
         if (
-            self.operation != CLAUDE_MCP_COMPLETE
+            self.operation not in MCP_CALLBACK_OPERATIONS
             or not self.targetId
             or len(self.arguments) != 1
         ):
@@ -566,18 +568,11 @@ class AgentAnswerInput(AgentTargetInput):
     answer: str | None = None
     note: str = ""
     attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
-    responseMode: Literal["message"] | None = Field(
-        default=None, exclude_if=lambda v: v is None
-    )
-    decision: Literal["answer", "dismiss"] | None = Field(
-        default=None, exclude_if=lambda v: v is None
-    )
-    mode: Literal["direct", "queue"] | None = Field(
-        default=None, exclude_if=lambda v: v is None
-    )
-    fields: tuple[MessageAnswerField, ...] = Field(
-        default=(), exclude_if=lambda v: not v
-    )
+    # Recorded tool inputs are validated against the complete tool schema on entry.
+    responseMode: Literal["message"] | None = None
+    decision: Literal["answer", "dismiss"] | None = None
+    mode: Literal["direct", "queue"] | None = None
+    fields: tuple[MessageAnswerField, ...] = ()
 
     @model_validator(mode="after")
     def bounded_answer(self) -> AgentAnswerInput:
@@ -820,6 +815,14 @@ class WireAccountAttention(AccountAttention, _Wire):
     )
 
 
+class PendingDecision(ClosedModel):
+    account: str = Field(pattern=r"^[0-9a-f]{64}$")
+    thread: ScopedThreadId
+    epoch: UUID
+    id: str
+    requestId: str | None = None
+
+
 class _TerminalStatus[T: AccountAttention](ClosedModel):
     activity: Literal["working", "idle", "unknown"]
     interaction: Literal["none", "permission", "question", "unknown"]
@@ -834,9 +837,15 @@ class _TerminalStatus[T: AccountAttention](ClosedModel):
         "worker_unavailable",
     ]
     attention: T | None = None
+    decision: PendingDecision | None = None
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
+        if self.decision is not None and self.interaction not in {
+            "permission",
+            "question",
+        }:
+            raise ValueError("pending decision requires a pending interaction")
         if self.reason == "recognized":
             valid = (
                 self.source == "terminal"
@@ -1595,6 +1604,11 @@ def _map_rows(value: object, key: str, field: str) -> object:
     return value
 
 
+class ReviewChoiceLabel(ClosedModel):
+    value: str
+    label: str
+
+
 class ReviewActionField(ClosedModel):
     key: str
     label: str
@@ -1605,16 +1619,71 @@ class ReviewActionField(ClosedModel):
     mustBeTrue: bool = False
     nullable: bool = False
     dependsOn: str | None = None
+    description: str | None = None
+    defaultJson: str | None = None
+    choiceLabels: Annotated[
+        tuple[ReviewChoiceLabel, ...],
+        BeforeValidator(partial(_map_rows, key="value", field="label")),
+    ] = ()
     choicesBy: Annotated[
         tuple[ReviewConditionalChoices, ...],
         BeforeValidator(partial(_map_rows, key="value", field="choices")),
     ] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def encode_authored_default(cls, value: object) -> object:
+        if isinstance(value, dict) and "default" in value:
+            fields = dict(cast("dict[str, object]", value))
+            authored = fields.pop("default")
+            if type(authored) not in (str, int, bool) or "defaultJson" in fields:
+                raise ValueError("invalid form default")
+            fields["defaultJson"] = json.dumps(authored, ensure_ascii=False)
+            return fields
+        return value
 
 
 class ReviewActionForm(ClosedModel):
     label: str | None = None
     requireAny: bool = False
     fields: tuple[ReviewActionField, ...] = ()
+
+    def accepts_answer(self, answer: str) -> bool:
+        try:
+            values = decode_json(answer)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(values, dict):
+            return False
+        entries = cast("dict[str, object]", values)
+        if entries.keys() - {field.key for field in self.fields}:
+            return False
+        for field in self.fields:
+            if field.key not in entries:
+                if field.required:
+                    return False
+                continue
+            value = entries[field.key]
+            match field.kind:
+                case "text":
+                    if not isinstance(value, str) or (
+                        field.required and not value.strip()
+                    ):
+                        return False
+                case "choice":
+                    if value not in field.choices:
+                        return False
+                case "boolean":
+                    if not isinstance(value, bool):
+                        return False
+                case "integer":
+                    if type(value) is not int or (
+                        field.min is not None and value < field.min
+                    ):
+                        return False
+                case _:
+                    return False
+        return bool(entries) or not self.requireAny
 
 
 class ReviewAvailableAction(ClosedModel):
@@ -1642,6 +1711,7 @@ class ReviewQuestionField(ClosedModel):
 
 
 class ReviewInteraction(ClosedModel):
+    form: ReviewActionForm | None = None
     responseMode: Literal["message"] | None = None
     fields: tuple[ReviewQuestionField, ...] = ()
     id: UUID
@@ -3057,7 +3127,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "for message.edit, take targetId from the selected prompt's acceptedItem "
             "and turnId from its actualRoot. choose restoreFiles explicitly. the "
             "original prompt returns to the draft without sending. "
-            "for claude.mcp.oauth.complete, use the private handoff and pass its "
+            "for MCP sign-in, use the private handoff and pass its "
             "callbackRef as text with the same targetId. "
             "when review-side-chat/1 is offered, thread.side-chat takes the target "
             "and epoch and returns the saved child. send any question separately "
@@ -3071,7 +3141,11 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "text, a note with an eligible choice, "
             "or an empty answer when skip is offered. when allowsAttachments is true, "
             "attachments takes accepted upload ids from this conversation. "
-            "files may be the whole answer. for responseMode=message copy workId "
+            "files may be the whole answer. when form is present, answer with one JSON "
+            "object encoded as a string. defaultJson holds an authored JSON literal. "
+            "use the offered keys and JSON value types, "
+            "or send the exact offered decline or cancel string. "
+            "for responseMode=message copy workId "
             "and every field ordinal in order. set decision=answer, mode=direct or "
             "queue, and supply one choice or free text in values per field. "
             "use values=[] for files alone where offered. put upload ids in each "

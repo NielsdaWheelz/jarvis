@@ -65,7 +65,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.actions import published_workspace_uncertainty, recorded_action_result
-from jarvis.agent_tools import AGENT_WRITE_IDS, CLAUDE_MCP_COMPLETE, AgentActionInput
+from jarvis.agent_tools import (
+    AGENT_WRITE_IDS,
+    MCP_CALLBACK_OPERATIONS,
+    AgentActionInput,
+)
 from jarvis.codex_config import NATIVE_ROUTES
 from jarvis.db import (
     active_native_attempt,
@@ -692,7 +696,7 @@ class PostgresNativeJournal:
                 else None
             )
             if not isinstance(operation, str) or (
-                operation == CLAUDE_MCP_COMPLETE
+                operation in MCP_CALLBACK_OPERATIONS
                 and (
                     not accepted
                     or AgentActionInput.model_validate(body).callback_ref is None

@@ -29,9 +29,9 @@ from jarvis.agent_tools import (
     AGENT_REVIEW_LIMIT_BYTES,
     AGENT_UPLOAD_SECONDS,
     AGENT_WRITE_SECONDS,
-    CLAUDE_MCP_COMPLETE,
     FRESH_CONTEXT_CAPABILITY,
     JOB_ANSWER_BYTES,
+    MCP_CALLBACK_OPERATIONS,
     SIDE_CHAT_CAPABILITY,
     SIDE_CHAT_OPERATION,
     TASK_REFERENCES_CAPABILITY,
@@ -767,9 +767,9 @@ class AgentController:
                     return refused("ReviewThreadReferencesUnavailable")
             if isinstance(value, AgentActionInput):
                 # The stored pre-handoff shape remains decodable for observation.
-                # All new Claude completion writes require a private reference.
+                # All new MCP completion writes require a private reference.
                 if (
-                    value.operation == CLAUDE_MCP_COMPLETE
+                    value.operation in MCP_CALLBACK_OPERATIONS
                     and value.callback_ref is None
                 ):
                     return refused("mcp_callback_unavailable")
@@ -855,7 +855,17 @@ class AgentController:
                         return refused("managed_answer_unavailable")
                 else:
                     choice = value.answer in interaction.choices
-                    if (
+                    if interaction.form is not None:
+                        if (
+                            value.note
+                            or value.attachments
+                            or not (
+                                choice
+                                or interaction.form.accepts_answer(value.answer or "")
+                            )
+                        ):
+                            return refused("managed_answer_unavailable")
+                    elif (
                         (value.attachments and not interaction.allowsAttachments)
                         or (
                             not value.answer
@@ -1911,9 +1921,14 @@ class AgentController:
             argv = ["action", *address, "--id", str(action_id)]
             if observe:
                 return await self.call([*argv, "--observe"], WireManagedReceipt)
-            if value.operation == CLAUDE_MCP_COMPLETE:
+            if value.operation in MCP_CALLBACK_OPERATIONS:
                 handoff = self.mcp_callbacks.reserve(
-                    actor, epoch, value.targetId, value.callback_ref, action_id
+                    actor,
+                    epoch,
+                    value.operation,
+                    value.targetId,
+                    value.callback_ref,
+                    action_id,
                 )
                 if handoff is None:
                     return WireFailure(

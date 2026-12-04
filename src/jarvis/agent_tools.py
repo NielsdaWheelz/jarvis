@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from base64 import urlsafe_b64encode
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime
 from functools import partial
 from pathlib import PurePosixPath
@@ -921,9 +921,20 @@ class SessionRef(_Wire):
         return "t-" + hashlib.sha256(encoded.encode()).hexdigest()[:16]
 
 
+class _RawPane(_Wire):
+    paneId: str
+    generation: str
+    windowId: str
+    windowIndex: int
+    paneIndex: int
+    cwd: str
+    command: str
+
+
 class AgentTerminal(_Wire):
     terminalStatus: WireTerminalStatus
     activePaneId: str
+    rawPanes: tuple[_RawPane, ...] = Field(default=(), exclude=True)
     name: str
     nameMode: Literal["automatic", "manual"]
     terminalHandle: Annotated[str, Field(pattern=r"^t-[0-9a-f]{16}$")]
@@ -2432,10 +2443,83 @@ class AgentWriteResult(_Wire):
 class AgentCloseReceipt(_Wire):
     interrupt: Literal["written", "not_sent", "unknown"]
     terminal: Literal["closed", "not_closed", "unknown"]
+    requestRef: AgentReference | None = None
+    failure: WireFailure | None = None
 
 
-class WireTerminalClose(_Wire):
-    terminal: Literal["closed", "not_closed", "unknown"]
+class _CloseRef(SessionRef):
+    paneId: str = Field(pattern=r"^%[0-9]+$")
+
+
+class _CloseTarget(_Wire):
+    ref: _CloseRef
+    name: str
+    machine: AgentLabel
+
+
+class _CloseOutcome(_CloseTarget):
+    interrupt: Literal["written", "not_sent", "unknown"]
+    terminal: Literal["closed", "remaining", "unknown"]
+
+
+class _FenceFailure(_CloseTarget):
+    failure: WireFailure
+
+
+class WireCloseReport(_Wire):
+    terminalOnly: StrictBool
+    proposed: tuple[_CloseTarget, ...] = ()
+    targets: tuple[_CloseOutcome, ...] = ()
+    failure: WireFailure | None = None
+    cleanupFailure: WireFailure | None = None
+    fenceFailures: tuple[_FenceFailure, ...] = ()
+
+    def receipt(
+        self, captured: AgentWriteTarget, terminal_only: bool
+    ) -> WireFailure | AgentCloseReceipt:
+        if self.terminalOnly != terminal_only:
+            raise ValueError("close mode changed")
+        ref = _CloseRef.model_validate_json(urlsafe_b64decode(captured.ref + "==="))
+
+        def matches(target: _CloseTarget) -> bool:
+            # Explicit terminal-only binds the lifetime even if its active pane changed.
+            return (
+                target.machine == captured.target.machine
+                and target.ref.machine == ref.machine
+                and target.ref.tmuxId == ref.tmuxId
+                and target.ref.identityToken == ref.identityToken
+                and (terminal_only or target.ref.paneId == ref.paneId)
+            )
+
+        if self.proposed:
+            if not (
+                len(self.proposed) > 1
+                and matches(self.proposed[-1])
+                and self.failure is not None
+                and self.failure.code == "BranchConfirmationRequired"
+                and self.failure.dispatch == "not_sent"
+                and not (self.targets or self.cleanupFailure or self.fenceFailures)
+            ):
+                raise ValueError("invalid branch proposal")
+            return self.failure
+        if len(self.targets) != 1 or not matches(self.targets[0]):
+            raise ValueError("close changed its target")
+        target = self.targets[0]
+        if terminal_only and target.interrupt != "not_sent":
+            raise ValueError("terminal-only close contains interruption")
+        if any(not matches(fence) for fence in self.fenceFailures):
+            raise ValueError("close fence changed its target")
+        failure = self.failure or self.cleanupFailure
+        if failure is None and self.fenceFailures:
+            failure = self.fenceFailures[0].failure
+        return AgentCloseReceipt(
+            interrupt=target.interrupt,
+            requestRef=captured.ref,
+            terminal="not_closed"
+            if target.terminal == "remaining"
+            else target.terminal,
+            **({"failure": failure} if failure is not None else {}),
+        )
 
 
 class AgentWriteTarget(ClosedModel):
@@ -3223,8 +3307,10 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "close",
-            "interrupt and close a terminal, or explicitly close without "
-            "interruption. separate facts; shared/remote work may survive.",
+            "close one managed session without terminal keys, or interrupt and "
+            "close an ordinary terminal. terminal_only skips interruption. a "
+            "parent with descendants requires confirmation in skid. "
+            "shared or remote work may survive.",
             controller.close,
         ),
         (
@@ -3359,8 +3445,8 @@ def validate_agent_success(
             receipt.terminal != "closed"
             or receipt.interrupt == "unknown"
             or (
-                not AgentCloseInput.model_validate(arguments).terminal_only
-                and receipt.interrupt != "written"
+                AgentCloseInput.model_validate(arguments).terminal_only
+                and receipt.interrupt != "not_sent"
             )
         ):
             raise ValueError("unconfirmed close cannot succeed")

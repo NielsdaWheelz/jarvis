@@ -104,6 +104,7 @@ from jarvis.agent_tools import (
     SavedConversationsPage,
     TerminalStatus,
     WireAnswerReceipt,
+    WireCloseReport,
     WireConversationSearch,
     WireDraftEditResult,
     WireFailure,
@@ -118,7 +119,6 @@ from jarvis.agent_tools import (
     WireReadResult,
     WireSideChatReceipt,
     WireStartResult,
-    WireTerminalClose,
     WireTrustInspection,
     WireTrustReceipt,
     WireWorkInspectionPage,
@@ -462,19 +462,39 @@ def classify_agent_receipt(
     if isinstance(observed, AgentCloseReceipt):
         if operation != "close" or not isinstance(value, AgentCloseInput):
             raise ValueError("foreign close receipt")
+        if observed.requestRef is not None and (
+            capture is None
+            or capture.target != value.target
+            or observed.requestRef != capture.ref
+        ):
+            raise ValueError("close receipt differs from its captured target")
         if value.terminal_only and observed.interrupt != "not_sent":
             raise ValueError("terminal-only closure contains interruption")
         if observed.terminal == "unknown" or observed.interrupt == "unknown":
             return None
-        closed = AgentCloseResult(target=value.target, **observed.model_dump())
-        if observed.terminal != "closed" or (
-            not value.terminal_only and observed.interrupt != "written"
-        ):
+        closed = AgentCloseResult(
+            target=value.target,
+            interrupt=observed.interrupt,
+            terminal=observed.terminal,
+        )
+        # A default close without a key is complete when the CLI confirms the
+        # captured lifetime. Older flat receipts have no such attestation.
+        complete = observed.terminal == "closed" and (
+            value.terminal_only
+            or observed.interrupt == "written"
+            or observed.requestRef is not None
+        )
+        if observed.failure or not complete:
+            applied = observed.interrupt == "written" or observed.terminal == "closed"
+            if (
+                not applied
+                and observed.failure
+                and observed.failure.dispatch == "unknown"
+            ):
+                return None
             return AgentError(
-                code="close_incomplete",
-                dispatch="sent"
-                if observed.interrupt == "written" or observed.terminal == "closed"
-                else "not_sent",
+                code=observed.failure.code if observed.failure else "close_incomplete",
+                dispatch="sent" if applied else "not_sent",
                 target=value.target,
                 close=closed,
             )
@@ -941,10 +961,11 @@ class AgentController:
         context: ExecutionContext,
         *,
         machine_id: AgentMachineId | None = None,
+        capture: AgentWriteTarget | None = None,
     ) -> AgentStartResult | AgentControlResult | AgentCloseResult:
         try:
             projected = classify_agent_receipt(
-                operation, value, observed, machine_id=machine_id
+                operation, value, observed, machine_id=machine_id, capture=capture
             )
         except ValueError as exc:
             raise AgentOutcomeUnknown("invalid write receipt; not replayed") from exc
@@ -2223,15 +2244,20 @@ class AgentController:
                 captured.ref,
                 *(["--terminal-only"] if value.terminal_only else []),
             ],
-            WireTerminalClose if value.terminal_only else AgentCloseReceipt,
+            WireCloseReport,
             write=True,
         )
-        receipt = (
-            AgentCloseReceipt(interrupt="not_sent", terminal=result.terminal)
-            if isinstance(result, WireTerminalClose)
-            else result
+        try:
+            receipt = (
+                result.receipt(captured, value.terminal_only)
+                if isinstance(result, WireCloseReport)
+                else result
+            )
+        except ValueError as exc:
+            raise AgentOutcomeUnknown("invalid close report; not replayed") from exc
+        projected = await self._receipt(
+            "close", value, receipt, context, capture=captured
         )
-        projected = await self._receipt("close", value, receipt, context)
         assert isinstance(projected, AgentCloseResult)
         return HandlerSuccess(projected, actual_attempts=1)
 

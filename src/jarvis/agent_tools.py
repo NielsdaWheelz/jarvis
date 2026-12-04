@@ -1609,6 +1609,9 @@ class ReviewChoiceLabel(ClosedModel):
     label: str
 
 
+_FORM_FIELD_OBJECT = TypeAdapter(dict[str, object])
+
+
 class ReviewActionField(ClosedModel):
     key: str
     label: str
@@ -1632,15 +1635,14 @@ class ReviewActionField(ClosedModel):
 
     @model_validator(mode="before")
     @classmethod
-    def encode_authored_default(cls, value: object) -> object:
-        if isinstance(value, dict) and "default" in value:
-            fields = dict(cast("dict[str, object]", value))
+    def encode_authored_default(cls, value: object) -> dict[str, object]:
+        fields = _FORM_FIELD_OBJECT.validate_python(value, strict=True)
+        if "default" in fields:
             authored = fields.pop("default")
             if type(authored) not in (str, int, bool) or "defaultJson" in fields:
                 raise ValueError("invalid form default")
             fields["defaultJson"] = json.dumps(authored, ensure_ascii=False)
-            return fields
-        return value
+        return fields
 
 
 class ReviewActionForm(ClosedModel):

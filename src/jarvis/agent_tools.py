@@ -2363,13 +2363,41 @@ class NativeAcceptedInput(_Wire):
     actualRoot: CanonicalUuid
 
 
+class NativeInputDisposition(_Wire):
+    inputId: CanonicalUuid
+    state: Literal["claimed", "accepted", "unresolved", "refused"]
+    processId: int | None = Field(default=None, gt=0, strict=True)
+    processStart: str | None = Field(default=None, min_length=1)
+    conversationId: CanonicalUuid | None = None
+
+    @model_validator(mode="after")
+    def process_binding(self) -> Self:
+        present = self.processId is not None
+        if (
+            (self.processStart is not None) != present
+            or (self.conversationId is not None) != present
+            or (self.state == "accepted" and not present)
+        ):
+            raise ValueError("native input has incomplete process evidence")
+        return self
+
+
 class WireNativeLaunch(WireManagedLaunch):
+    nativeInput: NativeInputDisposition
     assignment: NativeAcceptedInput | None = None
 
     @model_validator(mode="after")
     def accepted_birth(self) -> Self:
-        if self.assignment is not None and self.state not in {"created", "reattached"}:
-            raise ValueError("accepted native input needs its original birth")
+        if (self.nativeInput.state == "accepted") != (self.assignment is not None):
+            raise ValueError(
+                "native input disposition differs from its accepted binding"
+            )
+        if self.assignment is not None and (
+            self.state not in {"created", "reattached"}
+            or self.nativeInput.inputId != self.assignment.inputId
+            or self.nativeInput.conversationId != self.assignment.conversationId
+        ):
+            raise ValueError("accepted native input differs from its original birth")
         return self
 
 
@@ -3102,6 +3130,13 @@ class NativeProgress(_Wire):
 class NativeResultSeal(ManagedResultSeal):
     assignment: NativeAcceptedInput
     noticeCount: int = Field(ge=0, strict=True)
+    finalItem: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @model_validator(mode="after")
+    def native_final(self) -> Self:
+        if (self.state == "answered") != (self.finalItem is not None):
+            raise ValueError("native answer and final occurrence must agree")
+        return self
 
 
 class WireNativeResult(NativeResultSeal):

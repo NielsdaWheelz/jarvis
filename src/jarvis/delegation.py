@@ -518,6 +518,11 @@ class Delegations:
                 receipt.launchId == launch_id
                 and receipt.machine == placement.machine_id
             ):
+                if receipt.nativeInput.inputId != job_id:
+                    await finish(
+                        JobOutcome(state="unknown", reason="native_input_unbound")
+                    )
+                    return
                 if receipt.state == "unknown":
                     await finish(
                         JobOutcome(

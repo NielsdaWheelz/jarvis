@@ -103,6 +103,7 @@ PROMPT_TEXT_LIMIT = 120_000
 # A JSON control escape takes six bytes per UTF-16 unit, in addition to target metadata.
 AGENT_PROMPT_INPUT_BYTES = 6 * PROMPT_TEXT_LIMIT + AGENT_INPUT_LIMIT_BYTES
 AGENT_CONTROL_LIMIT_BYTES = 65_536
+NATIVE_ASSIGNMENT_INPUT_BYTES = 65_536  # UTF-8 JSON on skid start's stdin.
 AGENT_INVENTORY_LIMIT_BYTES = 1_048_576
 AGENT_INFO_LIMIT_BYTES = AGENT_INVENTORY_LIMIT_BYTES + 1_048_576
 AGENT_REVIEW_LIMIT_BYTES = 1_048_576 + 32
@@ -3667,7 +3668,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "managed session, or after for a follow-up to an assignment in "
             "this request's causal component. for a terminal profile with "
             "native_research_cwd, use that cwd, direct mode and one whole brief. "
-            "its only source files are the selected uploads; an empty list is allowed. "
+            "source files are optional. the encoded brief, grant and base64 files "
+            f"together must fit {NATIVE_ASSIGNMENT_INPUT_BYTES:,} bytes. "
             "the host may refuse the grant. permissions park the job. the bound answer "
             "arrives automatically. on an existing t3 target, copy exact rows "
             "from agent.conversations into thread_references.",

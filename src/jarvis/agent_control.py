@@ -35,6 +35,7 @@ from jarvis.agent_tools import (
     FRESH_CONTEXT_CAPABILITY,
     JOB_ANSWER_BYTES,
     MCP_CALLBACK_OPERATIONS,
+    NATIVE_ASSIGNMENT_INPUT_BYTES,
     SIDE_CHAT_CAPABILITY,
     SIDE_CHAT_OPERATION,
     TASK_REFERENCES_CAPABILITY,
@@ -1933,7 +1934,7 @@ class AgentController:
 
         files: list[dict[str, str]] = []
         names: set[str] = set()
-        remaining = 64 * 1024  # Gateway request limit, before base64 and envelope.
+        remaining = NATIVE_ASSIGNMENT_INPUT_BYTES
         try:
             for identifier in request.attachments:
                 original = await self._attachments.inspect(identifier)
@@ -1982,7 +1983,7 @@ class AgentController:
                 )
         except (CustodyConflict, OSError, WorkspaceError):
             return WireFailure(code="attachment_unavailable", dispatch="not_sent")
-        return json.dumps(
+        body = json.dumps(
             {
                 "brief": request.brief,
                 "grant": {"permission": "Supervised", "interaction": "default"},
@@ -1993,6 +1994,9 @@ class AgentController:
             ensure_ascii=False,
             separators=(",", ":"),
         )
+        if len(body.encode("utf-8")) > NATIVE_ASSIGNMENT_INPUT_BYTES:
+            return WireFailure(code="input_limit", dispatch="not_sent")
+        return body
 
     async def call_with_files[T: BaseModel](
         self,

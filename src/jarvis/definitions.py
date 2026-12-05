@@ -89,10 +89,10 @@ from jarvis.workspace_catalog import CATALOG_READ_IDS, CATALOG_WRITE_ID
 
 SESSION_MANIFEST_NAME = "session-compatibility.json"
 EXPECTED_GIT_PINS = {
-    "llm-agent-kernel": "0a9b9b7b9c01b6f8e28e7a73201573408dd0f97f",
+    "llm-agent-kernel": "8133369f55552ba60b5118f7d323b02fce04e9a4",
     "llm-tools": "37b7688381161d398b8094795d43bb7c87ca1885",
-    "provider-runtime": "4c8b9d1a1b42ff0178c61dfb0ff49ba41cdfe193",
-    "universal-memory": "a6a27e979d561ba47275c2f0c64ace3da2963ac8",
+    "provider-runtime": "34e50897358a29c4fede5333e452444f2e022e7e",
+    "universal-memory": "485ef2a2e043c414a3361a6abbcc2017e03204f6",
 }
 # llm-tools requires positive byte/call ceilings even for an empty catalog;
 # zero external attempts keeps the compactor tool-free.

@@ -72,6 +72,7 @@ from jarvis.agent_tools import (
     AgentObserveInput,
     AgentPeerResult,
     AgentPlacement,
+    AgentProfileResult,
     AgentReadInput,
     AgentReadResult,
     AgentSendInput,
@@ -553,6 +554,7 @@ def _session(machine: AgentLabel, value: object) -> AgentSessionResult:
         name=row.name,
         provider=None if row.agent is None else row.agent.provider,
         profile=None if row.agent is None else row.agent.profile,
+        open=row.open_kind,
         group=row.group,
         cwd=row.cwd,
         status=TerminalStatus.model_validate(row.terminalStatus.model_dump()),
@@ -726,6 +728,10 @@ class AgentController:
             or observed.session.terminalHandle != target.handle
         ):
             return refused("SessionIdentityMismatch")
+        if observed.session.open_kind == "external":
+            return refused("SessionObservationOnly")
+        if observed.session.open_kind == "unsupported":
+            return refused("SessionUnsupported")
         view = observed.managed
         if view is not None and not observed.matches_managed_actor():
             return refused("ReviewStale")
@@ -911,7 +917,11 @@ class AgentController:
             managed_environment_id=None if view is None else view.environmentId,
         )
 
-    async def resolve_machine(self, machine: AgentLabel) -> AgentPlacement | AgentError:
+    async def resolve_machine(
+        self, machine: AgentLabel, profile: str | None = None
+    ) -> AgentPlacement | AgentError:
+        """Resolve one enrolled machine. A launch profile must be advertised there
+        with the managed surface: Jarvis's launch route is the managed one."""
         roster = await self.call(["status"], WireFleetStatus, inventory=True)
         if isinstance(roster, WireFailure):
             return AgentError(code="roster_unavailable", dispatch="not_sent")
@@ -924,7 +934,30 @@ class AgentController:
         except ValueError:
             return AgentError(code="roster_unavailable", dispatch="not_sent")
         if len(matches) == 1:
-            return matches[0]
+            if profile is None:
+                return matches[0]
+            listed = await self.call(
+                ["list", "--machine", machine], WireInventory, inventory=True
+            )
+            peers = (
+                ()
+                if isinstance(listed, WireFailure)
+                else tuple(
+                    p for p in listed.peers if p.machine == matches[0].machine_id
+                )
+            )
+            if len(peers) != 1 or peers[0].profiles is None:
+                return AgentError(
+                    code="machine_unavailable", dispatch="not_sent", machine=machine
+                )
+            surfaces = [p.surface for p in peers[0].profiles if p.key == profile]
+            if surfaces == ["managed"]:
+                return matches[0]
+            return AgentError(
+                code="profile_not_managed" if surfaces else "profile_unknown",
+                dispatch="not_sent",
+                machine=machine,
+            )
         return AgentError(
             code="machine_ambiguous" if matches else "machine_unknown",
             dispatch="not_sent",
@@ -1005,7 +1038,18 @@ class AgentController:
                 machine=p.label,
                 ok=p.ok,
                 observedAt=p.observedAt,
-                profiles=tuple(x.key for x in p.profiles or ()),
+                profiles=tuple(
+                    AgentProfileResult(
+                        key=x.key,
+                        provider=x.provider,
+                        surface="managed"
+                        if x.surface == "managed"
+                        else "terminal"
+                        if x.surface == "terminal"
+                        else "unsupported",
+                    )
+                    for x in p.profiles or ()
+                ),
                 sessions=tuple(_session(p.label, s) for s in p.sessions or ()),
                 error=None if p.error is None else p.error.code,
             )

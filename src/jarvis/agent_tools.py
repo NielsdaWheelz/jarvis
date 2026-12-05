@@ -29,9 +29,11 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    Discriminator,
     Field,
     RootModel,
     StrictBool,
+    Tag,
     TypeAdapter,
     ValidationInfo,
     field_validator,
@@ -880,9 +882,12 @@ class WireTerminalStatus(_TerminalStatus[WireAccountAttention], _Wire):
 
 
 class Agent(_Wire):
+    # The observed foreground. Provider is display identity only; the session's
+    # open descriptor and managed handshake decide what Jarvis may do. Skid omits
+    # profile when it cannot verify the account.
     pid: int = Field(ge=1, strict=True)
     startIdentity: str = Field(min_length=1)
-    provider: Literal["Codex", "Claude"]
+    provider: str = Field(min_length=1)
     profile: str | None = None
 
 
@@ -931,9 +936,58 @@ class _RawPane(_Wire):
     command: str
 
 
+class _ManagedOpen(_Wire):
+    kind: Literal["managed"]
+    target: _ManagedPane
+
+
+class _TerminalOpen(_Wire):
+    kind: Literal["terminal"]
+    paneId: str
+    generation: str
+
+
+class _ExternalOpen(_Wire):
+    kind: Literal["external"]
+
+
+class _ChoosePaneOpen(_Wire):
+    kind: Literal["choosePane"]
+
+
+class _UnsupportedOpen(BaseModel):
+    # A descriptor this reader does not know stays visible and grants nothing.
+    model_config = ConfigDict(extra="allow", frozen=True)
+    kind: str
+
+
+_OPEN_KINDS = frozenset({"managed", "terminal", "external", "choosePane"})
+
+
+def _open_kind(value: object) -> str:
+    kind = (
+        cast("dict[str, object]", value).get("kind")
+        if isinstance(value, dict)
+        else getattr(value, "kind", None)
+    )
+    return kind if isinstance(kind, str) and kind in _OPEN_KINDS else "unsupported"
+
+
+type SessionOpen = Annotated[
+    Annotated[_ManagedOpen, Tag("managed")]
+    | Annotated[_TerminalOpen, Tag("terminal")]
+    | Annotated[_ExternalOpen, Tag("external")]
+    | Annotated[_ChoosePaneOpen, Tag("choosePane")]
+    | Annotated[_UnsupportedOpen, Tag("unsupported")],
+    Discriminator(_open_kind),
+]
+type OpenKind = Literal["managed", "terminal", "external", "choosePane", "unsupported"]
+
+
 class AgentTerminal(_Wire):
     terminalStatus: WireTerminalStatus
     activePaneId: str
+    open: SessionOpen
     rawPanes: tuple[_RawPane, ...] = Field(default=(), exclude=True)
     name: str
     nameMode: Literal["automatic", "manual"]
@@ -961,6 +1015,31 @@ class AgentTerminal(_Wire):
             raise ValueError("parent lacks a relationship revision")
         return self
 
+    @model_validator(mode="after")
+    def opens_this_session(self) -> AgentTerminal:
+        match self.open:
+            case _ManagedOpen(target=target):
+                ref = _CloseRef.model_validate_json(urlsafe_b64decode(self.ref + "==="))
+                if (target.tmuxId, target.identityToken, target.paneId) != (
+                    ref.tmuxId,
+                    ref.identityToken,
+                    ref.paneId,
+                ):
+                    raise ValueError("managed open names another pane")
+            case _TerminalOpen(paneId=pane, generation=generation):
+                if not any(
+                    raw.paneId == pane and raw.generation == generation
+                    for raw in self.rawPanes
+                ):
+                    raise ValueError("terminal open names no owned pane")
+            case _:
+                pass
+        return self
+
+    @property
+    def open_kind(self) -> OpenKind:
+        return cast("OpenKind", _open_kind(self.open))
+
 
 class WireFailure(_Wire):
     code: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")
@@ -970,10 +1049,12 @@ class WireFailure(_Wire):
 
 
 class Profile(_Wire):
+    # Surface and provider are independent. Values this reader does not know are
+    # reported and grant nothing.
     key: str
     label: str
-    managed: bool | None = Field(default=None, strict=True)
-    provider: Literal["Codex", "Claude"] | None = None
+    surface: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
     accountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
@@ -2361,7 +2442,8 @@ class ObservedSession(_Wire):
             return False
         actor = view.target
         return (
-            actor.ref == self.session.ref
+            self.session.open_kind == "managed"
+            and actor.ref == self.session.ref
             and actor.paneId == self.session.activePaneId
             and actor.session.machine == self.machine
             and actor.profile == agent.profile
@@ -2543,17 +2625,34 @@ class AgentSessionResult(ClosedModel):
     target: AgentTarget
     name: str
     provider: str | None = None
-    profile: str | None = None
+    profile: str | None = Field(
+        default=None,
+        description="Absent for a recognized agent whose account Skid did not verify.",
+    )
+    open: OpenKind = Field(
+        description="managed: managed tools after agent.info confirms the protocol. "
+        "terminal or choosePane: a Skid-owned shell; terminal tools only. "
+        "external: observation only. unsupported: unknown to Jarvis; observation only."
+    )
     group: str | None = None
     cwd: str | None = None
     status: TerminalStatus
+
+
+class AgentProfileResult(ClosedModel):
+    key: str
+    provider: str | None = None
+    surface: Literal["managed", "terminal", "unsupported"] = Field(
+        description="managed profiles launch through agent.start and agent.delegate. "
+        "terminal profiles are opened by a person in Skid; Jarvis cannot start them."
+    )
 
 
 class AgentPeerResult(ClosedModel):
     machine: AgentLabel
     ok: bool
     observedAt: str | None = None
-    profiles: tuple[str, ...] = ()
+    profiles: tuple[AgentProfileResult, ...] = ()
     sessions: tuple[AgentSessionResult, ...] = ()
     error: str | None = None
 
@@ -3059,7 +3158,9 @@ def agent_family(controller: AgentController) -> ToolFamily:
         (
             "list",
             "discover workers, optionally by machine/group. partial or unavailable is"
-            " not empty.",
+            " not empty. each session's open says what Jarvis may do: external and "
+            "unsupported rows are observation only. only managed-surface profiles "
+            "can be started or delegated.",
             controller.list,
         ),
         (
@@ -3174,7 +3275,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "start",
-            "open a codex or claude session. choose cwd or scratch for a new folder. "
+            "open a session with a managed-surface profile from agent.list. choose "
+            "cwd or scratch for a new folder. "
             "supports name, group and "
             "native model/effort overrides. trustActionId starts in the exact approved "
             "folder and account. use agent.delegate for work.",
@@ -3291,7 +3393,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "text",
-            "deliberately paste and submit text in an ordinary terminal.",
+            "deliberately paste and submit text in a Skid-owned terminal.",
             controller.text,
         ),
         (

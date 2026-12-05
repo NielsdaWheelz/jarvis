@@ -387,7 +387,12 @@ class WriteToolDispatcher:
                     capture = AgentError(code="job_not_found", dispatch="not_sent")
             else:
                 assert payload.machine is not None
-                capture = await self._agents.resolve_machine(payload.machine)
+                capture = await self._agents.resolve_machine(
+                    payload.machine,
+                    payload.profile
+                    if isinstance(payload, AgentDelegateInput | AgentStartInput)
+                    else None,
+                )
         if (
             isinstance(payload, AgentTrustGrantInput | AgentWorktreeRemoveInput)
             and isinstance(capture, AgentPlacement)

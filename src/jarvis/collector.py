@@ -64,7 +64,7 @@ from jarvis.memory_config import memory_origin
 SWEEP_SECONDS = 30
 REVISIT_SECONDS = 3600
 _LOG = logging.getLogger(__name__)
-_ARCHIVE_PROVIDER = TypeAdapter(ArchiveProvider)
+_ARCHIVE_PROVIDER: TypeAdapter[ArchiveProvider] = TypeAdapter(ArchiveProvider)
 
 
 class _Home(Closed):

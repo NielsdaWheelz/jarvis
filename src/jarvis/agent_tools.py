@@ -2830,9 +2830,7 @@ class AgentProfileResult(ClosedModel):
         description="managed profiles launch through agent.start and agent.delegate. "
         "native_research_cwd offers an enrolled folder for fresh research."
     )
-    native_research_cwd: str | None = Field(
-        default=None, exclude_if=lambda x: x is None
-    )
+    native_research_cwd: str | None = None
 
 
 class AgentPeerResult(ClosedModel):

@@ -681,17 +681,17 @@ requires-dist = [
     { name = "google-antigravity", specifier = "==0.1.24" },
     { name = "google-auth", extras = ["requests"], specifier = "==2.57.1" },
     { name = "httpx", extras = ["http2"], specifier = "==0.28.1" },
-    { name = "llm-agent-kernel", git = "https://github.com/NielsdaWheelz/llm-agent-kernel.git?rev=0a9b9b7b9c01b6f8e28e7a73201573408dd0f97f" },
+    { name = "llm-agent-kernel", git = "https://github.com/NielsdaWheelz/llm-agent-kernel.git?rev=29c129e5257f344c995d17d8488f5b4357a046c6" },
     { name = "llm-tools", git = "https://github.com/NielsdaWheelz/llm-tools.git?rev=37b7688381161d398b8094795d43bb7c87ca1885" },
     { name = "mcp", specifier = "==2.3.0" },
     { name = "pgvector", specifier = "==0.4.1" },
-    { name = "provider-runtime", git = "https://github.com/NielsdaWheelz/llm-calling.git?rev=4c8b9d1a1b42ff0178c61dfb0ff49ba41cdfe193" },
+    { name = "provider-runtime", git = "https://github.com/NielsdaWheelz/llm-calling.git?rev=165a4f51a16e9d3e6ed55c144486b1483ba9343e" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = "==3.2.9" },
     { name = "pydantic", specifier = "==2.12.5" },
     { name = "python-multipart", specifier = "==0.0.32" },
     { name = "requests", specifier = "==2.34.2" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = "==2.0.43" },
-    { name = "universal-memory", git = "https://github.com/NielsdaWheelz/universal-memory.git?rev=a6a27e979d561ba47275c2f0c64ace3da2963ac8" },
+    { name = "universal-memory", git = "https://github.com/NielsdaWheelz/universal-memory.git?rev=485ef2a2e043c414a3361a6abbcc2017e03204f6" },
     { name = "uvicorn", specifier = "==0.54.0" },
 ]
 
@@ -780,7 +780,7 @@ wheels = [
 [[package]]
 name = "llm-agent-kernel"
 version = "0.1.0"
-source = { git = "https://github.com/NielsdaWheelz/llm-agent-kernel.git?rev=0a9b9b7b9c01b6f8e28e7a73201573408dd0f97f#0a9b9b7b9c01b6f8e28e7a73201573408dd0f97f" }
+source = { git = "https://github.com/NielsdaWheelz/llm-agent-kernel.git?rev=29c129e5257f344c995d17d8488f5b4357a046c6#29c129e5257f344c995d17d8488f5b4357a046c6" }
 dependencies = [
     { name = "llm-tools" },
     { name = "provider-runtime" },
@@ -1131,7 +1131,7 @@ wheels = [
 [[package]]
 name = "provider-runtime"
 version = "0.1.0"
-source = { git = "https://github.com/NielsdaWheelz/llm-calling.git?rev=4c8b9d1a1b42ff0178c61dfb0ff49ba41cdfe193#4c8b9d1a1b42ff0178c61dfb0ff49ba41cdfe193" }
+source = { git = "https://github.com/NielsdaWheelz/llm-calling.git?rev=165a4f51a16e9d3e6ed55c144486b1483ba9343e#165a4f51a16e9d3e6ed55c144486b1483ba9343e" }
 dependencies = [
     { name = "aiohttp" },
     { name = "anthropic" },
@@ -1642,7 +1642,7 @@ wheels = [
 [[package]]
 name = "universal-memory"
 version = "0.1.0"
-source = { git = "https://github.com/NielsdaWheelz/universal-memory.git?rev=a6a27e979d561ba47275c2f0c64ace3da2963ac8#a6a27e979d561ba47275c2f0c64ace3da2963ac8" }
+source = { git = "https://github.com/NielsdaWheelz/universal-memory.git?rev=485ef2a2e043c414a3361a6abbcc2017e03204f6#485ef2a2e043c414a3361a6abbcc2017e03204f6" }
 dependencies = [
     { name = "llm-tools" },
     { name = "pgvector" },

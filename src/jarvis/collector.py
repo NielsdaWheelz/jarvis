@@ -23,12 +23,19 @@ from provider_runtime.agent_runtime.archive import (
     ArchiveError,
     ArchiveHome,
     ArchiveMissing,
+    ArchiveProvider,
     archive_capabilities,
     archive_capture,
     archive_head,
     archive_list,
 )
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from universal_memory import MemoryError, normalize_event
 from universal_memory.policy import BATCH_EVENTS, BODY_BYTES
 from universal_memory.tools import MemoryToolFailure
@@ -57,10 +64,11 @@ from jarvis.memory_config import memory_origin
 SWEEP_SECONDS = 30
 REVISIT_SECONDS = 3600
 _LOG = logging.getLogger(__name__)
+_ARCHIVE_PROVIDER = TypeAdapter(ArchiveProvider)
 
 
 class _Home(Closed):
-    provider: Literal["codex", "claude"]
+    provider: Literal["codex", "claude", "antigravity"]
     state_root: Path
     codex_endpoint: Path | None = None
 
@@ -344,6 +352,8 @@ class Collector:
     async def _activate(self, lane: Lane, home: ArchiveHome) -> None:
         started = datetime.now(UTC)
         capability = await archive_capabilities(home)
+        if not (capability.enumerate and capability.read):
+            raise ArchiveError("unsupported")
         inventory = await archive_list(home, with_heads=True, capture=True)
         if not inventory.complete:
             _LOG.info("memory activation pending %s %s", lane.machine, lane.account)
@@ -388,8 +398,15 @@ class Collector:
             if native_home is None or native_home.provider != lane.provider:
                 _LOG.warning("memory home undeclared %s %s", lane.machine, lane.account)
                 continue
+            try:
+                provider = _ARCHIVE_PROVIDER.validate_python(native_home.provider)
+            except ValidationError:
+                _LOG.warning(
+                    "unsupported memory archive %s %s", lane.machine, lane.account
+                )
+                continue
             home = ArchiveHome(
-                native_home.provider,
+                provider,
                 native_home.state_root,
                 CodexUnixEndpoint(native_home.codex_endpoint)
                 if native_home.codex_endpoint is not None

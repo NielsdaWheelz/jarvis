@@ -825,12 +825,68 @@ class PendingDecision(ClosedModel):
     requestId: str | None = None
 
 
-class _TerminalStatus[T: AccountAttention](ClosedModel):
+class NativeStatus(ClosedModel):
+    """A stock agent's last self-report from this exact foreground (skid
+    api.NativeStatus). An absent field is unknown, not false."""
+
+    state: Literal[
+        "idle",
+        "working",
+        "tool_use",
+        "reviewing",
+        "authenticating",
+        "initializing",
+        "error",
+    ]
+    observedAt: AwareDatetime
+    conversationId: UUID | None = None
+    model: str | None = None
+    effort: str | None = None
+    contextUsedPercent: float | None = Field(default=None, ge=0, le=100)
+    toolConfirmationPending: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def bounded(self) -> Self:
+        for value, limit in ((self.model, 256), (self.effort, 32)):
+            if value is not None and (
+                len(value.encode()) > limit or any(c in value for c in "\x00\r\n")
+            ):
+                raise ValueError("native model or effort is malformed")
+        return self
+
+    @property
+    def activity(self) -> Literal["working", "idle", "unknown"]:
+        if self.state in {"working", "tool_use"}:
+            return "working"
+        return "idle" if self.state == "idle" else "unknown"
+
+    @property
+    def interaction(self) -> Literal["permission", "none"]:
+        # Only a positive native confirmation is a pending interaction.
+        return "permission" if self.toolConfirmationPending is True else "none"
+
+
+class WireNativeStatus(NativeStatus, _Wire):
+    conversationId: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    model: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    effort: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    contextUsedPercent: float | None = Field(
+        default=None, ge=0, le=100, exclude_if=lambda value: value is None
+    )
+    toolConfirmationPending: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class _TerminalStatus[T: AccountAttention, N: NativeStatus](ClosedModel):
     activity: Literal["working", "idle", "unknown"]
     interaction: Literal["none", "permission", "question", "unknown"]
-    source: Literal["terminal", "unavailable"]
+    source: Literal["native", "terminal", "unavailable"]
     reason: Literal[
         "recognized",
+        "native_unobserved",
         "provider_unrecognized",
         "remote_context",
         "observation_timeout",
@@ -840,9 +896,32 @@ class _TerminalStatus[T: AccountAttention](ClosedModel):
     ]
     attention: T | None = None
     decision: PendingDecision | None = None
+    native: N | None = Field(
+        default=None,
+        description="source native: the agent's own last report and when it was "
+        "observed. native_unobserved means it has not reported yet.",
+    )
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
+        if self.source == "native":
+            native = self.native
+            if self.reason == "native_unobserved":
+                valid = (
+                    native is None and self.activity == self.interaction == "unknown"
+                )
+            else:
+                valid = (
+                    self.reason == "recognized"
+                    and native is not None
+                    and self.activity == native.activity
+                    and self.interaction == native.interaction
+                )
+            if not valid or self.attention is not None or self.decision is not None:
+                raise ValueError("native status evidence is inconsistent")
+            return self
+        if self.native is not None or self.reason == "native_unobserved":
+            raise ValueError("native status requires the native source")
         if self.decision is not None and self.interaction not in {
             "permission",
             "question",
@@ -871,12 +950,17 @@ class _TerminalStatus[T: AccountAttention](ClosedModel):
         return self
 
 
-class TerminalStatus(_TerminalStatus[AccountAttention]):
+class TerminalStatus(_TerminalStatus[AccountAttention, NativeStatus]):
     pass
 
 
-class WireTerminalStatus(_TerminalStatus[WireAccountAttention], _Wire):
+class WireTerminalStatus(
+    _TerminalStatus[WireAccountAttention, WireNativeStatus], _Wire
+):
     attention: WireAccountAttention | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    native: WireNativeStatus | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

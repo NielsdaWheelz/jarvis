@@ -91,6 +91,7 @@ AGENT_WRITE_IDS = tuple(
         "text",
         "keys",
         "stop",
+        "stop_assignment",
         "close",
         "delegate",
     )
@@ -124,6 +125,7 @@ AGENT_DEADLINE_SECONDS = {
         "text",
         "keys",
         "stop",
+        "stop_assignment",
         "close",
     }
     else 20.0
@@ -155,6 +157,7 @@ AGENT_DEADLINE_SECONDS = {
         "text",
         "keys",
         "stop",
+        "stop_assignment",
         "close",
         "delegate",
     )
@@ -202,7 +205,7 @@ MCP_CALLBACK_OPERATIONS = frozenset(
 )
 SIDE_CHAT_OPERATION = "thread.side-chat"
 AGENT_IMPLEMENTATION_REVISION = "jarvis-agent-control-v14"
-AGENT_DELEGATION_REVISION = "jarvis-agent-control-v15"
+AGENT_DELEGATION_REVISION = "jarvis-agent-control-v16"
 AGENT_MANAGED_REVISION = "jarvis-agent-control-v17"
 AGENT_POLICY_EPOCH = "jarvis-agent-control-v5"
 
@@ -714,6 +717,16 @@ class AgentKeysInput(AgentTargetInput):
 
 class AgentStopInput(AgentTargetInput):
     pass
+
+
+class AgentStopAssignmentInput(ClosedModel):
+    job_id: UUID
+
+
+class AgentStopAssignmentReceipt(ClosedModel):
+    job_id: UUID
+    action_id: UUID
+    state: Literal["interrupted"]
 
 
 class AgentCloseInput(AgentTargetInput):
@@ -2332,6 +2345,24 @@ class WireManagedLaunch(_Wire):
         return self
 
 
+class NativeAcceptedInput(_Wire):
+    inputId: CanonicalUuid
+    briefSha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    conversationId: CanonicalUuid
+    acceptedItem: str = Field(min_length=1, max_length=256)
+    actualRoot: CanonicalUuid
+
+
+class WireNativeLaunch(WireManagedLaunch):
+    assignment: NativeAcceptedInput | None = None
+
+    @model_validator(mode="after")
+    def accepted_birth(self) -> Self:
+        if self.assignment is not None and self.state not in {"created", "reattached"}:
+            raise ValueError("accepted native input needs its original birth")
+        return self
+
+
 class WireManagedReceipt(_Wire):
     actionId: UUID
     target: ManagedTarget
@@ -3046,6 +3077,18 @@ class NativeProgress(_Wire):
         )
 
 
+class NativeResultSeal(ManagedResultSeal):
+    assignment: NativeAcceptedInput
+
+
+class WireNativeResult(NativeResultSeal):
+    answer: str
+
+
+class NativeResultRead(RootModel[NativeProgress | WireNativeResult]):
+    pass
+
+
 class ManagedDelegation(ClosedModel):
     launch_id: UUID | None = None
     conversation: ManagedConversation | None = None
@@ -3060,6 +3103,12 @@ class DelegationState(ClosedModel):
     registration_receipt: AgentDelegateReceipt
     machine: AgentLabel
     managed: ManagedDelegation
+    native_input: NativeAcceptedInput | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
+    native_result: NativeResultSeal | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
     attention_cursor: int = Field(
         default=0, ge=0, strict=True, exclude_if=lambda x: x == 0
     )
@@ -3178,6 +3227,7 @@ AGENT_INPUT_TYPES: dict[str, type[BaseModel]] = {
     "text": AgentTextInput,
     "keys": AgentKeysInput,
     "stop": AgentStopInput,
+    "stop_assignment": AgentStopAssignmentInput,
     "close": AgentCloseInput,
     "delegate": AgentDelegateInput,
 }
@@ -3212,6 +3262,7 @@ AGENT_SUCCESS_TYPES: dict[str, type[BaseModel]] = {
     "text": AgentControlResult,
     "keys": AgentControlResult,
     "stop": AgentControlResult,
+    "stop_assignment": AgentStopAssignmentReceipt,
     "close": AgentCloseResult,
     "delegate": AgentDelegateReceipt,
 }
@@ -3536,6 +3587,12 @@ def agent_family(controller: AgentController) -> ToolFamily:
             controller.stop,
         ),
         (
+            "stop_assignment",
+            "request a turn-scoped stop for a pending native research job in this "
+            "request's causal component. unsupported leaves the child parked.",
+            controller.stop_assignment,
+        ),
+        (
             "close",
             "close one managed session without terminal keys, or interrupt and "
             "close an ordinary terminal. terminal_only skips interruption. a "
@@ -3610,6 +3667,11 @@ def agent_family(controller: AgentController) -> ToolFamily:
                         }
                         else {}
                     ),
+                    **(
+                        {"native_assignment": "scoped-research/1"}
+                        if verb == "delegate"
+                        else {}
+                    ),
                     "action_max_attempts": 2 if tool_id == AGENT_DELEGATE_ID else 1,
                 },
             )
@@ -3627,6 +3689,8 @@ def validate_agent_success(
     require_confirmed: bool = False,
 ) -> BaseModel:
     receipt = AGENT_SUCCESS_TYPES[operation].model_validate(value)
+    if isinstance(receipt, AgentStopAssignmentReceipt):
+        raise ValueError("no native assignment stop is qualified for this release")
     if isinstance(receipt, AgentControlResult | AgentCloseResult | AgentManagedResult):
         requested = AgentTargetInput.model_validate({"target": arguments["target"]})
         if receipt.target != requested.target:

@@ -79,6 +79,8 @@ from jarvis.agent_tools import (
     AgentSessionResult,
     AgentStartInput,
     AgentStartResult,
+    AgentStopAssignmentInput,
+    AgentStopAssignmentReceipt,
     AgentStopInput,
     AgentTarget,
     AgentTargetInput,
@@ -144,6 +146,7 @@ class AgentOutcomeUnknown(RuntimeError):
 def classify_agent_receipt(
     operation: str,
     value: AgentStartInput
+    | AgentStopAssignmentInput
     | AgentTargetInput
     | AgentTrustGrantInput
     | AgentLifecycleInput
@@ -171,6 +174,11 @@ def classify_agent_receipt(
     if operation == "start":
         if not isinstance(value, AgentStartInput):
             raise ValueError("foreign launch input")
+    elif operation == "stop_assignment":
+        if not isinstance(value, AgentStopAssignmentInput):
+            raise ValueError("foreign assignment stop input")
+        if observed is not None and not isinstance(observed, WireFailure):
+            raise ValueError("native assignment stop has no qualified receipt")
     elif operation == "trust_grant":
         if not isinstance(value, AgentTrustGrantInput):
             raise ValueError("foreign workspace grant input")
@@ -735,6 +743,15 @@ class AgentController:
             return refused("SessionObservationOnly")
         if observed.session.open_kind == "unsupported":
             return refused("SessionUnsupported")
+        if (
+            tool_id in {"agent.text", "agent.keys", "agent.stop", "agent.close"}
+            and observed.session.agent is not None
+            and observed.session.agent.provider == "Antigravity"
+            and await self._actions.live_native_assignment(
+                observed.session.ref, source_conversation_id=self.source_conversation_id
+            )
+        ):
+            return refused("native_assignment_requires_scoped_control")
         view = observed.managed
         if view is not None and not observed.matches_managed_actor():
             return refused("ReviewStale")
@@ -2330,6 +2347,43 @@ class AgentController:
         self, value: AgentKeysInput, context: ExecutionContext
     ) -> HandlerSuccess[AgentControlResult]:
         return await self._write("keys", value, context, keys=value.keys)
+
+    async def stop_assignment(
+        self, value: AgentStopAssignmentInput, context: ExecutionContext
+    ) -> HandlerSuccess[AgentStopAssignmentReceipt]:
+        action_id = self._effect_id(context)
+        stored = await self._actions.get(
+            action_id, source_conversation_id=self.source_conversation_id
+        )
+        if (
+            stored is None
+            or stored.agent_placement.native_account is None
+            or stored.payload.get("job_id") != str(value.job_id)
+        ):
+            raise RuntimeError("assignment stop lacks its frozen action and target")
+        # The pinned host has only a before-contact refusal. Any other reply
+        # leaves a billed-once stop unresolved, with no terminal-key retry.
+        response = await self.call(
+            [
+                "stop",
+                "--machine-id",
+                stored.agent_placement.machine_id,
+                "--assignment-id",
+                str(value.job_id),
+                "--id",
+                str(action_id),
+            ],
+            AgentStopAssignmentReceipt,
+            write=True,
+        )
+        if not isinstance(response, WireFailure):
+            raise AgentOutcomeUnknown(
+                "native assignment stop has no qualified success receipt"
+            )
+        await self._stage(context, response)
+        if response.dispatch == "unknown" or response.actionId not in {None, action_id}:
+            raise AgentOutcomeUnknown("native assignment stop outcome is unknown")
+        self._failure(response)
 
     async def stop(
         self, value: AgentStopInput, context: ExecutionContext

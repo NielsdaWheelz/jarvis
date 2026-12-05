@@ -61,6 +61,7 @@ from jarvis.agent_tools import (
     AgentObservation,
     AgentPlacement,
     AgentStartInput,
+    AgentStopAssignmentInput,
     AgentTarget,
     AgentTargetInput,
     AgentTriageInput,
@@ -76,7 +77,9 @@ from jarvis.agent_tools import (
     ManagedConversation,
     ManagedDelegation,
     ManagedResultSeal,
+    NativeAcceptedInput,
     NativeProgress,
+    NativeResultSeal,
     WireManagedReceipt,
     WireSideChatReceipt,
     WireStartResult,
@@ -1012,8 +1015,37 @@ class ActionStore:
                 connection, stored, result=state.model_dump(mode="json")
             )
 
+    async def live_native_assignment(
+        self, terminal_ref: str, *, source_conversation_id: str
+    ) -> bool:
+        async with self.engine.connect() as connection:
+            return bool(
+                await connection.scalar(
+                    select(
+                        select(action.c.id)
+                        .where(
+                            scoped_delegation(source_conversation_id),
+                            action.c.status == "queued",
+                            action.c.execution_contract["agent_placement"][
+                                "native_account"
+                            ]
+                            .as_string()
+                            .is_not(None),
+                            action.c.result["terminal"]["terminal"].as_string()
+                            == terminal_ref,
+                        )
+                        .exists()
+                    )
+                )
+            )
+
     async def record_native_terminal(
-        self, job_id: UUID, terminal: JobTerminal, *, source_conversation_id: str
+        self,
+        job_id: UUID,
+        terminal: JobTerminal,
+        accepted: NativeAcceptedInput | None,
+        *,
+        source_conversation_id: str,
     ) -> bool:
         async with self.engine.begin() as connection:
             stored = await require_locked_action(
@@ -1027,8 +1059,25 @@ class ActionStore:
                 or state.terminal not in (None, terminal)
             ):
                 return False
-            if state.terminal is None:
-                recorded = state.model_copy(update={"terminal": terminal})
+            if accepted is not None and (
+                accepted.inputId != str(job_id)
+                or accepted.briefSha256
+                != hashlib.sha256(
+                    AgentDelegateInput.model_validate(stored.payload).brief.encode()
+                ).hexdigest()
+                or state.native_input not in (None, accepted)
+            ):
+                return False
+            if state.terminal is None or (
+                accepted is not None and state.native_input is None
+            ):
+                recorded = state.model_copy(
+                    update={
+                        "terminal": terminal,
+                        "native_input": accepted or state.native_input,
+                        "submission": "confirmed" if accepted else state.submission,
+                    }
+                )
                 await _update_action(
                     connection, stored, result=recorded.model_dump(mode="json")
                 )
@@ -1117,13 +1166,22 @@ class ActionStore:
         acknowledge: bool,
         source_conversation_id: str,
         managed_result: ManagedResultSeal | None = None,
-    ) -> None:
+        native_result: NativeResultSeal | None = None,
+        after_attention: int | None = None,
+    ) -> bool:
         async with self.engine.begin() as connection:
-            await lock_conversation(connection, source_conversation_id)
-            stored = await require_locked_action(connection, job_id)
+            stored = await require_locked_action(
+                connection, job_id, expected_scope=source_conversation_id
+            )
             state = delegation_state(stored)
-            if state.outcome == outcome and state.managed.result == managed_result:
-                return
+            if (
+                state.outcome == outcome
+                and state.managed.result == managed_result
+                and state.native_result == native_result
+            ):
+                return True
+            if native_result is not None and after_attention != state.attention_cursor:
+                return False
             if (
                 state.outcome is not None
                 or state.submission == "unentered"
@@ -1147,7 +1205,22 @@ class ActionStore:
                     "delegation result substituted its terminal"
                 )
             managed = state.managed
-            if managed_result is not None:
+            if native_result is not None:
+                if (
+                    not acknowledge
+                    or managed_result is not None
+                    or stored.agent_placement.native_account is None
+                    or state.native_input != native_result.assignment
+                    or native_result.actionId != job_id
+                    or native_result.actualRoot != native_result.assignment.actualRoot
+                    or native_result.state != outcome.state
+                    or native_result.reason != outcome.reason
+                    or not native_result.matches(outcome.answer or "")
+                ):
+                    raise ActionPersistenceDefect(
+                        "native result differs from the accepted assignment"
+                    )
+            elif managed_result is not None:
                 if (
                     not acknowledge
                     or managed_result.actionId != job_id
@@ -1167,6 +1240,7 @@ class ActionStore:
                 update={
                     "terminal": terminal or state.terminal,
                     "managed": managed,
+                    "native_result": native_result,
                     "outcome": outcome,
                     "ack_pending": acknowledge,
                 }
@@ -1179,6 +1253,7 @@ class ActionStore:
                 result=state.model_dump(mode="json"),
             )
             await _publish_action_outcome(connection, settled, source_conversation_id)
+            return True
 
     async def acknowledge_delegation(self, job_id: UUID) -> None:
         async with self.engine.begin() as connection:
@@ -2121,6 +2196,7 @@ def _check_action_original(stored: StoredAction) -> None:
             "agent.start",
             "agent.trust_grant",
             "agent.worktree_remove",
+            "agent.stop_assignment",
             AGENT_DELEGATE_ID,
         )
     ) != (stored.current_execution_contract.agent_placement is not None):
@@ -2522,6 +2598,7 @@ def _agent_receipt_resolution(
     if not isinstance(
         value,
         AgentStartInput
+        | AgentStopAssignmentInput
         | AgentTargetInput
         | AgentTrustGrantInput
         | AgentLifecycleInput
@@ -2696,7 +2773,7 @@ def retired_worker_predicate(
     return or_(
         and_(
             tool == AGENT_DELEGATE_ID,
-            revision == action_contracts.RETIRED_DELEGATION_REVISION,
+            revision.in_(action_contracts.RETIRED_DELEGATION_REVISIONS),
         ),
         and_(tool == "agent.send", revision == action_contracts.RETIRED_SEND_REVISION),
         *(

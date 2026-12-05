@@ -13,7 +13,6 @@ from llm_agent_kernel import CancellationToken
 from llm_tools.content import utf8_slice
 
 from jarvis.agent_tools import (
-    AGENT_DELEGATE_ID,
     AgentDelegateInput,
     AgentDelegateReceipt,
     AgentMachineId,
@@ -22,6 +21,8 @@ from jarvis.agent_tools import (
     JobTerminal,
     ManagedResultSeal,
     NativeProgress,
+    NativeResultRead,
+    NativeResultSeal,
     ObservedSession,
     WireFailure,
     WireManagedAck,
@@ -29,6 +30,8 @@ from jarvis.agent_tools import (
     WireManagedReceipt,
     WireManagedResult,
     WireManagedView,
+    WireNativeLaunch,
+    WireNativeResult,
 )
 
 if TYPE_CHECKING:
@@ -36,18 +39,6 @@ if TYPE_CHECKING:
 
     from jarvis.actions import ActionStore, StoredAction
     from jarvis.agent_control import AgentController
-
-
-# The previous public input lacks the optional existing-session target.
-_PRIOR_DELEGATE_CONTRACT = (
-    "ba2c62b91a55555541cbe5f6bd78a1a9bbda497024588f278e69aa023e7c01e7"
-)
-_DELEGATE_CONTRACT_WITHOUT_THREAD_REFERENCES = (
-    "65711731ec08e41d0a70dfae189ccd19dc5a9885a3ab8d6492972bd91ce4d448"
-)
-_DELEGATE_CONTRACT_WITHOUT_ATTACHMENTS = (
-    "235fc33a625c013649314b5d05d4178aa32dcc55aa57ca792ab76e9eca2563e4"
-)
 
 
 def delegation_evidence(
@@ -139,30 +130,7 @@ class Delegations:
                     ):
                         if stored.id in tasks:
                             continue
-                        contract = stored.current_execution_contract
-                        revision = contract.tool_contract_revision
-                        # The previous input contract admitted these already
-                        # registered assignments under the same effect policy.
-                        if not (
-                            (
-                                revision == _DELEGATE_CONTRACT_WITHOUT_ATTACHMENTS
-                                or (
-                                    "thread_references" not in stored.payload
-                                    and (
-                                        revision
-                                        == _DELEGATE_CONTRACT_WITHOUT_THREAD_REFERENCES
-                                        or (
-                                            revision == _PRIOR_DELEGATE_CONTRACT
-                                            and stored.agent_target is None
-                                        )
-                                    )
-                                )
-                            )
-                            and "attachments" not in stored.payload
-                            and plan.grant(AGENT_DELEGATE_ID).policy_revision
-                            == contract.policy_revision
-                        ):
-                            require_current_action_binding(stored, plan)
+                        require_current_action_binding(stored, plan)
                         token = CancellationToken()
                         task = asyncio.create_task(
                             self._observe(stored, token, on_event),
@@ -194,9 +162,10 @@ class Delegations:
         machine_id = stored.agent_placement.machine_id
         address = [str(stored.id), "--machine-id", machine_id]
         if state.outcome is not None:
-            if managed.result is not None:
-                await self._ack_managed(
-                    address, managed.result, state.outcome.answer or "", cancellation
+            seal = state.native_result or managed.result
+            if state.ack_pending and seal is not None:
+                await self._ack_result(
+                    address, seal, state.outcome.answer or "", cancellation
                 )
             return
 
@@ -458,7 +427,7 @@ class Delegations:
                         ),
                         seal,
                     )
-                    await self._ack_managed(address, seal, result.answer, cancellation)
+                    await self._ack_result(address, seal, result.answer, cancellation)
                     return
             await _until_stopped(asyncio.sleep(delay), cancellation)
             delay = min(delay * 2, 30.0)
@@ -536,7 +505,7 @@ class Delegations:
                 receipt = await _until_stopped(
                     self._skid.call(
                         ["start", *address, *(options if submit else ["--observe"])],
-                        WireManagedLaunch,
+                        WireNativeLaunch,
                         text=body if submit else None,
                         write=submit,
                     ),
@@ -559,6 +528,14 @@ class Delegations:
                 receipt.launchId == launch_id
                 and receipt.machine == placement.machine_id
             ):
+                if receipt.state == "unknown":
+                    await finish(
+                        JobOutcome(
+                            state="unknown",
+                            reason=receipt.reason or "native_birth_unknown",
+                        )
+                    )
+                    return
                 if receipt.state == "refused":
                     await finish(
                         JobOutcome(
@@ -573,10 +550,12 @@ class Delegations:
                 ):
                     terminal = JobTerminal(terminal=receipt.ref, handle=receipt.handle)
                     if await self._actions.record_native_terminal(
-                        stored.id, terminal, source_conversation_id=self._scope
+                        stored.id,
+                        terminal,
+                        receipt.assignment,
+                        source_conversation_id=self._scope,
                     ):
                         break
-                    return
             submit = False
             await _until_stopped(asyncio.sleep(delay), cancellation)
             delay = min(delay * 2, 30.0)
@@ -594,24 +573,86 @@ class Delegations:
                         "--after-attention",
                         str(cursor),
                     ],
-                    NativeProgress,
+                    NativeResultRead,
                     deadline_seconds=305,
                 ),
                 cancellation,
             )
             if page is None:
                 return
+            value = page.root if isinstance(page, NativeResultRead) else page
+            if isinstance(value, WireFailure) and value.code in {
+                "JobAcknowledged",
+                "JobNotFound",
+                "ReviewNotFound",
+                "JobConflict",
+                "result_invalid",
+            }:
+                await finish(JobOutcome(state="unknown", reason=value.code))
+                return
+            if isinstance(value, WireNativeResult):
+                if (
+                    value.actionId == stored.id
+                    and value.actualRoot == value.assignment.actualRoot
+                    and value.matches(value.answer)
+                ):
+                    # The launch receipt and final seal independently name the
+                    # same accepted input, source occurrence and execution.
+                    observed = await _until_stopped(
+                        self._skid.call(
+                            ["start", *address, "--observe"], WireNativeLaunch
+                        ),
+                        cancellation,
+                    )
+                    if (
+                        isinstance(observed, WireNativeLaunch)
+                        and observed.launchId == launch_id
+                        and observed.machine == placement.machine_id
+                        and observed.ref == terminal.terminal
+                        and observed.handle == terminal.handle
+                        and observed.assignment == value.assignment
+                        and await self._actions.record_native_terminal(
+                            stored.id,
+                            terminal,
+                            observed.assignment,
+                            source_conversation_id=self._scope,
+                        )
+                    ):
+                        seal = NativeResultSeal.model_validate(
+                            value.model_dump(exclude={"answer"})
+                        )
+                        if await self._actions.finish_delegation(
+                            stored.id,
+                            JobOutcome(
+                                state=value.state,
+                                reason=value.reason,
+                                answer=value.answer or None,
+                            ),
+                            terminal=terminal,
+                            acknowledge=True,
+                            source_conversation_id=self._scope,
+                            native_result=seal,
+                            after_attention=cursor,
+                        ):
+                            on_event()
+                            await self._ack_result(
+                                [job_id, "--machine-id", placement.machine_id],
+                                seal,
+                                value.answer,
+                                cancellation,
+                            )
+                            return
             if (
-                isinstance(page, NativeProgress)
-                and page.follows(cursor)
-                and page.notices
-                and all(n.paneRef == terminal.terminal for n in page.notices)
+                isinstance(value, NativeProgress)
+                and value.follows(cursor)
+                and value.notices
+                and all(n.paneRef == terminal.terminal for n in value.notices)
             ):
                 cursor = await self._actions.publish_delegation_notices(
                     stored.id,
                     source_conversation_id=self._scope,
                     after=cursor,
-                    page=page,
+                    page=value,
                 )
                 on_event()
                 delay = 1.0
@@ -708,15 +749,16 @@ class Delegations:
             delay = min(delay * 2, 30.0)
         return None
 
-    async def _ack_managed(
+    async def _ack_result(
         self,
         address: list[str],
         seal: ManagedResultSeal,
         answer: str,
         cancellation: CancellationToken,
     ) -> None:
-        request = WireManagedResult(**seal.model_dump(), answer=answer).model_dump_json(
-            exclude_none=True
+        request = json.dumps(
+            {**seal.model_dump(mode="json", exclude_none=True), "answer": answer},
+            ensure_ascii=False,
         )
         delay = 1.0
         while not cancellation.cancelled:

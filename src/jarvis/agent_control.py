@@ -1011,23 +1011,30 @@ class AgentController:
                             dispatch="not_sent",
                             machine=machine,
                         )
-                    if (
+                    brief = fresh_assignment.brief
+                    if brief.startswith(("/", "!")):
+                        refusal = "terminal_command_unsupported"
+                    elif brief != brief.strip() or any(
+                        c != "\n" and unicodedata.category(c) == "Cc" for c in brief
+                    ):
+                        refusal = "terminal_text_unsupported"
+                    elif (
                         fresh_assignment.mode != "direct"
-                        or not fresh_assignment.brief.strip()
+                        or not brief
                         or fresh_assignment.scratch
                         or fresh_assignment.after
                         or fresh_assignment.target
                         or fresh_assignment.thread_references
                     ):
-                        return AgentError(
-                            code="native_assignment_unsupported",
-                            dispatch="not_sent",
+                        refusal = "native_assignment_unsupported"
+                    else:
+                        return AgentPlacement(
                             machine=machine,
+                            machine_id=grant.machine_id,
+                            native_research=grant,
                         )
-                    return AgentPlacement(
-                        machine=machine,
-                        machine_id=grant.machine_id,
-                        native_research=grant,
+                    return AgentError(
+                        code=refusal, dispatch="not_sent", machine=machine
                     )
             return AgentError(
                 code="profile_not_managed" if profiles else "profile_unknown",

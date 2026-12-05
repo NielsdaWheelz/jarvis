@@ -515,42 +515,38 @@ class Delegations:
                     )
                     return
             elif (
-                receipt.launchId == launch_id
-                and receipt.machine == placement.machine_id
+                receipt.launchId != launch_id
+                or receipt.machine != placement.machine_id
+                or receipt.nativeInput.inputId != job_id
             ):
-                if receipt.nativeInput.inputId != job_id:
-                    await finish(
-                        JobOutcome(state="unknown", reason="native_input_unbound")
+                await finish(JobOutcome(state="unknown", reason="native_birth_unbound"))
+                return
+            elif receipt.state == "unknown":
+                await finish(
+                    JobOutcome(
+                        state="unknown", reason=receipt.reason or "native_birth_unknown"
                     )
-                    return
-                if receipt.state == "unknown":
-                    await finish(
-                        JobOutcome(
-                            state="unknown",
-                            reason=receipt.reason or "native_birth_unknown",
-                        )
+                )
+                return
+            elif receipt.state == "refused":
+                await finish(
+                    JobOutcome(
+                        state="failed", reason=receipt.reason or "launch_refused"
                     )
-                    return
-                if receipt.state == "refused":
-                    await finish(
-                        JobOutcome(
-                            state="failed", reason=receipt.reason or "launch_refused"
-                        )
-                    )
-                    return
-                if (
-                    receipt.state in {"created", "reattached"}
-                    and receipt.ref
-                    and receipt.handle
+                )
+                return
+            elif receipt.state in {"created", "reattached"}:
+                assert receipt.ref is not None and receipt.handle is not None
+                terminal = JobTerminal(terminal=receipt.ref, handle=receipt.handle)
+                if await self._actions.record_native_terminal(
+                    stored.id,
+                    terminal,
+                    receipt.assignment,
+                    source_conversation_id=self._scope,
                 ):
-                    terminal = JobTerminal(terminal=receipt.ref, handle=receipt.handle)
-                    if await self._actions.record_native_terminal(
-                        stored.id,
-                        terminal,
-                        receipt.assignment,
-                        source_conversation_id=self._scope,
-                    ):
-                        break
+                    break
+                await finish(JobOutcome(state="unknown", reason="native_birth_unbound"))
+                return
             submit = False
             await _until_stopped(asyncio.sleep(delay), cancellation)
             delay = min(delay * 2, 30.0)

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
+import unicodedata
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Never, cast
@@ -102,6 +105,7 @@ from jarvis.agent_tools import (
     AgentWriteTarget,
     ConversationLifecycle,
     NativeResearchGrant,
+    NativeResultRead,
     ObservedSession,
     SavedConversationAddress,
     SavedConversationsInput,
@@ -119,6 +123,7 @@ from jarvis.agent_tools import (
     WireManagedLaunch,
     WireManagedReceipt,
     WireMessageAnswerReceipt,
+    WireNativeLaunch,
     WirePromptOffer,
     WireReadResult,
     WireSideChatReceipt,
@@ -677,6 +682,11 @@ class AgentController:
                 raise AgentOutcomeUnknown(
                     "write outcome unknown; not replayed"
                 ) from exc
+            if isinstance(exc, ValueError) and model in (
+                NativeResultRead,
+                WireNativeLaunch,
+            ):
+                return WireFailure(code="native_protocol_invalid", dispatch="unknown")
             return WireFailure(code="unavailable", dispatch="not_sent")
         finally:
             if process.returncode is None:
@@ -1006,7 +1016,6 @@ class AgentController:
                         or fresh_assignment.scratch
                         or fresh_assignment.after
                         or fresh_assignment.target
-                        or fresh_assignment.attachments
                         or fresh_assignment.thread_references
                     ):
                         return AgentError(
@@ -1017,7 +1026,7 @@ class AgentController:
                     return AgentPlacement(
                         machine=machine,
                         machine_id=grant.machine_id,
-                        native_account=grant.account,
+                        native_research=grant,
                     )
             return AgentError(
                 code="profile_not_managed" if profiles else "profile_unknown",
@@ -1916,6 +1925,75 @@ class AgentController:
         assert isinstance(projected, AgentControlResult)
         return HandlerSuccess(projected, actual_attempts=1)
 
+    async def native_assignment_body(
+        self, request: AgentDelegateInput, grant: NativeResearchGrant
+    ) -> str | WireFailure:
+        """Resolve only the conversation uploads explicitly selected in the action."""
+        from jarvis.attachments import CustodyConflict
+
+        files: list[dict[str, str]] = []
+        names: set[str] = set()
+        remaining = 64 * 1024  # Gateway request limit, before base64 and envelope.
+        try:
+            for identifier in request.attachments:
+                original = await self._attachments.inspect(identifier)
+                if (
+                    original is None
+                    or original.size_bytes is None
+                    or not original.sha256
+                ):
+                    return WireFailure(
+                        code="attachment_unavailable", dispatch="not_sent"
+                    )
+                if original.size_bytes > remaining:
+                    return WireFailure(code="input_limit", dispatch="not_sent")
+                name = original.filename or "attachment"
+                if (
+                    name in names
+                    or name.startswith(".")
+                    or "/" in name
+                    or "\\" in name
+                    or len(name.encode()) > 255
+                    or any(unicodedata.category(c) == "Cc" for c in name)
+                ):
+                    return WireFailure(
+                        code="native_source_name_unavailable", dispatch="not_sent"
+                    )
+                record, source = await self._attachments.open_pending(identifier)
+                with source:
+                    data = source.read(original.size_bytes + 1)
+                digest = hashlib.sha256(data).hexdigest()
+                if (len(data), digest, record.sha256) != (
+                    original.size_bytes,
+                    original.sha256,
+                    original.sha256,
+                ):
+                    return WireFailure(
+                        code="attachment_unavailable", dispatch="not_sent"
+                    )
+                names.add(name)
+                remaining -= len(data)
+                files.append(
+                    {
+                        "name": name,
+                        "sha256": digest,
+                        "contentsBase64": base64.b64encode(data).decode("ascii"),
+                    }
+                )
+        except (CustodyConflict, OSError, WorkspaceError):
+            return WireFailure(code="attachment_unavailable", dispatch="not_sent")
+        return json.dumps(
+            {
+                "brief": request.brief,
+                "grant": {"permission": "Supervised", "interaction": "default"},
+                "ownConversationTaskControl": grant.own_conversation_task_control,
+                "files": files,
+                "billing": "included",
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
     async def call_with_files[T: BaseModel](
         self,
         argv: list[str],
@@ -2380,8 +2458,10 @@ class AgentController:
             raise AgentOutcomeUnknown(
                 "native assignment stop has no qualified success receipt"
             )
+        if response.actionId not in {None, action_id}:
+            raise AgentOutcomeUnknown("native assignment stop changed its action id")
         await self._stage(context, response)
-        if response.dispatch == "unknown" or response.actionId not in {None, action_id}:
+        if response.dispatch == "unknown":
             raise AgentOutcomeUnknown("native assignment stop outcome is unknown")
         self._failure(response)
 

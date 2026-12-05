@@ -31,7 +31,6 @@ from jarvis.agent_tools import (
     WireManagedResult,
     WireManagedView,
     WireNativeLaunch,
-    WireNativeResult,
 )
 
 if TYPE_CHECKING:
@@ -462,18 +461,9 @@ class Delegations:
             )
             on_event()
 
-        assert placement.native_account is not None and request.profile and request.cwd
-        grant = self._skid.native_research_grant
-        if submit and (
-            grant is None
-            or (grant.machine_id, grant.profile, grant.account, grant.cwd)
-            != (
-                placement.machine_id,
-                request.profile,
-                placement.native_account,
-                request.cwd,
-            )
-        ):
+        grant = placement.native_research
+        assert grant is not None and request.profile and request.cwd
+        if submit and grant != self._skid.native_research_grant:
             await finish(
                 JobOutcome(state="failed", reason="native_research_not_enrolled")
             )
@@ -482,7 +472,7 @@ class Delegations:
             "--profile",
             request.profile,
             "--expected-account",
-            placement.native_account,
+            grant.account,
             "--cwd",
             request.cwd,
             "--stdin",
@@ -490,15 +480,12 @@ class Delegations:
         for flag, value in (("--model", request.model), ("--effort", request.effort)):
             if value is not None:
                 options.extend([flag, value])
-        body = json.dumps(
-            {
-                "brief": request.brief,
-                "grant": {"permission": "Supervised", "interaction": "default"},
-                "scope": "research",
-                "billing": "included",
-            },
-            ensure_ascii=False,
+        body = (
+            await self._skid.native_assignment_body(request, grant) if submit else None
         )
+        if isinstance(body, WireFailure):
+            await finish(JobOutcome(state="failed", reason=body.code))
+            return
         delay = 1.0
         while not cancellation.cancelled:
             try:
@@ -518,6 +505,9 @@ class Delegations:
             if isinstance(receipt, WireFailure):
                 if submit and receipt.dispatch == "not_sent":
                     await finish(JobOutcome(state="failed", reason=receipt.code))
+                    return
+                if receipt.code == "native_protocol_invalid":
+                    await finish(JobOutcome(state="unknown", reason=receipt.code))
                     return
                 if not submit and receipt.code == "AgentLaunchNotFound":
                     await finish(
@@ -562,8 +552,9 @@ class Delegations:
         else:
             return
         delay = 1.0
+        missing_at: int | None = None
         while not cancellation.cancelled:
-            page = await _until_stopped(
+            read = await _until_stopped(
                 self._skid.call(
                     [
                         "result",
@@ -578,88 +569,125 @@ class Delegations:
                 ),
                 cancellation,
             )
-            if page is None:
+            if read is None:
                 return
-            value = page.root if isinstance(page, NativeResultRead) else page
-            if isinstance(value, WireFailure) and value.code in {
-                "JobAcknowledged",
-                "JobNotFound",
-                "ReviewNotFound",
-                "JobConflict",
-                "result_invalid",
-            }:
-                await finish(JobOutcome(state="unknown", reason=value.code))
-                return
-            if isinstance(value, WireNativeResult):
-                if (
-                    value.actionId == stored.id
-                    and value.actualRoot == value.assignment.actualRoot
-                    and value.matches(value.answer)
+            if isinstance(read, WireFailure):
+                if read.code in {"AssignmentRefused", "AssignmentUnresolved"}:
+                    if read.actionId != stored.id or not read.reason:
+                        await finish(
+                            JobOutcome(state="unknown", reason="native_failure_unbound")
+                        )
+                    else:
+                        await finish(
+                            JobOutcome(
+                                state="failed"
+                                if read.code == "AssignmentRefused"
+                                else "unknown",
+                                reason=read.reason,
+                            )
+                        )
+                    return
+                if read.code in {
+                    "JobAcknowledged",
+                    "JobNotFound",
+                    "ReviewNotFound",
+                    "JobConflict",
+                    "result_invalid",
+                    "native_protocol_invalid",
+                }:
+                    await finish(JobOutcome(state="unknown", reason=read.code))
+                    return
+            elif isinstance(value := read.root, NativeProgress):
+                if not value.follows(cursor) or any(
+                    n.paneRef != terminal.terminal for n in value.notices
                 ):
-                    # The launch receipt and final seal independently name the
-                    # same accepted input, source occurrence and execution.
-                    observed = await _until_stopped(
-                        self._skid.call(
-                            ["start", *address, "--observe"], WireNativeLaunch
-                        ),
-                        cancellation,
+                    await finish(
+                        JobOutcome(state="unknown", reason="native_progress_invalid")
                     )
+                    return
+                if value.notices:
+                    cursor = await self._actions.publish_delegation_notices(
+                        stored.id,
+                        source_conversation_id=self._scope,
+                        after=cursor,
+                        page=value,
+                    )
+                    on_event()
+                    delay = 1.0
+                    missing_at = None
+                    continue
+                if missing_at == cursor:
+                    await finish(
+                        JobOutcome(state="unknown", reason="native_notice_missing")
+                    )
+                    return
+            else:
+                if value.noticeCount > cursor and missing_at != cursor:
+                    # A notice arrived between the host's progress and final reads.
+                    missing_at = cursor
+                    continue
+                if (
+                    value.noticeCount != cursor
+                    or value.actionId != stored.id
+                    or value.assignment.inputId != job_id
+                    or value.actualRoot != value.assignment.actualRoot
+                    or not value.matches(value.answer)
+                ):
+                    await finish(
+                        JobOutcome(state="unknown", reason="native_result_unverifiable")
+                    )
+                    return
+                observed = await _until_stopped(
+                    self._skid.call(["start", *address, "--observe"], WireNativeLaunch),
+                    cancellation,
+                )
+                if observed is None:
+                    return
+                if isinstance(observed, WireNativeLaunch):
                     if (
-                        isinstance(observed, WireNativeLaunch)
-                        and observed.launchId == launch_id
-                        and observed.machine == placement.machine_id
-                        and observed.ref == terminal.terminal
-                        and observed.handle == terminal.handle
-                        and observed.assignment == value.assignment
-                        and await self._actions.record_native_terminal(
+                        observed.launchId != launch_id
+                        or observed.machine != placement.machine_id
+                        or observed.ref != terminal.terminal
+                        or observed.handle != terminal.handle
+                        or observed.assignment != value.assignment
+                        or not await self._actions.record_native_terminal(
                             stored.id,
                             terminal,
                             observed.assignment,
                             source_conversation_id=self._scope,
                         )
                     ):
-                        seal = NativeResultSeal.model_validate(
-                            value.model_dump(exclude={"answer"})
+                        await finish(
+                            JobOutcome(state="unknown", reason="native_result_unbound")
                         )
-                        if await self._actions.finish_delegation(
-                            stored.id,
-                            JobOutcome(
-                                state=value.state,
-                                reason=value.reason,
-                                answer=value.answer or None,
-                            ),
-                            terminal=terminal,
-                            acknowledge=True,
-                            source_conversation_id=self._scope,
-                            native_result=seal,
-                            after_attention=cursor,
-                        ):
-                            on_event()
-                            await self._ack_result(
-                                [job_id, "--machine-id", placement.machine_id],
-                                seal,
-                                value.answer,
-                                cancellation,
-                            )
-                            return
-            if (
-                isinstance(value, NativeProgress)
-                and value.follows(cursor)
-                and value.notices
-                and all(n.paneRef == terminal.terminal for n in value.notices)
-            ):
-                cursor = await self._actions.publish_delegation_notices(
-                    stored.id,
-                    source_conversation_id=self._scope,
-                    after=cursor,
-                    page=value,
-                )
-                on_event()
-                delay = 1.0
-                continue
-            # Only explicit occurrence-bound receipts can settle a native job.
-            # Stock terminal text, idle and a result without an accepted root
-            # all leave the same assignment parked.
+                        return
+                    seal = NativeResultSeal.model_validate(
+                        value.model_dump(exclude={"answer"})
+                    )
+                    if await self._actions.finish_delegation(
+                        stored.id,
+                        JobOutcome(
+                            state=value.state,
+                            reason=value.reason,
+                            answer=value.answer or None,
+                        ),
+                        terminal=terminal,
+                        acknowledge=True,
+                        source_conversation_id=self._scope,
+                        native_result=seal,
+                        after_attention=cursor,
+                    ):
+                        on_event()
+                        await self._ack_result(
+                            [job_id, "--machine-id", placement.machine_id],
+                            seal,
+                            value.answer,
+                            cancellation,
+                        )
+                    return
+                if observed.code == "native_protocol_invalid":
+                    await finish(JobOutcome(state="unknown", reason=observed.code))
+                    return
             await _until_stopped(asyncio.sleep(delay), cancellation)
             delay = min(delay * 2, 30.0)
 

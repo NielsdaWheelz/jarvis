@@ -1027,7 +1027,7 @@ class ActionStore:
                             scoped_delegation(source_conversation_id),
                             action.c.status == "queued",
                             action.c.execution_contract["agent_placement"][
-                                "native_account"
+                                "native_research"
                             ]
                             .as_string()
                             .is_not(None),
@@ -1180,7 +1180,10 @@ class ActionStore:
                 and state.native_result == native_result
             ):
                 return True
-            if native_result is not None and after_attention != state.attention_cursor:
+            if native_result is not None and (
+                native_result.noticeCount != after_attention
+                or after_attention != state.attention_cursor
+            ):
                 return False
             if (
                 state.outcome is not None
@@ -2854,6 +2857,31 @@ def delegation_state(stored: StoredAction) -> DelegationState:
         raise ActionPersistenceDefect("delegation label differs from its placement")
     if state.registration_receipt.job_id != stored.id:
         raise ActionPersistenceDefect("recorded delegation differs from its action")
+    binding, seal = state.native_input, state.native_result
+    if binding is not None and (
+        stored.agent_placement.native_research is None
+        or state.submission != "confirmed"
+        or state.terminal is None
+        or binding.inputId != str(stored.id)
+        or binding.briefSha256
+        != hashlib.sha256(
+            AgentDelegateInput.model_validate(stored.payload).brief.encode()
+        ).hexdigest()
+    ):
+        raise ActionPersistenceDefect("saved native input differs from its assignment")
+    if seal is not None and (
+        seal.assignment != binding
+        or seal.actionId != stored.id
+        or seal.actualRoot != seal.assignment.actualRoot
+        or state.outcome is None
+        or seal.state != state.outcome.state
+        or seal.reason != state.outcome.reason
+        or seal.noticeCount != state.attention_cursor
+        or not seal.matches(state.outcome.answer or "")
+    ):
+        raise ActionPersistenceDefect(
+            "saved native result differs from its custody evidence"
+        )
     expected = (
         "queued" if state.outcome is None else _JOB_TERMINAL_STATUS[state.outcome.state]
     )

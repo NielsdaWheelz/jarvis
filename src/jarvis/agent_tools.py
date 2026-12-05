@@ -1078,7 +1078,7 @@ type SessionOpen = Annotated[
     | Annotated[_UnsupportedOpen, Tag("unsupported")],
     Discriminator(_open_kind),
 ]
-type OpenKind = Literal["managed", "terminal", "external", "choosePane", "unsupported"]
+OpenKind = Literal["managed", "terminal", "external", "choosePane", "unsupported"]
 
 
 class AgentTerminal(_Wire):
@@ -1143,6 +1143,16 @@ class WireFailure(_Wire):
     dispatch: Literal["not_sent", "unknown"]
     target: AgentReference | None = None
     actionId: UUID | None = None
+    reason: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,128}$")
+
+    @model_validator(mode="after")
+    def assignment_reason(self) -> Self:
+        if self.reason is not None and self.code not in {
+            "AssignmentRefused",
+            "AssignmentUnresolved",
+        }:
+            raise ValueError("foreign assignment failure reason")
+        return self
 
 
 class Profile(_Wire):
@@ -2732,10 +2742,18 @@ class AgentWriteTarget(ClosedModel):
 
 
 class NativeResearchGrant(ClosedModel):
+    own_conversation_task_control: StrictBool
     machine_id: AgentMachineId
     profile: AgentProfile
     account: str = Field(pattern=r"^[0-9a-f]{64}$")
     cwd: str = Field(min_length=1, max_length=4096)
+
+    @field_validator("own_conversation_task_control")
+    @classmethod
+    def admits_native_task_control(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("stock agy needs control of its own conversation tasks")
+        return value
 
     @field_validator("cwd")
     @classmethod
@@ -2749,9 +2767,13 @@ class NativeResearchGrant(ClosedModel):
 class AgentPlacement(ClosedModel):
     machine: AgentLabel
     machine_id: AgentMachineId
-    native_account: str | None = Field(
-        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda x: x is None
+    native_research: NativeResearchGrant | None = Field(
+        default=None, exclude_if=lambda x: x is None
     )
+
+    @property
+    def native_account(self) -> str | None:
+        return self.native_research.account if self.native_research else None
 
 
 class AgentSessionResult(ClosedModel):
@@ -3066,7 +3088,7 @@ class NativePermissionNotice(_Wire):
 
 class NativeProgress(_Wire):
     state: Literal["progress"]
-    notices: tuple[NativePermissionNotice, ...] = Field(max_length=128)
+    notices: tuple[NativePermissionNotice, ...] = Field(max_length=32)
     next: int = Field(strict=True, ge=0)
 
     def follows(self, cursor: int) -> bool:
@@ -3079,6 +3101,7 @@ class NativeProgress(_Wire):
 
 class NativeResultSeal(ManagedResultSeal):
     assignment: NativeAcceptedInput
+    noticeCount: int = Field(ge=0, strict=True)
 
 
 class WireNativeResult(NativeResultSeal):
@@ -3609,6 +3632,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "managed session, or after for a follow-up to an assignment in "
             "this request's causal component. for a terminal profile with "
             "native_research_cwd, use that cwd, direct mode and one whole brief. "
+            "its only source files are the selected uploads; an empty list is allowed. "
             "the host may refuse the grant. permissions park the job. the bound answer "
             "arrives automatically. on an existing t3 target, copy exact rows "
             "from agent.conversations into thread_references.",

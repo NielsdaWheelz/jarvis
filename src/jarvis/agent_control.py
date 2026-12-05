@@ -99,6 +99,7 @@ from jarvis.agent_tools import (
     AgentWriteResult,
     AgentWriteTarget,
     ConversationLifecycle,
+    NativeResearchGrant,
     ObservedSession,
     SavedConversationAddress,
     SavedConversationsInput,
@@ -580,6 +581,7 @@ class AgentController:
         actions: ActionStore,
         source_conversation_id: str,
         attachments: AttachmentStore,
+        native_research_grant: NativeResearchGrant | None = None,
     ) -> None:
         if not cli_path.is_absolute() or not state_directory.is_absolute():
             raise ValueError("agent CLI and installed state directory must be absolute")
@@ -587,6 +589,7 @@ class AgentController:
         self.state_directory = state_directory
         self._actions = actions
         self._attachments = attachments
+        self.native_research_grant = native_research_grant
         self.mcp_callbacks = McpCallbacks()
         self.source_conversation_id = source_conversation_id
         self.delegations = Delegations(self, actions, source_conversation_id)
@@ -918,10 +921,13 @@ class AgentController:
         )
 
     async def resolve_machine(
-        self, machine: AgentLabel, profile: str | None = None
+        self,
+        machine: AgentLabel,
+        profile: str | None = None,
+        *,
+        fresh_assignment: AgentDelegateInput | None = None,
     ) -> AgentPlacement | AgentError:
-        """Resolve one enrolled machine. A launch profile must be advertised there
-        with the managed surface: Jarvis's launch route is the managed one."""
+        """Bind the enrolled execution host and the authority for this operation."""
         roster = await self.call(["status"], WireFleetStatus, inventory=True)
         if isinstance(roster, WireFailure):
             return AgentError(code="roster_unavailable", dispatch="not_sent")
@@ -950,11 +956,54 @@ class AgentController:
                 return AgentError(
                     code="machine_unavailable", dispatch="not_sent", machine=machine
                 )
-            surfaces = [p.surface for p in peers[0].profiles if p.key == profile]
-            if surfaces == ["managed"]:
-                return matches[0]
+            profiles = [p for p in peers[0].profiles if p.key == profile]
+            if len(profiles) == 1:
+                selected = profiles[0]
+                if selected.surface == "managed":
+                    return matches[0]
+                if (
+                    fresh_assignment is not None
+                    and selected.surface == "terminal"
+                    and selected.provider == "Antigravity"
+                ):
+                    grant = self.native_research_grant
+                    if grant is None or (
+                        grant.machine_id,
+                        grant.profile,
+                        grant.account,
+                        grant.cwd,
+                    ) != (
+                        matches[0].machine_id,
+                        selected.key,
+                        selected.accountScope,
+                        fresh_assignment.cwd,
+                    ):
+                        return AgentError(
+                            code="native_research_not_enrolled",
+                            dispatch="not_sent",
+                            machine=machine,
+                        )
+                    if (
+                        fresh_assignment.mode != "direct"
+                        or not fresh_assignment.brief.strip()
+                        or fresh_assignment.scratch
+                        or fresh_assignment.after
+                        or fresh_assignment.target
+                        or fresh_assignment.attachments
+                        or fresh_assignment.thread_references
+                    ):
+                        return AgentError(
+                            code="native_assignment_unsupported",
+                            dispatch="not_sent",
+                            machine=machine,
+                        )
+                    return AgentPlacement(
+                        machine=machine,
+                        machine_id=grant.machine_id,
+                        native_account=grant.account,
+                    )
             return AgentError(
-                code="profile_not_managed" if surfaces else "profile_unknown",
+                code="profile_not_managed" if profiles else "profile_unknown",
                 dispatch="not_sent",
                 machine=machine,
             )
@@ -1033,6 +1082,7 @@ class AgentController:
         result = await self.call(argv, WireInventory, inventory=True)
         if isinstance(result, WireFailure):
             self._failure(result)
+        research = self.native_research_grant
         peers = tuple(
             AgentPeerResult(
                 machine=p.label,
@@ -1042,6 +1092,15 @@ class AgentController:
                     AgentProfileResult(
                         key=x.key,
                         provider=x.provider,
+                        native_research_cwd=research.cwd
+                        if (
+                            research is not None
+                            and x.surface == "terminal"
+                            and x.provider == "Antigravity"
+                            and (p.machine, x.key, x.accountScope)
+                            == (research.machine_id, research.profile, research.account)
+                        )
+                        else None,
                         surface="managed"
                         if x.surface == "managed"
                         else "terminal"

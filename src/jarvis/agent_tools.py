@@ -2700,9 +2700,27 @@ class AgentWriteTarget(ClosedModel):
     managed_environment_id: ScopedThreadId | None = None
 
 
+class NativeResearchGrant(ClosedModel):
+    machine_id: AgentMachineId
+    profile: AgentProfile
+    account: str = Field(pattern=r"^[0-9a-f]{64}$")
+    cwd: str = Field(min_length=1, max_length=4096)
+
+    @field_validator("cwd")
+    @classmethod
+    def exact_workspace(cls, value: str) -> str:
+        path = PurePosixPath(value)
+        if not path.is_absolute() or ".." in path.parts or str(path) != value:
+            raise ValueError("native research needs an exact absolute workspace")
+        return value
+
+
 class AgentPlacement(ClosedModel):
     machine: AgentLabel
     machine_id: AgentMachineId
+    native_account: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda x: x is None
+    )
 
 
 class AgentSessionResult(ClosedModel):
@@ -2728,7 +2746,10 @@ class AgentProfileResult(ClosedModel):
     provider: str | None = None
     surface: Literal["managed", "terminal", "unsupported"] = Field(
         description="managed profiles launch through agent.start and agent.delegate. "
-        "terminal profiles are opened by a person in Skid; Jarvis cannot start them."
+        "native_research_cwd offers an enrolled folder for fresh research."
+    )
+    native_research_cwd: str | None = Field(
+        default=None, exclude_if=lambda x: x is None
     )
 
 
@@ -3005,6 +3026,26 @@ class WireManagedAck(_Wire):
     state: Literal["acknowledged"]
 
 
+class NativePermissionNotice(_Wire):
+    seq: int = Field(strict=True, ge=1)
+    id: str = Field(min_length=1, max_length=256)
+    paneRef: AgentReference
+    pending: StrictBool
+
+
+class NativeProgress(_Wire):
+    state: Literal["progress"]
+    notices: tuple[NativePermissionNotice, ...] = Field(max_length=128)
+    next: int = Field(strict=True, ge=0)
+
+    def follows(self, cursor: int) -> bool:
+        return (
+            self.next == cursor + len(self.notices)
+            and all(n.seq == cursor + i for i, n in enumerate(self.notices, 1))
+            and len({n.id for n in self.notices}) == len(self.notices)
+        )
+
+
 class ManagedDelegation(ClosedModel):
     launch_id: UUID | None = None
     conversation: ManagedConversation | None = None
@@ -3019,6 +3060,9 @@ class DelegationState(ClosedModel):
     registration_receipt: AgentDelegateReceipt
     machine: AgentLabel
     managed: ManagedDelegation
+    attention_cursor: int = Field(
+        default=0, ge=0, strict=True, exclude_if=lambda x: x == 0
+    )
     submission: Literal["unentered", "entered", "confirmed"] = "unentered"
     terminal: JobTerminal | None = None
     outcome: JobOutcome | None = None
@@ -3506,7 +3550,9 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "turn, queue requests a distinct turn. supply machine, profile "
             "and cwd or scratch for a new session, target for an existing "
             "managed session, or after for a follow-up to an assignment in "
-            "this request's causal component. the bound answer "
+            "this request's causal component. for a terminal profile with "
+            "native_research_cwd, use that cwd, direct mode and one whole brief. "
+            "the host may refuse the grant. permissions park the job. the bound answer "
             "arrives automatically. on an existing t3 target, copy exact rows "
             "from agent.conversations into thread_references.",
             controller.delegate,

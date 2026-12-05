@@ -392,6 +392,9 @@ class WriteToolDispatcher:
                     payload.profile
                     if isinstance(payload, AgentDelegateInput | AgentStartInput)
                     else None,
+                    fresh_assignment=payload
+                    if isinstance(payload, AgentDelegateInput)
+                    else None,
                 )
         if (
             isinstance(payload, AgentTrustGrantInput | AgentWorktreeRemoveInput)

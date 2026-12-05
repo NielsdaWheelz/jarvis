@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid5
@@ -19,6 +21,7 @@ from jarvis.agent_tools import (
     JobOutcome,
     JobTerminal,
     ManagedResultSeal,
+    NativeProgress,
     ObservedSession,
     WireFailure,
     WireManagedAck,
@@ -217,6 +220,16 @@ class Delegations:
         ):
             return
         if cancellation.cancelled:
+            return
+        if stored.agent_placement.native_account is not None:
+            await self._observe_native(
+                stored,
+                request,
+                first_launch,
+                state.attention_cursor,
+                cancellation,
+                on_event,
+            )
             return
         conversation, terminal, epoch = (
             managed.conversation,
@@ -447,6 +460,165 @@ class Delegations:
                     )
                     await self._ack_managed(address, seal, result.answer, cancellation)
                     return
+            await _until_stopped(asyncio.sleep(delay), cancellation)
+            delay = min(delay * 2, 30.0)
+
+    async def _observe_native(
+        self,
+        stored: StoredAction,
+        request: AgentDelegateInput,
+        submit: bool,
+        cursor: int,
+        cancellation: CancellationToken,
+        on_event: Callable[[], None],
+    ) -> None:
+        from jarvis.agent_control import AgentOutcomeUnknown
+
+        placement = stored.agent_placement
+        job_id = str(stored.id)
+        address = ["--machine-id", placement.machine_id, "--assignment-id", job_id]
+        launch_id = UUID(
+            bytes=hashlib.sha256(
+                ("skid workflow native assignment\0" + job_id).encode()
+            ).digest()[:16]
+        )
+
+        async def finish(outcome: JobOutcome) -> None:
+            await self._actions.finish_delegation(
+                stored.id,
+                outcome,
+                terminal=None,
+                acknowledge=False,
+                source_conversation_id=self._scope,
+            )
+            on_event()
+
+        assert placement.native_account is not None and request.profile and request.cwd
+        grant = self._skid.native_research_grant
+        if submit and (
+            grant is None
+            or (grant.machine_id, grant.profile, grant.account, grant.cwd)
+            != (
+                placement.machine_id,
+                request.profile,
+                placement.native_account,
+                request.cwd,
+            )
+        ):
+            await finish(
+                JobOutcome(state="failed", reason="native_research_not_enrolled")
+            )
+            return
+        options = [
+            "--profile",
+            request.profile,
+            "--expected-account",
+            placement.native_account,
+            "--cwd",
+            request.cwd,
+            "--stdin",
+        ]
+        for flag, value in (("--model", request.model), ("--effort", request.effort)):
+            if value is not None:
+                options.extend([flag, value])
+        body = json.dumps(
+            {
+                "brief": request.brief,
+                "grant": {"permission": "Supervised", "interaction": "default"},
+                "scope": "research",
+                "billing": "included",
+            },
+            ensure_ascii=False,
+        )
+        delay = 1.0
+        while not cancellation.cancelled:
+            try:
+                receipt = await _until_stopped(
+                    self._skid.call(
+                        ["start", *address, *(options if submit else ["--observe"])],
+                        WireManagedLaunch,
+                        text=body if submit else None,
+                        write=submit,
+                    ),
+                    cancellation,
+                )
+            except AgentOutcomeUnknown:
+                receipt = WireFailure(code="unavailable", dispatch="unknown")
+            if receipt is None:
+                return
+            if isinstance(receipt, WireFailure):
+                if submit and receipt.dispatch == "not_sent":
+                    await finish(JobOutcome(state="failed", reason=receipt.code))
+                    return
+                if not submit and receipt.code == "AgentLaunchNotFound":
+                    await finish(
+                        JobOutcome(state="unknown", reason="native_claim_unobserved")
+                    )
+                    return
+            elif (
+                receipt.launchId == launch_id
+                and receipt.machine == placement.machine_id
+            ):
+                if receipt.state == "refused":
+                    await finish(
+                        JobOutcome(
+                            state="failed", reason=receipt.reason or "launch_refused"
+                        )
+                    )
+                    return
+                if (
+                    receipt.state in {"created", "reattached"}
+                    and receipt.ref
+                    and receipt.handle
+                ):
+                    terminal = JobTerminal(terminal=receipt.ref, handle=receipt.handle)
+                    if await self._actions.record_native_terminal(
+                        stored.id, terminal, source_conversation_id=self._scope
+                    ):
+                        break
+                    return
+            submit = False
+            await _until_stopped(asyncio.sleep(delay), cancellation)
+            delay = min(delay * 2, 30.0)
+        else:
+            return
+        delay = 1.0
+        while not cancellation.cancelled:
+            page = await _until_stopped(
+                self._skid.call(
+                    [
+                        "result",
+                        job_id,
+                        "--machine-id",
+                        placement.machine_id,
+                        "--after-attention",
+                        str(cursor),
+                    ],
+                    NativeProgress,
+                    deadline_seconds=305,
+                ),
+                cancellation,
+            )
+            if page is None:
+                return
+            if (
+                isinstance(page, NativeProgress)
+                and page.follows(cursor)
+                and page.notices
+                and all(n.paneRef == terminal.terminal for n in page.notices)
+            ):
+                cursor = await self._actions.publish_delegation_notices(
+                    stored.id,
+                    source_conversation_id=self._scope,
+                    after=cursor,
+                    page=page,
+                )
+                on_event()
+                delay = 1.0
+                continue
+            # Only explicit occurrence-bound receipts can settle a native job.
+            # Stock terminal text, idle and a result without an accepted root
+            # all leave the same assignment parked.
             await _until_stopped(asyncio.sleep(delay), cancellation)
             delay = min(delay * 2, 30.0)
 

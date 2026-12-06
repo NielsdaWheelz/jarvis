@@ -681,7 +681,7 @@ requires-dist = [
     { name = "google-antigravity", specifier = "==0.1.24" },
     { name = "google-auth", extras = ["requests"], specifier = "==2.57.1" },
     { name = "httpx", extras = ["http2"], specifier = "==0.28.1" },
-    { name = "llm-agent-kernel", git = "https://github.com/NielsdaWheelz/llm-agent-kernel.git?rev=395ca38cdc9dfa01928d65ea52e34554410be021" },
+    { name = "llm-agent-kernel", git = "https://github.com/NielsdaWheelz/llm-agent-kernel.git?rev=dfc64d2e995fc0ec5fb33cdf8491ba36a892461e" },
     { name = "llm-tools", git = "https://github.com/NielsdaWheelz/llm-tools.git?rev=37b7688381161d398b8094795d43bb7c87ca1885" },
     { name = "mcp", specifier = "==2.3.0" },
     { name = "pgvector", specifier = "==0.4.1" },
@@ -780,7 +780,7 @@ wheels = [
 [[package]]
 name = "llm-agent-kernel"
 version = "0.1.0"
-source = { git = "https://github.com/NielsdaWheelz/llm-agent-kernel.git?rev=395ca38cdc9dfa01928d65ea52e34554410be021#395ca38cdc9dfa01928d65ea52e34554410be021" }
+source = { git = "https://github.com/NielsdaWheelz/llm-agent-kernel.git?rev=dfc64d2e995fc0ec5fb33cdf8491ba36a892461e#dfc64d2e995fc0ec5fb33cdf8491ba36a892461e" }
 dependencies = [
     { name = "llm-tools" },
     { name = "provider-runtime" },

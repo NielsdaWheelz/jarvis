@@ -17,7 +17,7 @@ dependencies = [
   "google-auth[requests]==2.57.1",
   "requests==2.34.2",
   "httpx[http2]==0.28.1",
-  "llm-agent-kernel @ git+https://github.com/NielsdaWheelz/llm-agent-kernel.git@395ca38cdc9dfa01928d65ea52e34554410be021",
+  "llm-agent-kernel @ git+https://github.com/NielsdaWheelz/llm-agent-kernel.git@dfc64d2e995fc0ec5fb33cdf8491ba36a892461e",
   "llm-tools @ git+https://github.com/NielsdaWheelz/llm-tools.git@37b7688381161d398b8094795d43bb7c87ca1885",
   "mcp==2.3.0",
   "pgvector==0.4.1",

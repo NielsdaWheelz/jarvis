@@ -18,9 +18,9 @@
   },
   "application_session_contract_revision": "jarvis-native-antigravity-neon-v1",
   "dependencies": {
-    "llm-agent-kernel": "959cf52e10d505046f75be3b29ddd7fba7b6de8f",
+    "llm-agent-kernel": "395ca38cdc9dfa01928d65ea52e34554410be021",
     "llm-tools": "37b7688381161d398b8094795d43bb7c87ca1885",
-    "provider-runtime": "4f53685530e96f5cc22a20056adec82fb461689c",
+    "provider-runtime": "5fb2db1bcd48a99085388aa2474b9b633bf719f2",
     "universal-memory": "0c69480fa9e3003408bf0a8afd8d0efb31ae4bb0"
   },
   "google_neon": {

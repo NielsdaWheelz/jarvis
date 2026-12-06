@@ -1,6 +1,6 @@
 # ordinary chat, todo completion and related records
 
-adopted product direction · 2026-12-01 · paired candidate implementation · activation pending
+adopted product direction · 2026-12-01 · paired installation verified 2026-12-06
 
 you tell jarvis “i mailed the return yesterday. the refund is still pending.” jarvis can mark the mailing todo done on yesterday’s date and leave the refund todo open. the original message preserves what happened. nexus records the current state of each todo.
 

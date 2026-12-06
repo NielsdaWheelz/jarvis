@@ -84,56 +84,13 @@ trap cleanup_archive EXIT HUP INT TERM
 if [[ "$repair_of" == none ]]; then
   require_no_cutover_hold
 else
-  parent_release="$(python3 - "$repair_of" "$commit" <<'PY'
-import json
-import re
-import sys
-from pathlib import Path
-
-hold = Path("/var/lib/jarvis-cutover/held")
-install = Path("/opt/jarvis")
-parent, candidate = sys.argv[1:]
-try:
-    binding = json.loads((hold / "receipt.json").read_bytes())["binding"]
-    if binding["id"] != parent or binding["operation"] != "release":
-        raise ValueError("wrong parent")
-except (OSError, KeyError, TypeError, ValueError):
-    raise SystemExit("repair staging requires the exact active release hold") from None
-
-bound = {}
-for role in ("source", "target"):
-    expected = binding[role]
-    commit = expected["commit"]
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise SystemExit("invalid held release commit")
-    directory = install / "releases" / commit
-    actual = json.loads((directory / "RELEASE.json").read_bytes())
-    if actual != {key: expected[key] for key in ("commit", "tree", "uv_lock_sha256")}:
-        raise SystemExit("held release receipt changed")
-    bound[role] = directory
-if candidate in {directory.name for directory in bound.values()}:
-    raise SystemExit("stage a distinct repair candidate")
-if (install / "current").resolve(strict=True) not in bound.values():
-    raise SystemExit("selected release differs from the held operation")
-for directory in (install / "releases").iterdir():
-    if (
-        re.fullmatch(r"[0-9a-f]{40}", directory.name)
-        and directory not in bound.values()
-        and directory.name != candidate
-    ):
-        raise SystemExit(f"another repair candidate occupies the release slot: {directory.name}")
-print(bound["target"])
-PY
-)"
-  custody="$parent_release/deploy/cutover-hold"
-  case "$("$custody" status "$repair_of")" in
-  applying|startup-failed) ;;
-  *)
-    printf 'not an applying or startup-failed release hold\n' >&2
-    exit 1
-    ;;
-  esac
-  "$custody" check "$repair_of"
+  (
+    custody="$(mktemp -d /tmp/jarvis-repair-custody.XXXXXX)"
+    trap 'rm -rf -- "$custody"' EXIT
+    tar --extract --file "$archive" --directory "$custody" -- \
+      deploy/cutover-hold deploy/native-host-units
+    python3 "$custody/deploy/cutover-hold" check-repair-staging "$repair_of" "$commit"
+  )
 fi
 
 # Prove the builder's ordinary Git access before discarding any candidate.

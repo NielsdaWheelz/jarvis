@@ -459,7 +459,7 @@ def stop_held(path, binding, *, clean):
     if release_repair and NATIVE in stopped:
         stopped.remove(NATIVE)
         stop_native(clean=False)
-    stop_units(stopped, clean=clean)
+    stop_units(stopped, clean=clean and not release_repair)
     if release_repair:
         check_held(binding["id"])
 

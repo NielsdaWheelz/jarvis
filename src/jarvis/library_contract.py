@@ -22,7 +22,15 @@ LIBRARY_READ_IDS = frozenset(ToolId(name) for name in READ_ROUTES)
 
 Revision = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
 LIBRARY_MUTATION_IDS = frozenset(
-    map(ToolId, ("nexus.import", "nexus.library.place", "nexus.library.undo"))
+    map(
+        ToolId,
+        (
+            "nexus.import",
+            "nexus.library.place",
+            "nexus.library.undo",
+            "nexus.library.cite",
+        ),
+    )
 )
 LIBRARY_CONTEXT_IDS = frozenset(
     map(ToolId, ("nexus.filing.context", "nexus.import.status"))
@@ -151,15 +159,30 @@ class ImportOutcome(ClosedModel):
     library_id: CanonicalUuid | None
 
 
+class CiteInput(ClosedModel):
+    media_ref: Annotated[str, Field(max_length=128)]
+    exact: Annotated[str, Field(min_length=1, max_length=20_000)]
+    prefix: Annotated[str | None, Field(max_length=875)] = None
+    suffix: Annotated[str | None, Field(max_length=875)] = None
+
+
+class CiteOutcome(ClosedModel):
+    passage_ref: Annotated[str, Field(pattern=r"^passage_anchor:[0-9a-f-]{36}$")]
+    exact: Annotated[str, Field(min_length=1)]
+
+
 class CommandReceipt[Outcome: ClosedModel](ClosedModel):
     command_id: CanonicalUuid
     request_digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
-    operation: Literal["place", "undo_filing", "import_url", "import_file"]
+    operation: Literal["place", "undo_filing", "import_url", "import_file", "cite"]
     state: Literal["committed"]
     outcome: Outcome
 
 
-LibraryReceipt = CommandReceipt[FilingOutcome | UndoOutcome | ImportOutcome]
+LibraryReceipt = CommandReceipt[
+    FilingOutcome | UndoOutcome | ImportOutcome | CiteOutcome
+]
+CitedReceipt = CommandReceipt[CiteOutcome]
 FiledReceipt = CommandReceipt[FilingOutcome]
 UndoneReceipt = CommandReceipt[UndoOutcome]
 ImportedReceipt = CommandReceipt[ImportOutcome]

@@ -23,6 +23,7 @@ from jarvis.attachments import AttachmentStore
 from jarvis.db import nexus_library_command
 from jarvis.library_contract import (
     READ_ROUTES,
+    CiteOutcome,
     FilingContext,
     ImportStatus,
     LibraryFailure,
@@ -429,6 +430,8 @@ class LibraryStore:
                             != args["original_command_id"]
                         ):
                             raise ValueError
+                    elif checked.operation == "cite":
+                        CiteOutcome.model_validate(facts, strict=True)
                     elif (
                         facts["result"] != "accepted"
                         or facts["library_id"] != args["library_id"]
@@ -806,7 +809,11 @@ class LibraryStore:
                 operation = "import_url"
                 del args["submission_id"]
         else:
-            operation = "place" if tool_id == "nexus.library.place" else "undo_filing"
+            operation = {
+                "nexus.library.place": "place",
+                "nexus.library.undo": "undo_filing",
+                "nexus.library.cite": "cite",
+            }[tool_id]
         if operation == "place":
             ref, source = args.pop("media_ref"), args.pop("source")
             args["media"] = ref if ref is not None else source

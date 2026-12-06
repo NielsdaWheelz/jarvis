@@ -511,33 +511,32 @@ fi
 if [[ "$source_package_schema" == "$target_schema" && "$source_native_contract" != "$target_native_contract" ]]; then
   native_inventory="$held/native-inventory.json"
   if [[ "$phase" == held && ! -f "$native_inventory" ]]; then
-    stopped_native_check "$source_release" 0 "$source_release/.venv/bin/jarvis" cutover-native
-    inventory_source="$(stopped_native_check "$source_release" 0 "$source_release/.venv/bin/python" -c '
-from jarvis.settings import CutoverSettings
-
-print(CutoverSettings.from_env().runtime_state_directory / "one-main-cutover.json")
-')"
-    stopped_native_check "$release" 0 "$release/.venv/bin/python" - <<'PYCODE'
+    # Read the predecessor's stopped data using the target's bounded writer.
+    # Its inputs are database and owner scope, independent of either host mapping.
+    inventory_source="$(stopped_native_check "$release" 0 "$release/.venv/bin/python" - <<'PYCODE'
 import asyncio
 
-from jarvis.db import create_engine
-from jarvis.native_cutover import require_native_data
+from jarvis.native_cutover import cutover_native, require_native_data
 from jarvis.ownership import deployment_ownership
 from jarvis.settings import PausedSettings
 
 
 async def check():
     settings = PausedSettings.from_env()
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
+    async with settings.open_engine() as engine:
         async with deployment_ownership(engine) as database:
             await require_native_data(database, conversation_id=settings.owner_scope)
-    finally:
-        await engine.dispose()
+            await cutover_native(
+                database,
+                directory=settings.runtime_state_directory,
+                conversation_id=settings.owner_scope,
+            )
+    print(settings.runtime_state_directory / "one-main-cutover.json")
 
 
 asyncio.run(check())
 PYCODE
+)"
     persist "$inventory_source" "$native_inventory"
   fi
   [[ -f "$native_inventory" ]] || refuse "held $change. original native inventory is missing"

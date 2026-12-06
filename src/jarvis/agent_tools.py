@@ -2835,7 +2835,7 @@ class AgentSessionResult(ClosedModel):
     open: OpenKind = Field(
         description="managed: managed tools after agent.info confirms the protocol. "
         "terminal or choosePane: a Skid-owned shell; terminal tools only. "
-        "direct: the existing terminal at this exact session and pane; terminal tools only. "
+        "direct: terminal tools for this exact session and pane. "
         "external: observation only. unsupported: unknown to Jarvis; observation only."
     )
     group: str | None = None

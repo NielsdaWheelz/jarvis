@@ -1041,7 +1041,7 @@ class _ManagedOpen(_Wire):
 
 class _DirectOpen(_Wire):
     kind: Literal["direct"]
-    target: _ManagedPane
+    target: _DirectPane
 
 
 class _TerminalOpen(_Wire):
@@ -1130,6 +1130,8 @@ class AgentTerminal(_Wire):
                     ref.paneId,
                 ):
                     raise ValueError("session open names another pane")
+                if ref.root != getattr(target, "root", None):
+                    raise ValueError("session open names another pane process")
                 if isinstance(self.open, _DirectOpen) and (self.rawPanes or self.agent or self.connection):
                     raise ValueError("direct open conflicts with the reported terminal")
             case _TerminalOpen(paneId=pane, generation=generation):
@@ -1590,6 +1592,10 @@ class _ManagedPane(_Wire):
             .decode()
             .rstrip("=")
         )
+
+
+class _DirectPane(_ManagedPane):
+    root: str = Field(pattern=r"^[1-9][0-9]*[.][0-9]+$")
 
 
 class AgentWorktreeRemovalReceipt(ClosedModel):
@@ -2692,6 +2698,7 @@ class AgentCloseReceipt(_Wire):
 
 
 class _CloseRef(SessionRef):
+    root: str | None = Field(default=None, pattern=r"^[1-9][0-9]*[.][0-9]+$")
     paneId: str = Field(pattern=r"^%[0-9]+$")
 
 

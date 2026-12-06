@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,7 +21,7 @@ from sqlalchemy import (
     text,
 )
 
-from jarvis._atomic_json import replace_private_json
+from jarvis._atomic_json import private_output
 from jarvis.actions import unfinished_action_or_worker_ack
 from jarvis.agent_tools import AGENT_IMPLEMENTATION_REVISION
 from jarvis.antigravity_personal import turn_owns_attempt
@@ -345,49 +346,73 @@ async def cutover_native(
     conversation_id: str,
 ) -> int:
     """Retain private obligations before a stopped, explicitly managed cutover."""
-    inventory: dict[str, object] = {
+    envelope = {
         "schema_version": "jarvis-one-main-inventory.v2",
         "recorded_at": datetime.now(UTC).isoformat(),
         "conversation_id": conversation_id,
     }
-    async with database.begin() as connection:
-        await lock_conversation(connection, conversation_id)
-        control = await connection.scalar(latest_control(conversation_id))
-        if control not in {"pause", "resume"}:
-            raise RuntimeError("cutover inventory requires initialized owner control")
-        inventory["owner_control"] = control
-        queries = {
-            "actions": """SELECT to_jsonb(a) FROM action a JOIN message m
-              ON m.id=a.origin_message_id WHERE m.source_conversation_id=:scope
-              AND a.status IN ('queued','awaiting_approval','executing','uncertain')
-              ORDER BY a.created_at,a.id""",
-            "reminders": """SELECT to_jsonb(a) FROM action a JOIN message m
-              ON m.id=a.origin_message_id WHERE m.source_conversation_id=:scope
-              AND a.tool_name='schedule.wake' ORDER BY a.created_at,a.id""",
-            "requests": """SELECT to_jsonb(m) FROM message m
-              WHERE m.source_conversation_id=:scope AND m.role IN ('owner','host')
-              AND (m.request_state IN ('pending','waiting','stopped')
-                OR m.processing_parked_at IS NOT NULL) ORDER BY m.created_at,m.id""",
-            "pending_library_gestures": """SELECT to_jsonb(c)
-              FROM nexus_library_command c
-              WHERE c.scope=:scope AND c.origin->>'kind'='home' AND c.receipt IS NULL
-              ORDER BY c.created_at,c.id""",
-            "pending_notices": """SELECT to_jsonb(n) FROM home_notice n
-              WHERE n.provider_id IS NULL ORDER BY n.created_at,n.id""",
-            "unsettled_attempts": """SELECT to_jsonb(a) FROM native_attempt a
-              WHERE a.conversation_id=:scope AND a.product_outcome IS NULL
-              ORDER BY a.attempt_seq""",
-        }
-        count = 0
-        for name, query in queries.items():
-            rows = list(
-                (
-                    await connection.execute(text(query), {"scope": conversation_id})
-                ).scalars()
+    queries = {
+        "actions": """SELECT to_jsonb(a)::text FROM action a JOIN message m
+          ON m.id=a.origin_message_id WHERE m.source_conversation_id=:scope
+          AND a.status IN ('queued','awaiting_approval','executing','uncertain')
+          ORDER BY a.created_at,a.id""",
+        "reminders": """SELECT to_jsonb(a)::text FROM action a JOIN message m
+          ON m.id=a.origin_message_id WHERE m.source_conversation_id=:scope
+          AND a.tool_name='schedule.wake' ORDER BY a.created_at,a.id""",
+        "requests": """SELECT to_jsonb(m)::text FROM message m
+          WHERE m.source_conversation_id=:scope AND m.role IN ('owner','host')
+          AND (m.request_state IN ('pending','waiting','stopped')
+            OR m.processing_parked_at IS NOT NULL) ORDER BY m.created_at,m.id""",
+        "pending_library_gestures": """SELECT to_jsonb(c)::text
+          FROM nexus_library_command c
+          WHERE c.scope=:scope AND c.origin->>'kind'='home' AND c.receipt IS NULL
+          ORDER BY c.created_at,c.id""",
+        "pending_notices": """SELECT to_jsonb(n)::text FROM home_notice n
+          WHERE n.provider_id IS NULL ORDER BY n.created_at,n.id""",
+        "unsettled_attempts": """SELECT to_jsonb(a)::text FROM native_attempt a
+          WHERE a.conversation_id=:scope AND a.product_outcome IS NULL
+          ORDER BY a.attempt_seq""",
+    }
+    count = 0
+    with private_output(directory / "one-main-cutover.json") as stream:
+        async with database.begin() as connection:
+            await connection.execute(
+                text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             )
-            inventory[name] = rows
-            count += len(rows)
-    replace_private_json(directory / "one-main-cutover.json", inventory)
+            await lock_conversation(connection, conversation_id)
+            control = await connection.scalar(latest_control(conversation_id))
+            if control not in {"pause", "resume"}:
+                raise RuntimeError(
+                    "cutover inventory requires initialized owner control"
+                )
+            envelope["owner_control"] = control
+
+            stream.write(b"{")
+            for index, name in enumerate(sorted(envelope.keys() | queries.keys())):
+                if index:
+                    stream.write(b",")
+                stream.write(json.dumps(name).encode() + b":")
+                if name in envelope:
+                    stream.write(
+                        json.dumps(envelope[name], ensure_ascii=False).encode()
+                    )
+                    continue
+
+                stream.write(b"[")
+                separator = b""
+                # psycopg keeps a named server cursor and fetches one row at a time.
+                async with connection.stream_scalars(
+                    text(queries[name]),
+                    {"scope": conversation_id},
+                    execution_options={"yield_per": 1},
+                ) as rows:
+                    async for row in rows:
+                        stream.write(separator)
+                        stream.write(row.encode())
+                        separator = b","
+                        count += 1
+                stream.write(b"]")
+            stream.write(b"}\n")
     return count
 
 

@@ -4,9 +4,10 @@ import json
 import os
 import stat
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
-from typing import cast
+from typing import BinaryIO, cast
 
 
 def read_private_json(path: Path) -> Mapping[str, object] | None:
@@ -26,6 +27,18 @@ def read_private_json(path: Path) -> Mapping[str, object] | None:
 def replace_private_json(
     path: Path, value: Mapping[str, object], *, sync: Callable[[int], object] = os.fsync
 ) -> None:
+    with private_output(path, sync=sync) as stream:
+        encoded = json.dumps(
+            value, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+        )
+        stream.write((encoded + "\n").encode())
+
+
+@contextmanager
+def private_output(
+    path: Path, *, sync: Callable[[int], object] = os.fsync
+) -> Iterator[BinaryIO]:
+    """Publish complete private output after its writer exits successfully."""
     parent = path.parent
     if not path.is_absolute() or not parent.is_dir():
         raise ValueError("runtime-state path must be absolute with an existing parent")
@@ -34,10 +47,8 @@ def replace_private_json(
             "runtime-state directory must not be accessible by group or other"
         )
 
-    encoded = json.dumps(
-        value, ensure_ascii=False, separators=(",", ":"), sort_keys=True
-    )
-    replace_bytes(path, (encoded + "\n").encode(), 0o600, sync=sync)
+    with _atomic_output(path, 0o600, sync=sync) as stream:
+        yield stream
 
 
 def sync_directory(path: Path, sync: Callable[[int], object] = os.fsync) -> None:
@@ -52,6 +63,14 @@ def replace_bytes(
     path: Path, payload: bytes, mode: int, *, sync: Callable[[int], object] = os.fsync
 ) -> None:
     """Publish complete bytes durably in an existing directory."""
+    with _atomic_output(path, mode, sync=sync) as stream:
+        stream.write(payload)
+
+
+@contextmanager
+def _atomic_output(
+    path: Path, mode: int, *, sync: Callable[[int], object]
+) -> Iterator[BinaryIO]:
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", dir=path.parent
     )
@@ -59,7 +78,7 @@ def replace_bytes(
     try:
         with os.fdopen(descriptor, "wb") as stream:
             os.fchmod(stream.fileno(), mode)
-            stream.write(payload)
+            yield stream
             stream.flush()
             sync(stream.fileno())
         os.replace(temporary, path)

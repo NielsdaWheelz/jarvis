@@ -1039,6 +1039,11 @@ class _ManagedOpen(_Wire):
     target: _ManagedPane
 
 
+class _DirectOpen(_Wire):
+    kind: Literal["direct"]
+    target: _ManagedPane
+
+
 class _TerminalOpen(_Wire):
     kind: Literal["terminal"]
     paneId: str
@@ -1059,7 +1064,7 @@ class _UnsupportedOpen(BaseModel):
     kind: str
 
 
-_OPEN_KINDS = frozenset({"managed", "terminal", "external", "choosePane"})
+_OPEN_KINDS = frozenset({"managed", "direct", "terminal", "external", "choosePane"})
 
 
 def _open_kind(value: object) -> str:
@@ -1073,13 +1078,14 @@ def _open_kind(value: object) -> str:
 
 type SessionOpen = Annotated[
     Annotated[_ManagedOpen, Tag("managed")]
+    | Annotated[_DirectOpen, Tag("direct")]
     | Annotated[_TerminalOpen, Tag("terminal")]
     | Annotated[_ExternalOpen, Tag("external")]
     | Annotated[_ChoosePaneOpen, Tag("choosePane")]
     | Annotated[_UnsupportedOpen, Tag("unsupported")],
     Discriminator(_open_kind),
 ]
-OpenKind = Literal["managed", "terminal", "external", "choosePane", "unsupported"]
+OpenKind = Literal["managed", "direct", "terminal", "external", "choosePane", "unsupported"]
 
 
 class AgentTerminal(_Wire):
@@ -1116,14 +1122,16 @@ class AgentTerminal(_Wire):
     @model_validator(mode="after")
     def opens_this_session(self) -> AgentTerminal:
         match self.open:
-            case _ManagedOpen(target=target):
+            case _ManagedOpen(target=target) | _DirectOpen(target=target):
                 ref = _CloseRef.model_validate_json(urlsafe_b64decode(self.ref + "==="))
                 if (target.tmuxId, target.identityToken, target.paneId) != (
                     ref.tmuxId,
                     ref.identityToken,
                     ref.paneId,
                 ):
-                    raise ValueError("managed open names another pane")
+                    raise ValueError("session open names another pane")
+                if isinstance(self.open, _DirectOpen) and (self.rawPanes or self.agent or self.connection):
+                    raise ValueError("direct open conflicts with the reported terminal")
             case _TerminalOpen(paneId=pane, generation=generation):
                 if not any(
                     raw.paneId == pane and raw.generation == generation
@@ -2816,6 +2824,7 @@ class AgentSessionResult(ClosedModel):
     open: OpenKind = Field(
         description="managed: managed tools after agent.info confirms the protocol. "
         "terminal or choosePane: a Skid-owned shell; terminal tools only. "
+        "direct: the existing terminal at this exact session and pane; terminal tools only. "
         "external: observation only. unsupported: unknown to Jarvis; observation only."
     )
     group: str | None = None

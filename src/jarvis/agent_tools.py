@@ -1085,7 +1085,9 @@ type SessionOpen = Annotated[
     | Annotated[_UnsupportedOpen, Tag("unsupported")],
     Discriminator(_open_kind),
 ]
-OpenKind = Literal["managed", "direct", "terminal", "external", "choosePane", "unsupported"]
+OpenKind = Literal[
+    "managed", "direct", "terminal", "external", "choosePane", "unsupported"
+]
 
 
 class AgentTerminal(_Wire):
@@ -1132,7 +1134,9 @@ class AgentTerminal(_Wire):
                     raise ValueError("session open names another pane")
                 if ref.root != getattr(target, "root", None):
                     raise ValueError("session open names another pane process")
-                if isinstance(self.open, _DirectOpen) and (self.rawPanes or self.agent or self.connection):
+                if isinstance(self.open, _DirectOpen) and (
+                    self.rawPanes or self.agent or self.connection
+                ):
                     raise ValueError("direct open conflicts with the reported terminal")
             case _TerminalOpen(paneId=pane, generation=generation):
                 if not any(

@@ -261,19 +261,15 @@ def intended_units(units):
 
 def require_stopped(unit, *, clean=True):
     info = properties(unit)
-    if info.get("LoadState") in {"masked", "not-found"}:
-        require(
-            info.get("ActiveState") == "inactive" and not info.get("Job"),
-            f"{unit} still has a start job",
-        )
-        return
-    clean = clean and unit != BACKUP
+    unavailable = info.get("LoadState") in {"masked", "not-found"}
+    clean = unavailable or (clean and unit != BACKUP)
+    job = info.get("Job") if unavailable else unit_property(unit, "Job")[0]
     require(
         info.get("ActiveState") in ({"inactive"} if clean else {"inactive", "failed"})
         and info.get("MainPID", "0") == "0"
         and info.get("ControlPID", "0") == "0"
-        and (not clean or info.get("Result", "success") == "success")
-        and not unit_property(unit, "Job")[0],
+        and (unavailable or not clean or info.get("Result", "success") == "success")
+        and not job,
         f"{unit} did not stop cleanly or still has a start job",
     )
     group = info.get("ControlGroup") or f"/system.slice/{unit}"
@@ -290,6 +286,14 @@ def stop_units(units, *, clean=True):
             handle_systemd("stop", unit)
     for unit in units:
         require_stopped(unit, clean=clean)
+
+
+def stop_native(*, clean):
+    if not clean and properties(NATIVE).get("ActiveState") in {"inactive", "failed"}:
+        require_stopped(NATIVE, clean=False)
+    else:
+        stop_units((NATIVE,), clean=clean)
+    stop_units(NATIVE_HOSTS[1:], clean=False)
 
 
 def selected():
@@ -399,8 +403,7 @@ def begin(binding, *, idle_check=None):
         )
         if state in {"held", "applying"}:
             guard_units(binding["units"])
-            stopped = [unit for unit in binding["units"] if (path / unit).exists()]
-            stop_units(stopped, clean=binding["repair_of"] is None)
+            stop_held(path, binding, clean=binding["repair_of"] is None)
             if binding["repair_of"] is not None:
                 reset_failed_startup(path, read(path / "receipt.json"))
         return state
@@ -442,14 +445,23 @@ def begin(binding, *, idle_check=None):
         if idle_check is not None:
             idle_check()
         publish_hold({"binding": binding, "intended": intended, "order": order})
-    stopped = [unit for unit in units if (held / unit).exists()]
-    if interrupted_startup:
-        stop_units(stopped, clean=False)
-    else:
-        stop_units(stopped)
+    stop_held(held, binding, clean=not interrupted_startup)
     if parent is not None:
         reset_failed_startup(held, hold_receipt())
     return "applying" if (held / "applying").exists() else "held"
+
+
+def stop_held(path, binding, *, clean):
+    stopped = [unit for unit in binding["units"] if (path / unit).exists()]
+    release_repair = (
+        binding["operation"] == "release" and binding["repair_of"] is not None
+    )
+    if release_repair and NATIVE in stopped:
+        stopped.remove(NATIVE)
+        stop_native(clean=False)
+    stop_units(stopped, clean=clean)
+    if release_repair:
+        check_held(binding["id"])
 
 
 def require_held(change):
@@ -462,7 +474,7 @@ def require_held(change):
     return path, receipt
 
 
-def check_held(change):
+def check_held(change, *, staging_repair=False):
     path, receipt = require_held(change)
     units = receipt["binding"]["units"]
     clean = (
@@ -473,11 +485,53 @@ def check_held(change):
     for unit in units:
         if unit != NATIVE or (path / unit).exists():
             require((path / unit).is_file(), f"custody marker missing for {unit}")
-            require_stopped(unit, clean=clean)
-            if unit == NATIVE:
+            require_stopped(
+                unit, clean=clean and not (staging_repair and unit == NATIVE)
+            )
+            if unit == NATIVE and not staging_repair:
                 for host in NATIVE_HOSTS[1:]:
                     require_stopped(host, clean=False)
     return receipt
+
+
+def check_repair_staging(change, candidate):
+    path, receipt = require_held(change)
+    binding = receipt["binding"]
+    require(
+        binding["operation"] == "release"
+        and (
+            (path / "applying").is_file()
+            or (path / f"startup-failed-{change}").is_file()
+        ),
+        "repair staging requires the exact applying or startup-failed release hold",
+    )
+    require(
+        sorted(binding["units"]) == sorted(UNITS),
+        "repair staging requires all release custody markers",
+    )
+    bound = set()
+    for role in ("source", "target"):
+        expected = binding[role]
+        commit = expected["commit"]
+        require(re.fullmatch(r"[a-f0-9]{40}", commit), "invalid held release commit")
+        require(
+            release_receipt(commit, expected["schema"]) == expected,
+            "held release receipt changed",
+        )
+        bound.add(RELEASES / commit)
+    candidate_path = RELEASES / candidate
+    require(candidate_path not in bound, "stage a distinct repair candidate")
+    require(
+        CURRENT.resolve(strict=True) in bound,
+        "selected release differs from the held operation",
+    )
+    for directory in RELEASES.iterdir():
+        if re.fullmatch(r"[a-f0-9]{40}", directory.name):
+            require(
+                directory in bound or directory == candidate_path,
+                f"another repair candidate occupies the release slot: {directory.name}",
+            )
+    check_held(change, staging_repair=True)
 
 
 def finish(change, state, evidence=None):
@@ -925,6 +979,9 @@ def main():
     retry_cmd.add_argument("--reader", type=Path)
     retry_cmd.add_argument("--mapping", type=Path)
     retry_cmd.add_argument("--agent-client", type=Path)
+    stage_cmd = commands.add_parser("check-repair-staging")
+    stage_cmd.add_argument("id", type=uuid)
+    stage_cmd.add_argument("commit", type=commit_sha)
     agent_client_cmd = commands.add_parser("agent-client-source")
     agent_client_cmd.add_argument("manifest", type=Path)
     agent_client_cmd.add_argument("--applying", action="store_true")
@@ -1055,6 +1112,8 @@ def main():
             print(state or "unknown")
     elif command == "check":
         check_held(args.id)
+    elif command == "check-repair-staging":
+        check_repair_staging(args.id, args.commit)
     elif command == "applying":
         check_held(args.id)
         if args.evidence is not None:
@@ -1084,8 +1143,7 @@ def main():
         )
         guard_units([NATIVE])
         publish(path / NATIVE, b"")
-        stop_units((NATIVE,), clean=receipt["binding"]["repair_of"] is None)
-        stop_units(NATIVE_HOSTS[1:], clean=False)
+        stop_native(clean=receipt["binding"]["repair_of"] is None)
     elif command == "start":
         start(args.id)
     elif command == "startup-failed":

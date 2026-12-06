@@ -27,6 +27,8 @@ from pydantic import Field, ValidationError, model_validator
 from jarvis._model import ClosedModel
 from jarvis.action_requests import CanonicalUuid, request_binding, request_spec
 from jarvis.library_contract import (
+    CitedReceipt,
+    CiteInput,
     FiledReceipt,
     FilingContext,
     FilingInput,
@@ -369,6 +371,14 @@ def library_family(store: LibraryStore) -> ToolFamily:
                 FiledReceipt,
             ),
             (
+                "nexus.library.cite",
+                "Save one exact text passage for a card. Supply prefix and suffix to "
+                "disambiguate repeats. Use the passage_ref in work.create. PDF text "
+                "cannot be cited.",
+                CiteInput,
+                CitedReceipt,
+            ),
+            (
                 "nexus.library.undo",
                 "Undo an eligible inserted placement using its original command id.",
                 UndoInput,
@@ -382,7 +392,9 @@ def library_family(store: LibraryStore) -> ToolFamily:
                 input_type=model,
                 success_type=receipt_type,
                 error_type=LibraryFailure,
-                limits=ToolLimits(8192, 16384, 24, 180),
+                limits=ToolLimits(139_264, 139_264, 24, 180)
+                if name == "nexus.library.cite"
+                else ToolLimits(8192, 16384, 24, 180),
             )
             bindings.append(
                 request_binding(

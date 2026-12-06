@@ -83,6 +83,21 @@ class Placement(ClosedModel):
         return self
 
 
+class CardInput(ClosedModel):
+    question_cite: str | None = None
+    answer_text: Annotated[str | None, Field(max_length=20_000)] = None
+    answer_cite: str | None = None
+    reverse: bool = False
+
+    @model_validator(mode="after")
+    def valid_answer(self) -> CardInput:
+        if (self.answer_text is None) == (self.answer_cite is None):
+            raise ValueError("supply one text or cited answer")
+        if self.reverse and self.answer_cite is not None:
+            raise ValueError("reverse requires a text answer")
+        return self
+
+
 class WorkCreateInput(ClosedModel):
     title: Title
     content: Content
@@ -92,13 +107,18 @@ class WorkCreateInput(ClosedModel):
     due_date: CalendarDate | None = None
     wake: WorkWake | None = None
     placement: Placement | None = None
+    card: CardInput | None = None
 
     @model_validator(mode="after")
     def validate_lifecycle(self) -> WorkCreateInput:
-        if self.kind == "habit" and (
+        if self.kind != "todo" and (
             self.state != "backlog" or self.due_date is not None
         ):
-            raise ValueError("habits have no todo state or deadline")
+            raise ValueError("only todos have lifecycle and deadline fields")
+        if (self.card is not None) != (self.kind == "card"):
+            raise ValueError("supply card fields only for cards")
+        if self.kind == "card" and self.wake is not None:
+            raise ValueError("cards have no Jarvis reminders")
         if self.state != "done" and self.completed_on is not None:
             raise ValueError("only done can have a completion date")
         return self
@@ -183,7 +203,7 @@ class WorkStopInput(ClosedModel):
 
 
 class WorkListInput(ClosedModel):
-    kind: WorkKind | None = None
+    kind: Literal["todo", "habit"] | None = None
     state: Literal[
         "open", "all", "doing_now", "blocked", "next_up", "backlog", "done", "cancelled"
     ] = "open"
@@ -227,7 +247,13 @@ class WorkLink(ClosedModel):
     href: str
 
 
+class CardAnswer(ClosedModel):
+    kind: Literal["note_block", "highlight", "passage_anchor"]
+    href: str | None
+
+
 class WorkRecord(WorkSummary):
+    answer: CardAnswer | None = None
     content: str
     text_revision: str
     next_text_cursor: str | None
@@ -256,6 +282,9 @@ class WorkMutationSuccess(ClosedModel):
     id: CanonicalUuid
     operation: Literal["created", "updated", "deleted"]
     recorded_at: HostUtc
+    nexus_href: str | None = None
+    answer: CardAnswer | None = None
+    reverse_card_id: CanonicalUuid | None = None
     changes: list[AppliedChange]
     refusal: str | None = None
     refusal_message: str | None = None
@@ -325,11 +354,18 @@ _CREATE_HELP = (
     "date. a deadline never schedules a wake. a habit has dated checks and may "
     "have a reminder with a separate recurrence and literal delivery wording. "
     "done accepts completed_on=null when the day is unknown. "
+    "for a card, title and content are the question. write one fact per card. "
+    "cite text held in Nexus with nexus.library.cite and use its passage_ref. "
+    "for recitation, quote the preceding line or two, cite the next line as the "
+    "answer, and cue the first line with the title. use prefix and suffix for "
+    "refrains. use reverse with text answers. if asked to cite a PDF, say the "
+    "text is unavailable for citation and make no card that retypes it. "
+    "without a placement, cards go on today's page. "
     "confirm each item and reminder effect only from its committed receipt."
 )
 WORK_CREATE_SPEC = request_spec(
     id=ToolId("work.create"),
-    summary="create a todo or habit in Nexus, optionally schedule a separate wake.",
+    summary="create a todo, habit or review card in Nexus.",
     documentation=PromptDocument(_CREATE_HELP),
     input_type=WorkCreateInput,
     success_type=WorkMutationSuccess,
@@ -338,7 +374,7 @@ WORK_CREATE_SPEC = request_spec(
 )
 WORK_UPDATE_SPEC = request_spec(
     id=ToolId("work.update"),
-    summary="edit a todo or habit, change a todo deadline or state, or set a reminder.",
+    summary="edit a todo, habit or card, or change a todo or habit schedule.",
     documentation=PromptDocument(
         "for a title change use the title field. for a body change get the current "
         "text revision and replace one half-open range measured in Unicode code "

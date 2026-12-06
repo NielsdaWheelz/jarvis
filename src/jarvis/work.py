@@ -28,6 +28,7 @@ from jarvis.work_tools import (
     ACTIVE_WORK_STATES,
     WORK_STATES,
     AppliedChange,
+    CardAnswer,
     DueDateChange,
     InvalidSchedule,
     NotFound,
@@ -93,7 +94,9 @@ def _armed(row: RowMapping | None, current: dict[str, Any]) -> dict[str, Any]:
 
 
 def _eligible(item: dict[str, Any]) -> bool:
-    return item["kind"] == "habit" or item["lifecycle"]["state"] in ACTIVE_WORK_STATES
+    return item["kind"] == "habit" or (
+        item["kind"] == "todo" and item["lifecycle"]["state"] in ACTIVE_WORK_STATES
+    )
 
 
 def _schedule_fields(row: RowMapping | dict[str, Any]) -> dict[str, Any]:
@@ -165,6 +168,15 @@ class WorkStore:
             checked=item["checked"],
         )
 
+    def _answer(self, data: dict[str, Any]) -> CardAnswer | None:
+        answer = data.get("answer")
+        if answer is None:
+            return None
+        href = answer["href"]
+        return CardAnswer(
+            kind=answer["kind"], href=self._nexus.href(href) if href else None
+        )
+
     async def get(
         self, work_id: UUID, day: date | None = None, *, cursor: str | None = None
     ) -> WorkGetSuccess:
@@ -197,6 +209,7 @@ class WorkStore:
         record = WorkRecord(
             **item.model_dump(),
             content=data["text"]["text"],
+            answer=self._answer(data),
             text_revision=data["text_revision"],
             next_text_cursor=data["text"]["next_cursor"],
             atoms=data["text"]["atoms"],
@@ -413,6 +426,7 @@ class WorkStore:
                     plan = candidate
 
         applied: list[AppliedChange] = []
+        card_facts = {}
         refusal = None
         refusal_message = None
         for envelope in plan["commands"]:
@@ -437,6 +451,12 @@ class WorkStore:
                 refusal_message = receipt.get("message")
                 break
             facts = receipt["facts"]
+            if receipt["operation"] == "create" and facts["kind"] == "card":
+                card_facts = {
+                    "nexus_href": self._nexus.href(facts["href"]),
+                    "answer": self._answer(facts),
+                    "reverse_card_id": facts["reverse_card_id"],
+                }
             lifecycle: dict[str, Any] = facts.get("lifecycle") or {}
             applied.append(
                 AppliedChange(
@@ -532,6 +552,7 @@ class WorkStore:
                     refusal_message=refusal_message,
                     reminder=schedule,
                     reminder_failure=schedule_error,
+                    **card_facts,
                     **armed,
                 )
                 result = {"type": "Success", "value": outcome.model_dump(mode="json")}
@@ -580,6 +601,8 @@ class WorkStore:
                     },
                     "due_date": value.due_date.isoformat() if value.due_date else None,
                 }
+            if value.card is not None:
+                fields["card"] = value.card.model_dump(mode="json")
             if value.placement is not None:
                 placement = value.placement
                 try:

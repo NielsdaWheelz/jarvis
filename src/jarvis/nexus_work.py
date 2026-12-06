@@ -9,7 +9,7 @@ from uuid import UUID
 
 import httpx
 
-WorkKind = Literal["todo", "habit"]
+WorkKind = Literal["todo", "habit", "card"]
 
 
 class WorkRequestError(Exception):

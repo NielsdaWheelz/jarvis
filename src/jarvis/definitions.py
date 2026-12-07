@@ -90,7 +90,7 @@ EXPECTED_GIT_PINS = {
     "llm-agent-kernel": "a4dee4af6abee3e9edb35a32e525f16bb921f6d1",
     "llm-tools": "37b7688381161d398b8094795d43bb7c87ca1885",
     "provider-runtime": "623dfd90e4e061a73fa68fc26d8da75aaa448b5e",
-    "universal-memory": "17fce5379cecb4428c601fa6f9feeb3a26a4006e",
+    "universal-memory": "e0d4c7531453fd9e667b77e96f7be22f048557a2",
 }
 # llm-tools requires positive byte/call ceilings even for an empty catalog;
 # zero external attempts keeps the compactor tool-free.

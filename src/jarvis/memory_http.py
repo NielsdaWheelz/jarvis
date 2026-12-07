@@ -230,9 +230,16 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
                 )
                 if spec is None or len(arguments) > spec.limits.max_input_bytes:
                     raise MemoryError("invalid_input")
+                grant = (
+                    f"nexus:{client.owner_user_id}"
+                    if isinstance(client, NexusClient)
+                    else f"native:{client.machine}:{client.account}"
+                )
                 async with asyncio.timeout(spec.limits.deadline_seconds):
                     result = await memory.read(
-                        spec.input_type.model_validate_json(arguments), cutoff=None
+                        spec.input_type.model_validate_json(arguments),
+                        cutoff=None,
+                        grant=grant,
                     )
             return CallToolResult(
                 content=[

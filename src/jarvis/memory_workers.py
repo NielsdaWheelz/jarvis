@@ -275,7 +275,7 @@ class MemoryWorker:
             return bool(batch.copies) or batch.progressed
         (task,) = batch.tasks
         batch = replace(batch, copies=())
-        entered_runner = False
+        may_have_submitted = False
         preempted = False
         try:
             selected = await self.routes.choose_route("compactor")
@@ -370,7 +370,7 @@ class MemoryWorker:
                     await self.owner.require_current(permit)
                     if cancellation.cancelled:
                         return False
-                    entered_runner = True
+                    may_have_submitted = True
                     outcome = await run_one_shot(
                         decisions=TransientModelDecisions(),
                         run_id=run_id,
@@ -398,6 +398,12 @@ class MemoryWorker:
                         outcome.metrics.provider_turns,
                         outcome.type,
                     )
+                    if (
+                        outcome.type is OneShotStopKind.cancelled
+                        and outcome.metrics.provider_turns == 0
+                    ):
+                        may_have_submitted = False
+                        preempted = True
                     if (
                         cancellation.cancelled
                         or outcome.type is OneShotStopKind.cancelled
@@ -470,7 +476,7 @@ class MemoryWorker:
             preempted = True
             raise
         finally:
-            if not entered_runner and (preempted or cancellation.cancelled):
+            if not may_have_submitted and (preempted or cancellation.cancelled):
                 async with self.owner.database.begin() as connection:
                     await tree.release_compaction_claim(connection, task)
 

@@ -186,7 +186,7 @@ class MemoryWorker:
         """Drain this frozen prefix under the offline writer and embedding grants."""
         loop = asyncio.get_running_loop()
         deadline = loop.time()
-        previous = None
+        previous: tuple[int, ...] = ()
         idle = False
         while not cancellation.cancelled:
             if idle or loop.time() >= deadline:

@@ -274,8 +274,8 @@ class MemoryWorker:
                     spec=PAIR_SEARCH_SPEC,
                     execute=Available(search),
                     replay_policy=ReplayPolicy.BilledOnce,
-                    implementation_revision="jarvis-pair-search-v1",
-                    policy_epoch=PolicyEpoch("jarvis-memory-pairing-v1"),
+                    implementation_revision="jarvis-pair-search-v2",
+                    policy_epoch=PolicyEpoch("jarvis-memory-pairing-v2"),
                     policy_inputs={"scope": "claimed-unpaired-same-level-roots"},
                 )
                 definition, plan = build_pairing_role(

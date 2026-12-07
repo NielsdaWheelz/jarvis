@@ -91,7 +91,7 @@ EXPECTED_GIT_PINS = {
     "llm-agent-kernel": "a4dee4af6abee3e9edb35a32e525f16bb921f6d1",
     "llm-tools": "37b7688381161d398b8094795d43bb7c87ca1885",
     "provider-runtime": "623dfd90e4e061a73fa68fc26d8da75aaa448b5e",
-    "universal-memory": "d27e9828083028bd779a4306a4fe0a05b25cab6f",
+    "universal-memory": "3c9c53714d005b8209939ad959886aeda1c03760",
 }
 # llm-tools requires positive byte/call ceilings even for an empty catalog;
 # zero external attempts keeps the compactor tool-free.
@@ -305,7 +305,11 @@ def build_pairing_role(
                 "role_instructions",
                 "Decide whether the new memory and one earlier memory belong in "
                 "one line about the same specific work, decision, or continuing "
-                "discussion. Search with memory.search before deciding. Use names "
+                "discussion. Search with memory.search before deciding. Read "
+                "the recent results in order. Prefer the nearest one that clearly "
+                "continues the same work, even when an older result ranks higher. "
+                "Use ranked results after a change of subject or when the new "
+                "memory explicitly returns to specific earlier work. Use names "
                 "and the thread to infer what the new memory is about. If a query "
                 "finds incidental matches, try the concrete task, aliases, or the "
                 "phrase it refers to. At most three queries fit the search budget. "

@@ -77,6 +77,7 @@ from jarvis.memory_rpc import (
 )
 from jarvis.ownership import Database, DeploymentOwnershipDefect, memory_is_admitted
 from jarvis.settings import EMBEDDING_MODEL
+from jarvis.tool_results import memory_result_size
 
 LOGGER = logging.getLogger(__name__)
 INDEX_INTERVAL_SECONDS = 60
@@ -261,7 +262,13 @@ class MemoryService:
         async def search() -> PairSearchResult:
             async with self._archive_transaction(bounded=True) as connection:
                 return await tree.search_pair(
-                    connection, work_id, claim, value, vector, model=EMBEDDING_MODEL
+                    connection,
+                    work_id,
+                    claim,
+                    value,
+                    vector,
+                    model=EMBEDDING_MODEL,
+                    result_size=memory_result_size,
                 )
 
         try:

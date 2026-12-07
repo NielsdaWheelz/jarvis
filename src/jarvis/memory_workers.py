@@ -365,7 +365,7 @@ class MemoryWorker:
                     charge = False
                 else:
                     code = outcome.type.value
-        if search_error is not None and partner_id is None and code is None:
+        if search_error is not None and code is None:
             code = f"pair_search_{search_error}"
             charge = search_error != "rate_limited"
         self.owner.require_issuer(permit)

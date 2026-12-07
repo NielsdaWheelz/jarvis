@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
@@ -85,6 +85,7 @@ class JarvisService:
         workspace_approvals: WorkspaceApprovals | None = None,
         dispatch_workspace_approval: Callable[[], Awaitable[bool]] | None = None,
         dream_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        memory_due: Callable[[], Awaitable[datetime | None]] | None = None,
     ) -> None:
         self._settings = settings
         self._attachments = attachments
@@ -105,6 +106,7 @@ class JarvisService:
         self._phone = phone
         self._runner = runner
         self._background = background
+        self._memory_due = memory_due
         self._dreamer = dreamer
         self._action_plan = action_plan
         self._action_recovery = action_recovery
@@ -332,26 +334,29 @@ class JarvisService:
             retry_at = await self._store.next_native_retry_at(
                 source_conversation_id=self._settings.owner_scope
             )
-            self._set_native_wake(
-                min(
-                    (
-                        deadline
-                        for deadline in (
-                            retry_at,
-                            outcome.retry_at,
-                            self._action_recovery.retry_at,
-                        )
-                        if deadline is not None
-                    ),
-                    default=None,
-                )
-            )
             dreamed = False
             if self._dream_due:
                 dreamed = await self._run_background_once(self._dreamer)
                 self._dream_due = False
             progressed = dreamed or await self._run_background_once(self._background)
             if not progressed or outcome.status == "blocked":
+                deadlines = [retry_at, outcome.retry_at, self._action_recovery.retry_at]
+                if self._memory_due is not None:
+                    # The separate memory server can finish a vector or admit a source
+                    # without a native conversation waking this service.
+                    now = datetime.now(UTC)
+                    due = await self._memory_due()
+                    deadlines.append(
+                        min(
+                            now + timedelta(minutes=1),
+                            max(now + timedelta(seconds=1), due)
+                            if due is not None
+                            else now + timedelta(minutes=1),
+                        )
+                    )
+                self._set_native_wake(
+                    min((d for d in deadlines if d is not None), default=None)
+                )
                 return
 
     async def _recover_actions(self, *, allow_queued_execution: bool) -> int:

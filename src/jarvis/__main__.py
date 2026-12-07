@@ -93,12 +93,11 @@ def _parser() -> argparse.ArgumentParser:
     rebuild = commands.add_parser(
         "rebuild-memory", help="refold derived memory while stopped"
     )
-    rebuild.add_argument("--node", metavar="START+COUNT")
+    rebuild.add_argument("--cutoff", type=int, help="exclusive admission position")
     rebuild.add_argument(
-        "--generation",
-        type=int,
-        default=1,
-        help="archive generation shown with the selected node",
+        "--resume",
+        action="store_true",
+        help="continue the existing derived graph without resetting completed work",
     )
     memory = commands.add_parser("memory", help="inspect or repair shared memory")
     memory_commands = memory.add_subparsers(dest="memory_command", required=True)
@@ -111,9 +110,10 @@ def _parser() -> argparse.ArgumentParser:
     capture.add_argument(
         "source", metavar="SOURCE", help="conversation uuid or provider:native_id"
     )
-    memory_commands.add_parser(
-        "retry-compression", help="retry a corrected parked compression"
+    compression = memory_commands.add_parser(
+        "retry-compression", help="retry one parked pairing or compression job"
     )
+    compression.add_argument("work_id", type=int, help="job id from memory status")
     route = commands.add_parser("owner-chat-route", help="choose the owner chat agent")
     subcommands = route.add_subparsers(dest="route_command", required=True)
     change = subcommands.add_parser("set")

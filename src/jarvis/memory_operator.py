@@ -67,14 +67,19 @@ async def memory_status(settings: MemoryStatusSettings) -> dict[str, object]:
         }
 
 
-async def retry_memory(settings: DatabaseSettings, conversation: str | None) -> None:
+async def retry_memory(
+    settings: DatabaseSettings, conversation: str | None, *, work_id: int | None = None
+) -> None:
     async with settings.open_engine() as engine:
         if conversation is None:
+            if work_id is None or work_id < 1:
+                raise MemoryError("invalid_input")
             async with (
                 deployment_ownership(engine) as database,
                 database.begin() as connection,
             ):
-                await MemoryStore.retry_compression(connection)
+                if not await MemoryStore.retry_compression(connection, work_id):
+                    raise MemoryError("invalid_input")
             return
         try:
             selector = source_conversation.c.id == UUID(conversation)

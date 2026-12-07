@@ -27,6 +27,7 @@ from universal_memory import (
     NoteProducer,
     Submission,
     memory_reference_attributes,
+    tree,
 )
 from universal_memory.policy import (
     BATCH_EVENTS,
@@ -72,6 +73,7 @@ from jarvis.memory_rpc import (
     MemoryServiceError,
 )
 from jarvis.ownership import Database, DeploymentOwnershipDefect, memory_is_admitted
+from jarvis.settings import EMBEDDING_MODEL
 
 LOGGER = logging.getLogger(__name__)
 INDEX_INTERVAL_SECONDS = 60
@@ -134,6 +136,7 @@ class MemoryService:
             raise ValueError("canonical projection requires both owner identities")
         self.library, self.database = library, database
         self._embedder, self._remote = embedder, remote
+        self._node_batch_width = EMBEDDING_BATCH_SIZE
         self._owner_available = owner_available
         self.admitted_lanes = admitted_lanes
         self.jarvis_admitted = ("devbox", "jarvis") in admitted_lanes
@@ -156,7 +159,7 @@ class MemoryService:
             raise MemoryServiceError("unavailable") from None
 
     async def read(
-        self, value: MemoryReadInput, *, cutoff: int | None
+        self, value: MemoryReadInput, *, cutoff: int | None, grant: str = "owner"
     ) -> MemoryReadResult:
         match value:
             case SearchInput():
@@ -164,11 +167,9 @@ class MemoryService:
             case OpenInput():
                 return await self.library.open(value, cutoff=cutoff)
             case ViewInput():
-                return await self.library.view(value.cursor, cutoff=cutoff)
+                return await self.library.view(value.cursor, cutoff=cutoff, grant=grant)
             case ZoomInput():
-                return await self.library.zoom(
-                    value.start, value.count, cutoff=cutoff, generation=value.generation
-                )
+                return await self.library.zoom(value.node, cutoff=cutoff)
             case DateInput():
                 return await self.library.date(
                     value.position, cutoff=cutoff, generation=value.generation
@@ -292,6 +293,65 @@ class MemoryService:
         except (DeploymentOwnershipDefect, SQLAlchemyError):
             raise EmbeddingFailure("database_unavailable", actual_attempts=1) from None
 
+    async def index_node_batch(
+        self, *, cutoff: int | None = None, stop: asyncio.Event | None = None
+    ) -> bool:
+        """Index graph nodes using the shared search and archive embedding slot."""
+        if self._embedder is None:
+            raise EmbeddingFailure("invalid_input", actual_attempts=0)
+        await self._require_owner()
+        if stop is not None and stop.is_set():
+            raise MemoryRequestStopped
+        self._embedder.require_idle()
+        async with self.database.begin() as connection:
+            batch = await tree.next_node_embeddings(
+                connection,
+                self._node_batch_width,
+                cutoff=cutoff,
+                model=EMBEDDING_MODEL,
+                reusable_model=EMBEDDING_MODEL,
+            )
+        tasks = batch.tasks
+        if not tasks:
+            return bool(batch.reused)
+        try:
+            vectors = await _until_stopped(
+                self._embedder.embed(tuple(task.text for task in tasks), use="index"),
+                None if stop is None else stop.wait,
+            )
+            if len(vectors) != len(tasks):
+                raise EmbeddingFailure("invalid_vector_reply", actual_attempts=1)
+        except (EmbeddingFailure, EmbeddingBusy) as error:
+            code = error.reason if isinstance(error, EmbeddingFailure) else "slot_busy"
+            isolate = code in {
+                "context_overflow",
+                "invalid_input",
+                "invalid_vector_reply",
+                "unclassified_provider_error",
+            }
+            if isolate and len(tasks) > 1:
+                self._node_batch_width = max(1, len(tasks) // 2)
+            await self._require_owner()
+            async with self.database.begin() as connection:
+                await tree.defer_node_embeddings(
+                    connection,
+                    tasks,
+                    code,
+                    defer_seconds=INDEX_INTERVAL_SECONDS,
+                    charge=isolate and len(tasks) == 1,
+                )
+            LOGGER.warning(
+                "pairing embedding deferred reason=%s count=%d", code, len(tasks)
+            )
+            return False
+        await self._require_owner()
+        async with self.database.begin() as connection:
+            if stop is not None and stop.is_set():
+                raise MemoryRequestStopped
+            await tree.complete_node_embeddings(connection, tasks, vectors)
+        self._node_batch_width = min(EMBEDDING_BATCH_SIZE, 2 * self._node_batch_width)
+        return True
+
     async def run_indexer(self, stop: asyncio.Event) -> None:
         """Run one provider dispatch per sweep, including while Jarvis is stopped."""
         after: EmbeddingKey | None = None
@@ -300,6 +360,7 @@ class MemoryService:
         width = EMBEDDING_BATCH_SIZE
         while not stop.is_set():
             try:
+                written = 0
                 rows = await self.library.embedding_candidates(
                     width, after=after, through=through
                 )
@@ -349,9 +410,14 @@ class MemoryService:
                                 )
                                 isolated.remove(row.key)
                         width = EMBEDDING_BATCH_SIZE
+                if await self.index_node_batch(stop=stop) or written:
+                    await asyncio.sleep(0)
+                    continue
             except MemoryRequestStopped:
                 return
-            except MemoryError:
+            except EmbeddingBusy as error:
+                LOGGER.info("pairing index refused: reason=%s_slot", error.owner)
+            except (MemoryError, SQLAlchemyError, MemoryServiceError):
                 LOGGER.warning(
                     "memory index failed: reason=database_unavailable attempts=0"
                 )

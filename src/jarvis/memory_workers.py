@@ -1,13 +1,11 @@
-"""Serial chronological compression and quiet disposable dreaming."""
+"""Semantic pairing with binary compression and quiet disposable dreaming."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
-from time import perf_counter
 from typing import cast
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -41,25 +39,20 @@ from pydantic import JsonValue, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from universal_memory import (
-    CompactionTask,
     DreamResult,
     MemoryError,
-    Node,
     render_dream_view,
+    tree,
 )
 from universal_memory.policy import (
-    COMPACTION_CALLS,
-    COMPACTION_FAILURES,
     COMPACTION_RETRY_SECONDS,
     NODE_HARD_BYTES,
     NODE_TARGET_BYTES,
-    clip_utf8,
 )
 from universal_memory.schema import memory_state
 
 from jarvis.admission import ExactToolBudgetFactory, JarvisOwner
 from jarvis.db import message
-from jarvis.definitions import COMPACTION_FIELDS
 from jarvis.kernel import DeferredRoute, EmptyToolDispatcher, RouteSelector
 from jarvis.memory_dispatch import MemoryToolDispatcher
 from jarvis.memory_service import MemoryService
@@ -70,7 +63,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 class _MemoryFailureEvents:
-    def __init__(self, slots: tuple[tuple[str, CompactionTask], ...] = ()) -> None:
+    def __init__(self, slots: tuple[tuple[str, tree.WorkTask], ...] = ()) -> None:
         self.slots = slots
 
     def emit(self, event: KernelEvent) -> None:
@@ -79,14 +72,13 @@ class _MemoryFailureEvents:
             if validation.get("valid") is not False:
                 return
             fields: list[JsonValue] = []
-            for index, (name, task) in enumerate(self.slots):
+            for index, (_, task) in enumerate(self.slots):
                 code = validation.get(f"field_{index}")
                 if code is not None:
                     fields.append(
                         {
-                            "field": name,
-                            "start": task.start,
-                            "count": task.count,
+                            "work_id": task.work_id,
+                            "kind": task.kind,
                             "code": code,
                         }
                     )
@@ -155,29 +147,31 @@ class MemoryWorker:
     def __init__(
         self,
         *,
-        definitions: tuple[AgentDefinition, ...],
+        definition: AgentDefinition,
         plan: FrozenToolPlan,
         owner: JarvisOwner,
         provider: ProviderSessionPort,
         memory: MemoryService,
         routes: RouteSelector,
     ) -> None:
-        self.definitions, self.plan = definitions, plan
+        self.definition, self.plan = definition, plan
         self.owner, self.provider, self.memory = owner, provider, memory
         self.routes = routes
 
+    async def next_due_at(self) -> datetime | None:
+        async with self.owner.database.connect() as connection:
+            return await tree.compaction_due(connection)
+
     async def ensure_ready(self, cutoff: int, cancellation: CancellationToken) -> None:
+        """Drain this frozen prefix under the offline writer and embedding grants."""
         while not cancellation.cancelled:
-            try:
-                await self.memory.library.main_view(cutoff)
+            cognitive = await self.compact_one(cancellation, cutoff=cutoff)
+            embedded = await self.memory.index_node_batch(cutoff=cutoff)
+            if not cognitive and not embedded:
+                async with self.owner.database.connect() as connection:
+                    await tree.verify_pairing(connection, cutoff)
                 return
-            except MemoryError as error:
-                if error.code != "unavailable":
-                    raise
-            if not await self.compact_one(cancellation, cutoff=cutoff):
-                if not cancellation.cancelled:
-                    raise MemoryError("compaction_blocked")
-                return
+        raise MemoryError("compaction_blocked")
 
     async def compact_one(
         self,
@@ -188,127 +182,81 @@ class MemoryWorker:
         control_sequence = latest_control(self.owner.scope_id).with_only_columns(
             message.c.control_sequence
         )
-        prepare_requested = perf_counter()
-        async with self.owner.database.begin() as connection:
-            prepare_started = perf_counter()
-            batch = await self.memory.library.next_compaction(connection, cutoff=cutoff)
-            control = await connection.scalar(control_sequence)
-        if batch is None or cancellation.cancelled:
-            return False
-        prepare_finished = perf_counter()
-        free_leaves = sum(copy.count == 1 for copy in batch.copies)
-        copied = bool(batch.copies)
-        inferred_leaves = sum(task.count == 1 for task in batch.tasks)
-        counts = (
-            f"free_leaves={free_leaves} free_parents={len(batch.copies) - free_leaves} "
-            f"inferred_leaves={inferred_leaves} "
-            f"inferred_parents={len(batch.tasks) - inferred_leaves}"
-        )
-        LOGGER.info(
-            "compaction prepared: writer_wait_ms=%.3f elapsed_ms=%.3f %s",
-            (prepare_started - prepare_requested) * 1000,
-            (prepare_finished - prepare_started) * 1000,
-            counts,
-        )
-        pending: tuple[CompactionTask, ...] = batch.tasks
-
-        def address(task: CompactionTask) -> tuple[int, int]:
-            return task.start, task.count
-
-        calls = {address(task): 0 for task in pending}
-        failures = calls.copy()
-        completed: dict[tuple[int, int], str] = {}
-        feedback: dict[tuple[int, int], JsonValue] = {}
-        park: tuple[CompactionTask, str] | None = None
-        correction_spent = False
+        definition = self.definition
         permit = self.owner.permit("jarvis-compaction:" + str(uuid4()))
-        as_of = datetime.now(UTC)
-        if batch.copies:
-            self.owner.require_issuer(permit)
-            async with self.owner.database.begin() as connection:
-                latest = await connection.scalar(control_sequence)
-                if cancellation.cancelled or latest != control:
-                    return False
-                await self.memory.library.complete_compaction(
-                    connection, batch.model_copy(update={"tasks": ()}), ()
-                )
-                if cancellation.cancelled:
-                    await connection.rollback()
-                    return False
-            if not pending:
-                return True
-            batch = batch.model_copy(update={"copies": ()})
-        selected = await self.routes.choose_route("compactor")
-        if isinstance(selected, DeferredRoute):
-            return copied
-        while pending:
+        self.owner.require_issuer(permit)
+        async with self.owner.database.begin() as connection:
+            control = await connection.scalar(control_sequence)
+            batch = await self.memory.library.next_compaction(
+                connection,
+                cutoff=cutoff,
+                role_revision=definition.session_compatibility_revision,
+            )
             if cancellation.cancelled:
+                await connection.rollback()
                 return False
+            if batch is None:
+                return False
+            copied = bool(batch.copies)
+            if copied:
+                await self.memory.library.complete_compaction(
+                    connection, replace(batch, tasks=()), {}
+                )
+        if not batch.tasks:
+            return bool(batch.copies) or batch.progressed
+        (task,) = batch.tasks
+        batch = replace(batch, copies=())
+        selected = await self.routes.choose_route("compactor")
+        code = None
+        result = None
+        charge = True
+        if isinstance(selected, DeferredRoute):
+            code = "route_deferred"
+            charge = False
+        else:
+            definition = replace(definition, provider=selected.provider)
+            instant = datetime.now(UTC)
             run_id = RunId(str(uuid4()))
-            inputs = (HostInput(InputId(str(run_id)), PromptSections(()), as_of),)
-            packet = None
-            for arity in range(1, len(pending) + 1):
-                definition = replace(
-                    self.definitions[arity - 1], provider=selected.provider
-                )
-                slots = tuple(
-                    zip(COMPACTION_FIELDS[:arity], pending[:arity], strict=True)
-                )
-                proposed = PromptSections(
-                    (
-                        PromptSection(
-                            PromptSectionKind("historical_memory_view"),
-                            (),
-                            PromptText(batch.context),
+            inputs = (HostInput(InputId(str(run_id)), PromptSections(()), instant),)
+            sections = PromptSections(
+                (
+                    PromptSection(
+                        PromptSectionKind("historical_memory_view"),
+                        (),
+                        PromptText(task.context),
+                    ),
+                    PromptSection(
+                        PromptSectionKind("compaction_source"),
+                        (),
+                        PromptJson(
+                            {
+                                "kind": task.kind,
+                                "children": [child.handle for child in task.children],
+                                "source": task.source,
+                                "target_bytes": NODE_TARGET_BYTES,
+                                "hard_bytes": NODE_HARD_BYTES,
+                                "previous_error": task.diagnostic,
+                            }
                         ),
-                        PromptSection(
-                            PromptSectionKind("compaction_source"),
-                            (),
-                            PromptJson(
-                                {
-                                    "sources": {
-                                        name: task.source for name, task in slots
-                                    },
-                                    "ruler": "-" * NODE_TARGET_BYTES,
-                                    "target_bytes": NODE_TARGET_BYTES,
-                                    "size_feedback": {
-                                        name: feedback[address(task)]
-                                        for name, task in slots
-                                        if address(task) in feedback
-                                    },
-                                }
-                            ),
-                        ),
-                    )
+                    ),
                 )
-                try:
-                    bootstrap_context(definition, inputs, as_of, self.plan, proposed)
-                except ContextLimitExceeded:
-                    break
-                packet = definition, slots, proposed
-            if packet is None:
-                raise MemoryError("compaction_blocked")
-            definition, slots, source = packet
-            first_task = slots[0][1]
-            while True:
+            )
+            try:
+                bootstrap_context(definition, inputs, instant, self.plan, sections)
+            except ContextLimitExceeded:
+                code = "context_too_large"
+            else:
+                await self.owner.require_current(permit)
                 if cancellation.cancelled:
                     return False
-                self.owner.require_issuer(permit)
-                async with self.owner.database.connect() as connection:
-                    latest = await connection.scalar(control_sequence)
-                if cancellation.cancelled or latest != control:
-                    return False
-                for _, task in slots:
-                    calls[address(task)] += 1
-                inference_started = perf_counter()
                 outcome = await run_one_shot(
                     decisions=TransientModelDecisions(),
                     run_id=run_id,
                     definition=definition,
                     inputs=inputs,
-                    as_of=as_of,
+                    as_of=instant,
                     plan=self.plan,
-                    source_sections=source,
+                    source_sections=sections,
                     owner=self.owner,
                     permit=permit,
                     provider=self.provider,
@@ -316,129 +264,57 @@ class MemoryWorker:
                     budget_factory=ExactToolBudgetFactory(),
                     cancellation=cancellation,
                     field_diagnostics=True,
-                    event_sink=_MemoryFailureEvents(slots),
+                    event_sink=_MemoryFailureEvents((("summary", task),)),
                 )
                 LOGGER.info(
-                    "compaction inference: run_id=%s elapsed_ms=%.3f tasks=%s "
-                    "retry_tasks=%s provider_turns=%s input_tokens=%s output_tokens=%s "
-                    "outcome=%s interrupted=%s",
-                    run_id,
-                    (perf_counter() - inference_started) * 1000,
-                    len(slots),
-                    sum(calls[address(task)] > 1 for _, task in slots),
-                    outcome.metrics.provider_turns,
+                    "compaction work=%d kind=%s input=%d output=%d outcome=%s",
+                    task.work_id,
+                    task.kind,
                     outcome.metrics.usage.input_tokens,
                     outcome.metrics.usage.output_tokens,
                     outcome.type,
-                    cancellation.cancelled,
                 )
                 if cancellation.cancelled or outcome.type is OneShotStopKind.cancelled:
                     return False
-                if outcome.type is OneShotStopKind.quota_exhausted:
-                    self.routes.opening_failed(selected.route)
-                    LOGGER.info(
-                        "compaction deferred: included_exhaustion_confirmed=%s",
-                        await self.routes.included_exhausted(selected.route),
-                    )
-                    return False
-                if outcome.type is not OneShotStopKind.protocol_error:
-                    break
-                if correction_spent or any(
-                    calls[address(task)] >= COMPACTION_CALLS for _, task in slots
-                ):
-                    break
-                correction_spent = True
-                run_id = RunId(str(uuid4()))
-            transient = outcome.type in {
-                OneShotStopKind.provider_error,
-                OneShotStopKind.model_decision_uncertain,
-            }
-            if isinstance(outcome, OneShotCompleted):
-                result = cast(Mapping[str, str], outcome.result)
-                for name, task in slots:
-                    value = result[name].strip()
-                    size = len(value.encode())
-                    if size <= NODE_HARD_BYTES:
-                        completed[address(task)] = value
+                if isinstance(outcome, OneShotCompleted):
+                    proposed = cast(Mapping[str, str], outcome.result)[
+                        "summary"
+                    ].strip()
+                    size = len(proposed.encode())
+                    if proposed and size <= NODE_HARD_BYTES:
+                        result = proposed
                     else:
-                        feedback[address(task)] = {
-                            "measured_bytes": size,
-                            "candidate": value,
-                            "target_cut": clip_utf8(value, NODE_TARGET_BYTES),
-                        }
-            elif transient:
-                for _, task in slots:
-                    key = address(task)
-                    failures[key] += 1
-                    if failures[key] >= COMPACTION_FAILURES:
-                        park = task, "inference_failed"
-                        break
-            else:
-                park = first_task, "invalid_completion"
-                LOGGER.warning(
-                    "compaction rejected: run_id=%s start=%s count=%s "
-                    "reason=kernel_stopped stop_kind=%s",
-                    run_id,
-                    first_task.start,
-                    first_task.count,
-                    outcome.type.value,
-                )
-                break
-            if park is not None:
-                break
-            for _, task in slots:
-                key = address(task)
-                if key not in completed and calls[key] >= COMPACTION_CALLS:
-                    park = (
-                        task,
-                        "inference_failed" if transient else "candidate_too_large",
-                    )
-                    break
-            if park is not None:
-                break
-            pending = tuple(task for task in pending if address(task) not in completed)
-            if transient:
-                try:
-                    await asyncio.wait_for(
-                        cancellation.wait(), COMPACTION_RETRY_SECONDS
-                    )
-                    return False
-                except TimeoutError:
-                    pass
+                        code = f"invalid_summary_bytes:{size}"
+                elif outcome.type is OneShotStopKind.quota_exhausted:
+                    self.routes.opening_failed(selected.route)
+                    code = "quota_exhausted"
+                    charge = False
+                else:
+                    code = outcome.type.value
         self.owner.require_issuer(permit)
-        commit_requested = perf_counter()
         async with self.owner.database.begin() as connection:
-            commit_started = perf_counter()
-            latest = await connection.scalar(control_sequence)
-            if cancellation.cancelled or latest != control:
+            if (
+                cancellation.cancelled
+                or await connection.scalar(control_sequence) != control
+            ):
                 return False
-            if park is not None:
-                await self.memory.library.park_compaction(connection, *park)
-            else:
+            if result is not None:
                 await self.memory.library.complete_compaction(
+                    connection, batch, {task.work_id: result}
+                )
+            else:
+                assert code is not None
+                await tree.record_compaction_failure(
                     connection,
-                    batch,
-                    tuple(
-                        Node(
-                            start=task.start,
-                            count=task.count,
-                            text=completed[address(task)],
-                        )
-                        for task in batch.tasks
-                    ),
+                    task,
+                    code,
+                    defer_seconds=COMPACTION_RETRY_SECONDS,
+                    charge=charge,
                 )
             if cancellation.cancelled:
                 await connection.rollback()
                 return False
-        if park is not None:
-            return False
-        LOGGER.info(
-            "compaction committed: writer_wait_ms=%.3f elapsed_ms=%.3f %s",
-            (commit_started - commit_requested) * 1000,
-            (perf_counter() - commit_started) * 1000,
-            counts,
-        )
-        return True
+        return charge or copied
 
     async def run_one(self, cancellation: CancellationToken) -> bool:
         try:

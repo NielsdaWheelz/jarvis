@@ -32,7 +32,6 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.engine import make_url
 from universal_memory import MemoryError, MemoryStore
 from universal_memory.policy import (
-    ARCHIVE_GENERATION,
     EMBEDDING_BATCH_SIZE,
 )
 
@@ -659,7 +658,7 @@ async def _serve(
                     )
 
                     compactor = MemoryWorker(
-                        definitions=definitions.compactor,
+                        definition=definitions.compactor,
                         plan=definitions.plans["compactor"],
                         owner=owner,
                         provider=kernel_runtime.provider,
@@ -760,6 +759,7 @@ async def _serve(
                         phone=phone,
                         runner=runner,
                         background=compactor.run_one,
+                        memory_due=compactor.next_due_at,
                         memory=memory,
                         dreamer=dreamer.run_one,
                         action_plan=definitions.plans["main"],
@@ -1175,46 +1175,32 @@ async def dream_once(
 async def rebuild_memory(
     settings: MemoryJobSettings,
     host: CodexHostConfig,
-    node: str | None = None,
-    generation: int = 1,
+    cutoff: int | None = None,
+    resume: bool = False,
 ) -> None:
-    """Refold admitted originals while stopped; preserve capture and dream progress."""
+    """Refold the frozen archive, or resume the same derived graph under maintenance."""
     _validate_runtime_layout(settings, host)
     config = MemoryConfig.load(settings.memory_config_path)
-    start = count = None
-    if node is not None:
-        if generation != ARCHIVE_GENERATION:
-            raise ValueError(
-                f"select a current node with --generation {ARCHIVE_GENERATION}"
-            )
-        values = node.split("+")
-        if len(values) != 2 or any(not value.isdecimal() for value in values):
-            raise ValueError("node must be START+COUNT")
-        start, count = map(int, values)
-    memory_settings = settings
-    if node is None:
-        migration_url = os.environ.get("JARVIS_MIGRATION_DATABASE_URL")
-        if not migration_url:
-            raise ConfigurationError(
-                "full rebuild requires the migration database role"
-            )
-        runtime_database = make_url(
-            normalize_database_url(settings.database_url.get_secret_value())
-        )
-        migration_database = make_url(normalize_database_url(migration_url))
-        if (
-            runtime_database.host,
-            runtime_database.port,
-            runtime_database.database,
-        ) != (
-            migration_database.host,
-            migration_database.port,
-            migration_database.database,
-        ):
-            raise ConfigurationError("maintenance must use the configured database")
-        memory_settings = settings.model_copy(
-            update={"database_url": SecretStr(migration_url)}
-        )
+    migration_url = os.environ.get("JARVIS_MIGRATION_DATABASE_URL")
+    if not migration_url:
+        raise ConfigurationError("full rebuild requires the migration database role")
+    runtime_database = make_url(
+        normalize_database_url(settings.database_url.get_secret_value())
+    )
+    migration_database = make_url(normalize_database_url(migration_url))
+    if (
+        runtime_database.host,
+        runtime_database.port,
+        runtime_database.database,
+    ) != (
+        migration_database.host,
+        migration_database.port,
+        migration_database.database,
+    ):
+        raise ConfigurationError("maintenance must use the configured database")
+    memory_settings = settings.model_copy(
+        update={"database_url": SecretStr(migration_url)}
+    )
     async with memory_settings.open_engine() as engine:
         async with (
             maintenance_ownership(
@@ -1224,7 +1210,7 @@ async def rebuild_memory(
                 memory_settings,
                 config,
                 database,
-                offline_key=embedding_key_from_env() if node is None else None,
+                offline_key=embedding_key_from_env(),
             ) as memory,
             _isolated_provider(memory_settings, host, "compactor") as (
                 provider,
@@ -1232,24 +1218,28 @@ async def rebuild_memory(
                 routes,
             ),
         ):
-            definitions, plan = build_compactor(
+            definition, plan = build_compactor(
                 catalog=compose_memory_catalog(memory),
                 provider=provider,
                 owner_timezone=settings.owner_timezone,
             )
             worker = MemoryWorker(
-                definitions=definitions,
+                definition=definition,
                 plan=plan,
                 owner=JarvisOwner(database, settings.owner_scope),
                 provider=kernel,
                 memory=memory,
                 routes=routes,
             )
-            async with database.begin() as connection:
-                await memory.library.rebuild(
-                    connection, start, count, generation=generation
-                )
-            cutoff = await memory.library.cutoff()
+            admitted = await memory.library.cutoff()
+            if cutoff is None:
+                cutoff = admitted
+            if not 0 <= cutoff <= admitted:
+                raise ValueError("cutoff must be within the admitted archive")
+            if not resume:
+                async with database.begin() as connection:
+                    await memory.library.rebuild(connection)
+
             try:
                 await worker.ensure_ready(cutoff, CancellationToken())
             except MemoryError as error:
@@ -1258,7 +1248,7 @@ async def rebuild_memory(
                 raise RuntimeError(
                     f"memory rebuild remains incomplete at cutoff {cutoff}"
                 ) from None
-            if node is None:
+            if cutoff == admitted:
                 while rows := await memory.library.embedding_candidates(
                     EMBEDDING_BATCH_SIZE
                 ):
@@ -1364,7 +1354,7 @@ def run_host_command(arguments: argparse.Namespace) -> int:
             job = MemoryJobSettings.from_env()
             asyncio.run(
                 rebuild_memory(
-                    job, job.codex_host_config, arguments.node, arguments.generation
+                    job, job.codex_host_config, arguments.cutoff, arguments.resume
                 )
             )
             print("memory rebuild completed")

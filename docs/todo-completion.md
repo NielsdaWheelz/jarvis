@@ -4,6 +4,12 @@ adopted product direction · 2026-12-01 · paired installation verified 2026-12-
 
 you tell jarvis “i mailed the return yesterday. the refund is still pending.” jarvis can mark the mailing todo done on yesterday’s date and leave the refund todo open. the original message preserves what happened. nexus records the current state of each todo.
 
+## installed cutover
+
+jarvis `b6088a8c` and nexus `3c41aad57` crossed the todo cut on december 6. the current viewer read the original note and its three migrated links. the retired viewer received 426. on the samsung, an ordinary completion report and a dated habit check both reached the installed nexus account, and the disposable items were removed. the owner confirmed todos loaded in the retained desktop jarvis viewer after the browser restart.
+
+the macbook dev-server evidence pointer is `nexus-cards/latest-release-evidence`. the [cutover procedure](todo-cutover.md) records the active contracts.
+
 ## product contract
 
 **one turn.** every event starts the same ordinary jarvis turn with the same tools and authority. jarvis decides what it means, what to do, what to verify, and whether to reply. maintaining the list belongs to jarvis on any turn. the change requires no new event source, completion classifier, permission tier, routine polling of open todos, or mandatory confirmation. put responsibility for maintaining todos in the common role if it needs stating. put field semantics in the existing tool contract. [main role](../src/jarvis/definitions.py) · [work tools](../src/jarvis/work_tools.py)

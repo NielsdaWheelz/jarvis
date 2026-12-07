@@ -103,6 +103,16 @@ contract. the current catalog determines callable operations.
   skid owns delegated jobs. jarvis persists their registration and observes
   their outcomes by job id. [work](../src/jarvis/work.py) · [events](../src/jarvis/events.py)
   · [delegations](../src/jarvis/delegation.py)
+- **side chats and waits.** a side chat forks the settled parent in its own
+  environment. a later input can cite a thread selected from the scoped catalog.
+  jarvis retains the original action id across reply loss. delegation to an
+  existing session waits for that input’s sealed result and acknowledges it
+  once. [caller](../src/jarvis/agent_control.py) · [wait](../src/jarvis/delegation.py)
+- **worker status.** `agent.list` and `agent.info` read activity, pending
+  interaction and optional account attention from skid. an unavailable status
+  carries its observation cause. account attention can include a reported
+  usage reset. settled launch records retain any original terminal snapshot
+  and use its capture identity when read back. [agent tools](../src/jarvis/agent_tools.py)
 - **memory.** admitted messages, calls and replies project into the archive
   after canonical commit. stable source ids let publication resume after a
   crash. native collectors retain their own source identities and checkpoints.

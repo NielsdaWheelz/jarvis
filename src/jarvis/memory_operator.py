@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from typing import get_args
 from uuid import UUID
 
 from sqlalchemy import select, text
 from universal_memory import MemoryError, MemoryStore
 from universal_memory.policy import bounded_text
 from universal_memory.schema import source_conversation
+from universal_memory.types import Provider
 
 from jarvis.config import StartupDefect
 from jarvis.database_config import DatabaseSettings
@@ -80,7 +82,7 @@ async def retry_memory(settings: DatabaseSettings, conversation: str | None) -> 
             selector = source_conversation.c.id == UUID(conversation)
         except ValueError:
             provider, separator, native_id = conversation.partition(":")
-            if not separator or provider not in {"codex", "claude", "jarvis", "nexus"}:
+            if not separator or provider not in get_args(Provider.__value__):
                 raise MemoryError("invalid_input") from None
             bounded_text(native_id, 256)
             selector = (source_conversation.c.provider == provider) & (

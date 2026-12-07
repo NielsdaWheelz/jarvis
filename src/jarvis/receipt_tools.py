@@ -39,12 +39,10 @@ from jarvis.action_requests import CanonicalUuid
 from jarvis.actions import (
     StoredAction,
     archived_worker_action,
-    delegation_state,
-    is_registered_delegation,
-    legacy_managed_worker,
     public_resolution_result,
     recorded_action,
     recorded_actions,
+    recorded_delegation_receipt,
     stored_action_result,
     validate_workspace_receipt,
 )
@@ -226,19 +224,24 @@ def _result_action(row: RowMapping) -> UUID | None:
 def _result(row: RowMapping, stored: StoredAction | None) -> dict[str, Any] | None:
     reply: dict[str, Any] = row["reply"] or {}
     if stored is not None and row["tool_id"].startswith(("agent.", "codex.")):
-        if is_registered_delegation(stored):
+        if (receipt := recorded_delegation_receipt(stored)) is not None:
             return {
                 "type": "Success",
-                "value": delegation_evidence(delegation_state(stored)),
+                "value": delegation_evidence(*receipt),
             }
         if archived_worker_action(stored):
-            if (
-                legacy_managed_worker(stored)
-                and stored.result is not None
-                and ("control" in stored.result or "tool_result" in stored.result)
-            ):
-                return public_resolution_result(stored)
-            return stored.result
+            result = stored_action_result(stored)
+            if result is not None:
+                return result
+            if stored.result is not None:
+                if stored.status == "cancelled" or (
+                    stored.tool_name != AGENT_DELEGATE_ID
+                    and stored.result.get("type") == "agent_uncertainty_v1"
+                ):
+                    return public_resolution_result(stored)
+            if stored.tool_name != AGENT_DELEGATE_ID and stored.result is not None:
+                if not {"control", "tool_result"}.intersection(stored.result):
+                    return stored.result
     if reply.get("type") == "local_result":
         return reply["result"]
     if reply.get("kind") == "host":
@@ -669,11 +672,8 @@ async def _read(
                 or stored.origin_message_id not in component
             ):
                 raise DeclaredToolFailure(NotFound(), actual_attempts=0)
-            outcome = (
-                delegation_state(stored).outcome
-                if is_registered_delegation(stored)
-                else None
-            )
+            receipt = recorded_delegation_receipt(stored)
+            outcome = None if receipt is None else receipt[2]
             return _chunk(
                 None
                 if outcome is None or outcome.answer is None

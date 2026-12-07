@@ -218,12 +218,9 @@ class MemoryWorker:
                             connection, cutoff, include_embeddings=True
                         )
                         now = datetime.now(UTC)
-                        if due is None or due > now:
+                        if due is None:
                             if work["leaf"]["failed"] or work["pair"]["failed"]:
                                 raise MemoryError("compaction_parked")
-                            if reason == "pairing_parked_embeddings":
-                                raise MemoryError(reason)
-                        if due is None:
                             raise MemoryError(reason)
                         delay = (due - now).total_seconds()
                 remaining = deadline - loop.time()

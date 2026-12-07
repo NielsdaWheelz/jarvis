@@ -30,7 +30,7 @@ from provider_runtime.agent_runtime import (
 from pydantic import SecretStr
 from sqlalchemy import RowMapping, text
 from sqlalchemy.engine import make_url
-from universal_memory import MemoryError, MemoryStore
+from universal_memory import MemoryStore
 
 from jarvis._atomic_json import read_private_json
 from jarvis.actions import ActionStore
@@ -1261,21 +1261,7 @@ async def rebuild_memory(
                         "memory rebuild declaration or policy differs or is unrecorded"
                     )
 
-            try:
-                await worker.ensure_ready(cutoff, CancellationToken())
-            except MemoryError as error:
-                reason = {
-                    "compaction_blocked": "incomplete compaction",
-                    "compaction_parked": "parked leaf or pairing work",
-                    "pairing_index_pending": "root index missing a scheduled retry",
-                    "pairing_parked_embeddings": "parked root embeddings",
-                    "compaction_wait_exhausted": "retry wait expired without progress",
-                }.get(error.code)
-                if reason is None:
-                    raise
-                raise RuntimeError(
-                    f"memory rebuild at cutoff {cutoff}: {reason}"
-                ) from None
+            await worker.ensure_ready(cutoff, CancellationToken())
 
 
 async def owner_chat_operator(arguments: argparse.Namespace) -> None:

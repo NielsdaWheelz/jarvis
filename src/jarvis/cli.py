@@ -1264,10 +1264,17 @@ async def rebuild_memory(
             try:
                 await worker.ensure_ready(cutoff, CancellationToken())
             except MemoryError as error:
-                if error.code != "compaction_blocked":
+                reason = {
+                    "compaction_blocked": "incomplete compaction",
+                    "compaction_parked": "parked leaf or pairing work",
+                    "pairing_index_pending": "root index missing a scheduled retry",
+                    "pairing_parked_embeddings": "parked root embeddings",
+                    "compaction_wait_exhausted": "retry wait expired without progress",
+                }.get(error.code)
+                if reason is None:
                     raise
                 raise RuntimeError(
-                    f"memory rebuild remains incomplete at cutoff {cutoff}"
+                    f"memory rebuild at cutoff {cutoff}: {reason}"
                 ) from None
 
 

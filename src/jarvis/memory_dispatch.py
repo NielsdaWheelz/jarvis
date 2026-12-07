@@ -1,4 +1,4 @@
-"""One disposable dream run's serial reads and supporting references."""
+"""Serial reads and supporting references for an isolated memory run."""
 
 from __future__ import annotations
 
@@ -35,8 +35,9 @@ from jarvis.tool_results import NoTelemetry, completed_tool_result
 
 
 class MemoryToolDispatcher:
-    def __init__(self, *, cutoff: int) -> None:
+    def __init__(self, *, cutoff: int, principal: Principal) -> None:
         self._cutoff = cutoff
+        self._principal = principal
         self._recorder = TransientPositionRecorder()
         self._references: dict[Reference, None] = {}
 
@@ -55,10 +56,10 @@ class MemoryToolDispatcher:
         lineage: ToolDispatchLineage,
     ) -> DispatchCompleted:
         if not isinstance(lineage, IsolatedDispatchLineage):
-            raise ToolDispatchDefect("dream reads require isolated invocation lineage")
+            raise ToolDispatchDefect("memory reads require isolated invocation lineage")
         tool_id = binding.spec.id
         if tool_id not in MEMORY_READ_IDS or binding.spec.effect is not ToolEffect.Read:
-            raise ToolDispatchDefect("dream dispatch requires a granted memory read")
+            raise ToolDispatchDefect("memory dispatch requires a granted memory read")
         if plan.catalog_view.binding(tool_id) is not binding:
             raise ToolDispatchDefect("memory binding differs from its frozen plan")
         if not hasattr(validated_input, "model_dump"):
@@ -76,7 +77,7 @@ class MemoryToolDispatcher:
                     recorder=self._recorder,
                     effect_id=None,
                     budgets=budgets,
-                    principal=Principal("jarvis-dreamer"),
+                    principal=self._principal,
                     scope=Scope(f"memory-through:{self._cutoff}"),
                     cancellation=cancellation,
                     telemetry=NoTelemetry(),

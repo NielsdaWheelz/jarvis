@@ -228,8 +228,14 @@ class MemoryConfig(_Closed):
 
     @classmethod
     def load(cls, path: Path) -> Self:
+        return cls.load_effective(path)[0]
+
+    @classmethod
+    def load_effective(cls, path: Path) -> tuple[Self, str]:
+        """Bind the worker's validated declaration to the exact stopped-cut bytes."""
         try:
-            return cls.model_validate_json(path.read_bytes())
+            data = path.read_bytes()
+            return cls.model_validate_json(data), hashlib.sha256(data).hexdigest()
         except (OSError, ValueError):
             raise ConfigurationError("invalid memory declaration") from None
 

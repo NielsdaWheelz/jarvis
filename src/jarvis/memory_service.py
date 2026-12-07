@@ -49,6 +49,8 @@ from universal_memory.types import (
     NoteReceipt,
     OpenInput,
     OpenPage,
+    PairSearchInput,
+    PairSearchResult,
     SearchInput,
     SearchResult,
     ViewInput,
@@ -62,6 +64,7 @@ from jarvis.db import message, native_attempt, native_invocation
 from jarvis.embeddings import (
     EmbeddingBusy,
     EmbeddingFailure,
+    EmbeddingUse,
     MemoryEmbedder,
 )
 from jarvis.input_framing import archive_message_text
@@ -101,10 +104,10 @@ async def _until_stopped[T](
         await asyncio.gather(work, stopped, return_exceptions=True)
 
 
-async def _finish_archive_sql(operation: Coroutine[Any, Any, None]) -> None:
+async def _finish_archive_sql[T](operation: Coroutine[Any, Any, T]) -> T:
     task = asyncio.create_task(operation)
     try:
-        await asyncio.shield(task)
+        return await asyncio.shield(task)
     except asyncio.CancelledError:
         # Cancelling a live SQLAlchemy query invalidates the owner connection.
         # PostgreSQL's transaction-local bounds end this work safely.
@@ -198,8 +201,6 @@ class MemoryService:
     async def _local_search(
         self, value: SearchInput, cutoff: int | None
     ) -> SearchResult:
-        if self._embedder is None:
-            raise MemoryServiceError("unavailable")
         if cutoff is not None:
             try:
                 async with asyncio.timeout(READ_STATEMENT_SECONDS):
@@ -221,13 +222,61 @@ class MemoryService:
         # contention returns synchronously before the provider attempt.
         self._search_starts.append(now)
         try:
-            vectors = await self._embedder.embed((value.query,), use="search")
+            vector = await self._query_vector(value.query, use="search")
         except EmbeddingBusy:
             self._search_starts.pop()
             raise
-        except EmbeddingFailure as error:
+        except MemoryServiceError as error:
             if not error.actual_attempts:
                 self._search_starts.pop()
+            raise
+        try:
+            return await self.library.search(value, vector, cutoff=cutoff)
+        except (MemoryError, SQLAlchemyError):
+            raise MemoryServiceError("unavailable", actual_attempts=1) from None
+
+    async def search_pair(
+        self,
+        work_id: int,
+        claim: UUID,
+        value: PairSearchInput,
+        *,
+        stop: Callable[[], Awaitable[object]] | None = None,
+    ) -> PairSearchResult:
+        await self._require_owner()
+        if self._remote is not None:
+            return await self._remote.search_pair(work_id, claim, value)
+        try:
+            return await _until_stopped(
+                self._local_pair_search(work_id, claim, value), stop
+            )
+        except EmbeddingBusy:
+            raise MemoryServiceError("rate_limited") from None
+
+    async def _local_pair_search(
+        self, work_id: int, claim: UUID, value: PairSearchInput
+    ) -> PairSearchResult:
+        vector = await self._query_vector(value.query, use="index")
+
+        async def search() -> PairSearchResult:
+            async with self._archive_transaction(bounded=True) as connection:
+                return await tree.search_pair(
+                    connection, work_id, claim, value, vector, model=EMBEDDING_MODEL
+                )
+
+        try:
+            return await _finish_archive_sql(search())
+        except (DeploymentOwnershipDefect, MemoryError, SQLAlchemyError):
+            raise MemoryServiceError("unavailable", actual_attempts=1) from None
+
+    async def _query_vector(
+        self, query: str, *, use: EmbeddingUse
+    ) -> tuple[float, ...]:
+        if self._embedder is None:
+            raise MemoryServiceError("unavailable")
+        try:
+            vectors = await self._embedder.embed((query,), use=use)
+        except EmbeddingFailure as error:
             LOGGER.info(
                 "memory search embedding failed: reason=%s attempts=%d",
                 error.reason,
@@ -238,10 +287,7 @@ class MemoryService:
             ) from None
         if len(vectors) != 1:
             raise MemoryServiceError("unavailable", actual_attempts=1)
-        try:
-            return await self.library.search(value, vectors[0], cutoff=cutoff)
-        except (MemoryError, SQLAlchemyError):
-            raise MemoryServiceError("unavailable", actual_attempts=1) from None
+        return vectors[0]
 
     async def index_batch(
         self,

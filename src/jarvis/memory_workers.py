@@ -18,6 +18,7 @@ from llm_agent_kernel import (
     InputId,
     OneShotCompleted,
     OneShotStopKind,
+    ProviderConfiguration,
     ProviderSessionPort,
     RunId,
     TransientModelDecisions,
@@ -26,12 +27,22 @@ from llm_agent_kernel import (
 )
 from llm_agent_kernel.events import EventKind, KernelEvent
 from llm_tools import (
+    Available,
+    DeclaredToolFailure,
+    ExecutionContext,
     FrozenToolPlan,
+    HandlerSuccess,
+    PolicyEpoch,
+    Principal,
     PromptJson,
     PromptSection,
     PromptSectionKind,
     PromptSections,
     PromptText,
+    ReplayPolicy,
+    ToolBinding,
+    ToolCatalog,
+    ToolFamily,
     canonical_json_bytes,
 )
 from provider_runtime.agent_runtime import thaw_json_value
@@ -50,11 +61,15 @@ from universal_memory.policy import (
     NODE_TARGET_BYTES,
 )
 from universal_memory.schema import memory_state
+from universal_memory.tools import PAIR_SEARCH_SPEC, MemoryToolFailure
+from universal_memory.types import PairSearchInput, PairSearchResult
 
 from jarvis.admission import ExactToolBudgetFactory, JarvisOwner
 from jarvis.db import message
+from jarvis.definitions import build_pairing_role, pairing_role_revision
 from jarvis.kernel import DeferredRoute, EmptyToolDispatcher, RouteSelector
 from jarvis.memory_dispatch import MemoryToolDispatcher
+from jarvis.memory_rpc import MemoryServiceError
 from jarvis.memory_service import MemoryService
 from jarvis.messages import latest_control
 from jarvis.work_schedule import resolve_civil
@@ -153,10 +168,13 @@ class MemoryWorker:
         provider: ProviderSessionPort,
         memory: MemoryService,
         routes: RouteSelector,
+        owner_timezone: str,
     ) -> None:
         self.definition, self.plan = definition, plan
         self.owner, self.provider, self.memory = owner, provider, memory
         self.routes = routes
+        self.owner_timezone = owner_timezone
+        self.pairing_revision = pairing_role_revision(definition.provider)
 
     async def next_due_at(self) -> datetime | None:
         async with self.owner.database.connect() as connection:
@@ -191,6 +209,7 @@ class MemoryWorker:
                 connection,
                 cutoff=cutoff,
                 role_revision=definition.session_compatibility_revision,
+                select_role_revision=self.pairing_revision,
             )
             if cancellation.cancelled:
                 await connection.rollback()
@@ -209,40 +228,88 @@ class MemoryWorker:
         selected = await self.routes.choose_route("compactor")
         code = None
         result = None
+        partner_id = None
         charge = True
+        search_error = None
         if isinstance(selected, DeferredRoute):
             code = "route_deferred"
             charge = False
         else:
+            assert isinstance(selected.provider, ProviderConfiguration)
             definition = replace(definition, provider=selected.provider)
+            plan = self.plan
+            dispatcher: EmptyToolDispatcher | MemoryToolDispatcher = (
+                EmptyToolDispatcher()
+            )
+            diagnostic_field = "summary"
+            context_kind = "historical_memory_view"
+            payload: dict[str, JsonValue] = {
+                "kind": task.kind,
+                "children": [child.handle for child in task.children],
+                "source": task.source,
+                "target_bytes": NODE_TARGET_BYTES,
+                "hard_bytes": NODE_HARD_BYTES,
+                "previous_error": task.diagnostic,
+            }
+            if task.kind == "select":
+
+                async def search(
+                    value: PairSearchInput, _context: ExecutionContext
+                ) -> HandlerSuccess[PairSearchResult]:
+                    nonlocal search_error
+                    try:
+                        matches = await self.memory.search_pair(
+                            task.work_id, task.claim, value
+                        )
+                    except MemoryServiceError as error:
+                        search_error = error.code
+                        raise DeclaredToolFailure(
+                            MemoryToolFailure.model_validate({"code": error.code}),
+                            actual_attempts=error.actual_attempts,
+                        ) from None
+                    search_error = None
+                    return HandlerSuccess(matches, actual_attempts=1)
+
+                binding = ToolBinding(
+                    spec=PAIR_SEARCH_SPEC,
+                    execute=Available(search),
+                    replay_policy=ReplayPolicy.BilledOnce,
+                    implementation_revision="jarvis-pair-search-v1",
+                    policy_epoch=PolicyEpoch("jarvis-memory-pairing-v1"),
+                    policy_inputs={"scope": "claimed-unpaired-same-level-roots"},
+                )
+                definition, plan = build_pairing_role(
+                    catalog=ToolCatalog.compose(
+                        (ToolFamily("memory", (PAIR_SEARCH_SPEC,), (binding,)),)
+                    ),
+                    provider=selected.provider,
+                    owner_timezone=self.owner_timezone,
+                )
+                dispatcher = MemoryToolDispatcher(
+                    cutoff=task.context_through, principal=Principal("jarvis-pairing")
+                )
+                diagnostic_field = "partner_id"
+                context_kind = "source_conversation"
+                payload = {"source": task.source, "previous_error": task.diagnostic}
             instant = datetime.now(UTC)
             run_id = RunId(str(uuid4()))
             inputs = (HostInput(InputId(str(run_id)), PromptSections(()), instant),)
             sections = PromptSections(
                 (
                     PromptSection(
-                        PromptSectionKind("historical_memory_view"),
+                        PromptSectionKind(context_kind),
                         (),
                         PromptText(task.context),
                     ),
                     PromptSection(
                         PromptSectionKind("compaction_source"),
                         (),
-                        PromptJson(
-                            {
-                                "kind": task.kind,
-                                "children": [child.handle for child in task.children],
-                                "source": task.source,
-                                "target_bytes": NODE_TARGET_BYTES,
-                                "hard_bytes": NODE_HARD_BYTES,
-                                "previous_error": task.diagnostic,
-                            }
-                        ),
+                        PromptJson(payload),
                     ),
                 )
             )
             try:
-                bootstrap_context(definition, inputs, instant, self.plan, sections)
+                bootstrap_context(definition, inputs, instant, plan, sections)
             except ContextLimitExceeded:
                 code = "context_too_large"
             else:
@@ -255,42 +322,52 @@ class MemoryWorker:
                     definition=definition,
                     inputs=inputs,
                     as_of=instant,
-                    plan=self.plan,
+                    plan=plan,
                     source_sections=sections,
                     owner=self.owner,
                     permit=permit,
                     provider=self.provider,
-                    dispatcher=EmptyToolDispatcher(),
+                    dispatcher=dispatcher,
                     budget_factory=ExactToolBudgetFactory(),
                     cancellation=cancellation,
                     field_diagnostics=True,
-                    event_sink=_MemoryFailureEvents((("summary", task),)),
+                    event_sink=_MemoryFailureEvents(((diagnostic_field, task),)),
                 )
                 LOGGER.info(
-                    "compaction work=%d kind=%s input=%d output=%d outcome=%s",
+                    "compaction work=%d kind=%s input=%d output=%d turns=%d outcome=%s",
                     task.work_id,
                     task.kind,
                     outcome.metrics.usage.input_tokens,
                     outcome.metrics.usage.output_tokens,
+                    outcome.metrics.provider_turns,
                     outcome.type,
                 )
                 if cancellation.cancelled or outcome.type is OneShotStopKind.cancelled:
                     return False
                 if isinstance(outcome, OneShotCompleted):
-                    proposed = cast(Mapping[str, str], outcome.result)[
-                        "summary"
-                    ].strip()
-                    size = len(proposed.encode())
-                    if proposed and size <= NODE_HARD_BYTES:
-                        result = proposed
+                    if task.kind == "select":
+                        issued_id = cast(Mapping[str, str | None], outcome.result)[
+                            "partner_id"
+                        ]
+                        partner_id = None if issued_id is None else int(issued_id)
                     else:
-                        code = f"invalid_summary_bytes:{size}"
+                        proposed = cast(Mapping[str, str], outcome.result)[
+                            "summary"
+                        ].strip()
+                        size = len(proposed.encode())
+                        if proposed and size <= NODE_HARD_BYTES:
+                            result = proposed
+                        else:
+                            code = f"invalid_summary_bytes:{size}"
                 elif outcome.type is OneShotStopKind.quota_exhausted:
                     self.routes.opening_failed(selected.route)
                     code = "quota_exhausted"
                     charge = False
                 else:
                     code = outcome.type.value
+        if search_error is not None and partner_id is None and code is None:
+            code = f"pair_search_{search_error}"
+            charge = search_error != "rate_limited"
         self.owner.require_issuer(permit)
         async with self.owner.database.begin() as connection:
             if (
@@ -298,12 +375,26 @@ class MemoryWorker:
                 or await connection.scalar(control_sequence) != control
             ):
                 return False
-            if result is not None:
+            if code is None and task.kind == "select":
+                try:
+                    await tree.complete_pair_choice(
+                        connection,
+                        task,
+                        partner_id,
+                        merge_role_revision=self.definition.session_compatibility_revision,
+                    )
+                except MemoryError as error:
+                    if error.code == "pair_search_pending_index":
+                        code, charge = error.code, False
+                    elif error.code == "invalid_input":
+                        code = "invalid_partner_decision"
+                    else:
+                        raise
+            elif result is not None:
                 await self.memory.library.complete_compaction(
                     connection, batch, {task.work_id: result}
                 )
-            else:
-                assert code is not None
+            if code is not None:
                 await tree.record_compaction_failure(
                     connection,
                     task,
@@ -421,7 +512,9 @@ class DreamerWorker:
         if seed.seed_start == seed.seed_end:
             return DreamerRunCompleted(run_id, (), seed.seed_start, seed.seed_end, 0)
         result, turns = DreamResult(notes=()), 0
-        dispatcher = MemoryToolDispatcher(cutoff=cutoff)
+        dispatcher = MemoryToolDispatcher(
+            cutoff=cutoff, principal=Principal("jarvis-dreamer")
+        )
         if seed.nodes:
             sections = [
                 PromptSection(

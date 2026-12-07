@@ -33,6 +33,7 @@ from universal_memory.schema import (
 from universal_memory.tree import verify_pairing
 
 from jarvis.db import APPLICATION_SCHEMA_REVISION, create_engine, normalize_database_url
+from jarvis.definitions import session_policy_digest
 from jarvis.ownership import maintenance_ownership
 
 if TYPE_CHECKING:
@@ -50,9 +51,8 @@ class ArchiveMoved(RuntimeError):
 class PairingBuild(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    format: Literal["jarvis-binary-pairing.v1"] = "jarvis-binary-pairing.v1"
+    format: Literal["jarvis-binary-pairing.v2"]
     cutoff: int = Field(ge=0)
-    offers: int = Field(ge=0)
     declaration_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     policy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     archive_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -97,29 +97,35 @@ async def archive_digest(conn: AsyncConnection, cutoff: int) -> str:
     return hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
 
 
-async def verify_graph(conn: AsyncConnection, cutoff: int) -> int:
+async def verify_graph(
+    conn: AsyncConnection, cutoff: int, declaration_digest: str
+) -> tuple[str, str]:
     state = (
         await conn.execute(
             text("""
-            SELECT leaf_count,view_through,leaf_scheduled_through,offer_count
+            SELECT leaf_count,view_through,leaf_scheduled_through,
+                rebuild_declaration_sha256,rebuild_policy_sha256
             FROM memory_state WHERE id=1
         """)
         )
     ).one()
     if tuple(state[:3]) != (cutoff, cutoff, cutoff):
         raise RuntimeError("pairing build has not reached its declared cutoff")
+    if state.rebuild_declaration_sha256 != declaration_digest:
+        raise RuntimeError("offline rebuild used a different or unrecorded declaration")
+    if state.rebuild_policy_sha256 != session_policy_digest():
+        raise RuntimeError("offline rebuild used a different or unrecorded policy")
     await verify_pairing(conn, cutoff)
     invalid = await conn.scalar(
         text("""
         SELECT EXISTS (SELECT FROM memory_node WHERE last_position>=:cutoff)
             OR (SELECT count(*) FROM memory_leaf)<>:cutoff
-            OR (SELECT COALESCE(max(offer_order),0) FROM memory_node)<>:offers
     """),
-        {"cutoff": cutoff, "offers": state.offer_count},
+        {"cutoff": cutoff},
     )
     if invalid:
         raise RuntimeError("pairing build differs from the fenced archive inventory")
-    return int(state.offer_count)
+    return state.rebuild_declaration_sha256, state.rebuild_policy_sha256
 
 
 def manifest_at(path: Path) -> PairingBuild:
@@ -140,17 +146,11 @@ async def check_fence(
     manifest = manifest_at(path)
     if manifest.declaration_digest != declaration_digest:
         raise RuntimeError("memory declaration differs from the pairing build")
-    if manifest.policy_digest != policy_digest():
+    if manifest.policy_digest != session_policy_digest():
         raise RuntimeError("pairing build uses a different runtime policy")
     if manifest.archive_digest != await archive_digest(conn, manifest.cutoff):
         raise ArchiveMoved("stopped archive differs from the pairing build")
     return manifest
-
-
-def policy_digest() -> str:
-    return hashlib.sha256(
-        (ROOT / "src/jarvis/session-compatibility.json").read_bytes()
-    ).hexdigest()
 
 
 async def copied_rows(conn: AsyncConnection, table, output=None) -> str:
@@ -173,8 +173,7 @@ async def verify_rehearsed_build(
     conn: AsyncConnection, path: Path, declaration_digest: str
 ) -> PairingBuild:
     manifest = await check_fence(conn, path, declaration_digest)
-    if await verify_graph(conn, manifest.cutoff) != manifest.offers:
-        raise RuntimeError("rehearsal has a different pairing offer frontier")
+    await verify_graph(conn, manifest.cutoff, manifest.declaration_digest)
     if {
         table.name: await copied_rows(conn, table) for table in TABLES
     } != manifest.tables:
@@ -188,7 +187,9 @@ async def export_build(
     cutoff = await conn.scalar(select(memory_state.c.leaf_count))
     if cutoff is None:
         raise RuntimeError("missing memory state")
-    offers = await verify_graph(conn, cutoff)
+    observed_declaration, observed_policy = await verify_graph(
+        conn, cutoff, declaration_digest
+    )
     source = await archive_digest(conn, cutoff)
     tables: dict[str, str] = {}
     with path.open("xb") as file, ZipFile(file, "w", ZIP_DEFLATED) as bundle:
@@ -196,10 +197,10 @@ async def export_build(
             with bundle.open(table.name, "w", force_zip64=True) as entry:
                 tables[table.name] = await copied_rows(conn, table, entry)
         manifest = PairingBuild(
+            format="jarvis-binary-pairing.v2",
             cutoff=cutoff,
-            offers=offers,
-            declaration_digest=declaration_digest,
-            policy_digest=policy_digest(),
+            declaration_digest=observed_declaration,
+            policy_digest=observed_policy,
             archive_digest=source,
             tables=tables,
         )
@@ -233,10 +234,11 @@ async def install_build(
         .values(
             view_through=manifest.cutoff,
             leaf_scheduled_through=manifest.cutoff,
-            offer_count=manifest.offers,
+            rebuild_declaration_sha256=manifest.declaration_digest,
+            rebuild_policy_sha256=manifest.policy_digest,
         )
     )
-    await verify_graph(conn, manifest.cutoff)
+    await verify_graph(conn, manifest.cutoff, manifest.declaration_digest)
     for table in (memory_node, memory_compaction_work):
         next_id = await conn.scalar(
             text(f"SELECT COALESCE(max(id),0)+1 FROM {table.name}")

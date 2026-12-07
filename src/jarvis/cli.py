@@ -31,9 +31,6 @@ from pydantic import SecretStr
 from sqlalchemy import RowMapping, text
 from sqlalchemy.engine import make_url
 from universal_memory import MemoryError, MemoryStore
-from universal_memory.policy import (
-    EMBEDDING_BATCH_SIZE,
-)
 
 from jarvis._atomic_json import read_private_json
 from jarvis.actions import ActionStore
@@ -63,8 +60,9 @@ from jarvis.definitions import (
     build_compactor,
     build_definitions,
     build_dreamer,
+    session_policy_digest,
 )
-from jarvis.embeddings import EmbeddingFailure, OpenAIEmbedder
+from jarvis.embeddings import OpenAIEmbedder
 from jarvis.events import EventStore
 from jarvis.fcm import FcmSender
 from jarvis.gmail_cut import (
@@ -664,6 +662,7 @@ async def _serve(
                         provider=kernel_runtime.provider,
                         memory=memory,
                         routes=routes,
+                        owner_timezone=settings.owner_timezone,
                     )
                     dreamer = DreamerWorker(
                         definition=definitions.dreamer,
@@ -1180,7 +1179,10 @@ async def rebuild_memory(
 ) -> None:
     """Refold the frozen archive, or resume the same derived graph under maintenance."""
     _validate_runtime_layout(settings, host)
-    config = MemoryConfig.load(settings.memory_config_path)
+    config, declaration_digest = MemoryConfig.load_effective(
+        settings.memory_config_path
+    )
+    policy_digest = session_policy_digest()
     migration_url = os.environ.get("JARVIS_MIGRATION_DATABASE_URL")
     if not migration_url:
         raise ConfigurationError("full rebuild requires the migration database role")
@@ -1230,15 +1232,34 @@ async def rebuild_memory(
                 provider=kernel,
                 memory=memory,
                 routes=routes,
+                owner_timezone=settings.owner_timezone,
             )
             admitted = await memory.library.cutoff()
             if cutoff is None:
                 cutoff = admitted
             if not 0 <= cutoff <= admitted:
                 raise ValueError("cutoff must be within the admitted archive")
-            if not resume:
-                async with database.begin() as connection:
+            async with database.begin() as connection:
+                if not resume:
                     await memory.library.rebuild(connection)
+                bound = await connection.scalar(
+                    text("""
+                    UPDATE memory_state SET rebuild_declaration_sha256=:declaration,
+                        rebuild_policy_sha256=:policy
+                    WHERE id=1 AND ((rebuild_declaration_sha256=:declaration
+                        AND rebuild_policy_sha256=:policy) OR (
+                        rebuild_declaration_sha256 IS NULL AND view_through=0
+                        AND leaf_scheduled_through=0
+                        AND NOT EXISTS (SELECT FROM memory_node)
+                        AND NOT EXISTS (SELECT FROM memory_compaction_work)))
+                    RETURNING rebuild_declaration_sha256
+                    """),
+                    {"declaration": declaration_digest, "policy": policy_digest},
+                )
+                if bound is None:
+                    raise ConfigurationError(
+                        "memory rebuild declaration or policy differs or is unrecorded"
+                    )
 
             try:
                 await worker.ensure_ready(cutoff, CancellationToken())
@@ -1248,17 +1269,6 @@ async def rebuild_memory(
                 raise RuntimeError(
                     f"memory rebuild remains incomplete at cutoff {cutoff}"
                 ) from None
-            if cutoff == admitted:
-                while rows := await memory.library.embedding_candidates(
-                    EMBEDDING_BATCH_SIZE
-                ):
-                    try:
-                        await memory.index_batch(rows)
-                    except EmbeddingFailure as error:
-                        raise RuntimeError(
-                            f"memory rebuild embedding failed ({error.reason}); "
-                            "derived work remains pending"
-                        ) from None
 
 
 async def owner_chat_operator(arguments: argparse.Namespace) -> None:

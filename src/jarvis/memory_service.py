@@ -343,7 +343,8 @@ class MemoryService:
             LOGGER.warning(
                 "pairing embedding deferred reason=%s count=%d", code, len(tasks)
             )
-            return False
+            # An isolated failure advances this scan past the deferred batch.
+            return isolate or bool(batch.reused)
         await self._require_owner()
         async with self.database.begin() as connection:
             if stop is not None and stop.is_set():

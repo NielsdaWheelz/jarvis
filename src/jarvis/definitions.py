@@ -89,9 +89,9 @@ from jarvis.workspace_catalog import CATALOG_READ_IDS, CATALOG_WRITE_ID
 
 SESSION_MANIFEST_NAME = "session-compatibility.json"
 EXPECTED_GIT_PINS = {
-    "llm-agent-kernel": "dfc64d2e995fc0ec5fb33cdf8491ba36a892461e",
+    "llm-agent-kernel": "f18ac39c605e17c18bffc0b80c6f31efa5b1fa0e",
     "llm-tools": "37b7688381161d398b8094795d43bb7c87ca1885",
-    "provider-runtime": "5fb2db1bcd48a99085388aa2474b9b633bf719f2",
+    "provider-runtime": "77a94598d100a7bb8f9ef4de54c6d3d03acedbe7",
     "universal-memory": "0c69480fa9e3003408bf0a8afd8d0efb31ae4bb0",
 }
 # llm-tools requires positive byte/call ceilings even for an empty catalog;

@@ -26,6 +26,12 @@ from memory_snapshot import (
     schema_inventory,
     set_inventory_output_format,
 )
+from pairing_build import (
+    ArchiveMoved,
+    check_fence,
+    install_build,
+    verify_rehearsed_build,
+)
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
@@ -289,6 +295,21 @@ def check_qualification(document, manifest):
         and len(document["target_facts_sha256"]) == 64,
         "candidate rehearsal lacks target inventory",
     )
+    pairing = document.get("pairing_build_sha256")
+    cutoff = document.get("pairing_build_cutoff")
+    if manifest["target"]["schema"] == "0042":
+        require(
+            manifest["source"]["schema"] == "0041"
+            and isinstance(pairing, str)
+            and re.fullmatch(r"[0-9a-f]{64}", pairing)
+            and type(cutoff) is int
+            and cutoff >= 0,
+            "0042 requires a verified pairing build from 0041",
+        )
+    else:
+        require(
+            pairing is None and cutoff is None, "pairing build applies to 0042 only"
+        )
     return qualified_work(document, manifest)
 
 
@@ -421,7 +442,9 @@ def restored_compatibility(proof, target_mapping):
         return json.loads((root / "result.json").read_bytes())
 
 
-async def inspect_restored(operation, snapshot, proof, codex_host_config, work_import):
+async def inspect_restored(
+    operation, snapshot, proof, codex_host_config, work_import, pairing_build
+):
     editor = owner_gmail_directory(OWNER_GMAIL_DIRECTORY)
     require(
         read_editor_stamp(editor) is None,
@@ -487,6 +510,14 @@ async def inspect_restored(operation, snapshot, proof, codex_host_config, work_i
                     version == target["schema"], "wrong unified-work rehearsal schema"
                 )
                 await conn.run_sync(verify_work_cutover, work)
+            if pairing_build is not None:
+                built = await verify_rehearsed_build(
+                    conn,
+                    pairing_build,
+                    file_digest(snapshot / "declarations/memory.json"),
+                )
+                work_evidence["pairing_build_sha256"] = file_digest(pairing_build)
+                work_evidence["pairing_build_cutoff"] = built.cutoff
         proof.mkdir(mode=0o700, exist_ok=True)
         if operation == "verify-restored-source":
             require(
@@ -534,6 +565,7 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
     scope = scopes[0]
     os.environ["JARVIS_OWNER_SCOPE"] = scope
     source, target = binding["source"], binding["target"]
+    pairing_build = destination.parent / f"pairing-build-{binding['id']}.zip"
     for identity in (source, target):
         actual = json.loads(
             (ROOT / "releases" / identity["commit"] / "RELEASE.json").read_bytes()
@@ -585,6 +617,16 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                 ):
                     evidence["target_codex_host_sha256"] = mapping_sha256
             if operation == "prepare" and not destination.exists():
+                if target["schema"] == "0042":
+                    try:
+                        async with asyncio.timeout(120):
+                            await check_fence(
+                                conn,
+                                pairing_build,
+                                file_digest(DECLARATIONS / "memory.json"),
+                            )
+                    except TimeoutError:
+                        raise ArchiveMoved("pairing archive fence expired") from None
                 snapshot_id = await conn.scalar(text("SELECT pg_export_snapshot()"))
                 manifest = write_snapshot(
                     destination,
@@ -662,6 +704,18 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                     command.upgrade(cfg, target["schema"])
 
                 await conn.run_sync(upgrade)
+                if target["schema"] == "0042":
+                    require(
+                        file_digest(pairing_build) == document["pairing_build_sha256"],
+                        "pairing build differs from the bound receipt",
+                    )
+                    built = await install_build(
+                        conn, pairing_build, file_digest(DECLARATIONS / "memory.json")
+                    )
+                    require(
+                        built.cutoff == document["pairing_build_cutoff"],
+                        "pairing build differs from its qualified cutoff",
+                    )
                 facts = await inventory(conn, scope)
             if work is not None:
                 await conn.run_sync(verify_work_cutover, work)
@@ -690,6 +744,7 @@ def main():
         parser.add_argument("proof", type=Path)
         parser.add_argument("--codex-host-config", type=Path)
         parser.add_argument("--unified-work", type=Path)
+        parser.add_argument("--pairing-build", type=Path)
         args = parser.parse_args()
         require(
             args.codex_host_config is None or args.operation == "record-rehearsal",
@@ -699,6 +754,10 @@ def main():
             args.unified_work is None or args.operation == "record-rehearsal",
             "the work import applies only to recording the rehearsal",
         )
+        require(
+            args.pairing_build is None or args.operation == "record-rehearsal",
+            "the pairing build applies only to recording the rehearsal",
+        )
         asyncio.run(
             inspect_restored(
                 args.operation,
@@ -706,6 +765,7 @@ def main():
                 args.proof.resolve(),
                 args.codex_host_config,
                 args.unified_work,
+                args.pairing_build,
             )
         )
         return
@@ -801,6 +861,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except ArchiveMoved as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(75)
     except Exception as error:
         print(
             str(error) if type(error) is RuntimeError else type(error).__name__,

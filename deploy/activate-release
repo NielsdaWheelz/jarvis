@@ -9,6 +9,7 @@ if [[ "${1:-}" != --on-host ]]; then
   reader_image=none
   codex_mapping=none
   agent_client=none
+  pairing_build=none
   if [[ "${1:-}" == --change && $# -ge 3 ]]; then
     change="$2"
     shift 2
@@ -19,6 +20,7 @@ if [[ "${1:-}" != --on-host ]]; then
         --reader-image) [[ "$reader_image" == none && "$2" =~ ^sha256:[0-9a-f]{64}$ ]]; reader_image="$2" ;;
         --codex-host-config) [[ "$codex_mapping" == none ]]; codex_mapping="$2" ;;
         --agent-client) [[ "$agent_client" == none ]]; agent_client="$2" ;;
+        --pairing-build) [[ "$pairing_build" == none ]]; pairing_build="$2" ;;
         *) break ;;
       esac
       shift 2
@@ -27,7 +29,7 @@ if [[ "${1:-}" != --on-host ]]; then
     [[ "$change" =~ $uuid_pattern && ( "$repair_of" == none || "$repair_of" =~ $uuid_pattern ) ]]
   fi
   if [[ $# != 1 || ! "$1" =~ ^[0-9a-f]{40}$ ]]; then
-    printf 'usage: deploy/activate-release --change UUID [--repair-of UUID] [--qualification FILE] [--reader-image DIGEST] [--codex-host-config FILE] [--agent-client MANIFEST] TARGET\n' >&2
+    printf 'usage: deploy/activate-release --change UUID [--repair-of UUID] [--qualification FILE] [--reader-image DIGEST] [--codex-host-config FILE] [--agent-client MANIFEST] [--pairing-build FILE] TARGET\n' >&2
     exit 64
   fi
   commit="$1"
@@ -90,7 +92,10 @@ PYCODE
       exit 64
     }
   fi
-  if [[ "$qualification" != none || "$reader_image" != none || "$codex_mapping" != none || "$agent_client" != none ]]; then
+  if [[ "$pairing_build" != none ]]; then
+    [[ -f "$pairing_build" ]] || exit 64
+  fi
+  if [[ "$qualification" != none || "$reader_image" != none || "$codex_mapping" != none || "$agent_client" != none || "$pairing_build" != none ]]; then
     incoming="$(ssh -T "${connection[@]}" dev-server-deploy mktemp -d /tmp/jarvis-qualification.XXXXXX)"
     [[ "$incoming" =~ ^/tmp/jarvis-qualification\.[a-zA-Z0-9]+$ ]]
     transfer=("$incoming")
@@ -109,6 +114,7 @@ PYCODE
     upload "$local_proof" reader.json
     upload "$codex_mapping" codex-host.json
     upload "$agent_client" agent-client.json
+    upload "$pairing_build" pairing-build.zip
   fi
   ssh -T "${connection[@]}" dev-server-deploy \
     sudo -n bash -s -- "$commit" "$tree" "$lock" "$change" "$repair_of" "${transfer[@]}" <<'REMOTE'
@@ -179,6 +185,7 @@ rehearsal=none
 incoming_reader=none
 incoming_mapping=none
 incoming_agent_client=none
+incoming_pairing_build=none
 if [[ "$incoming" != none ]]; then
   [[ "$incoming" =~ ^/var/lib/jarvis-cutover/\.qualification-[0-9a-f-]+\.[a-zA-Z0-9]+$ ]]
   trap 'rm -rf -- "$incoming"' EXIT
@@ -186,6 +193,7 @@ if [[ "$incoming" != none ]]; then
   if [[ -f "$incoming/reader.json" ]]; then incoming_reader="$incoming/reader.json"; fi
   if [[ -f "$incoming/codex-host.json" ]]; then incoming_mapping="$incoming/codex-host.json"; fi
   if [[ -f "$incoming/agent-client.json" ]]; then incoming_agent_client="$incoming/agent-client.json"; fi
+  if [[ -f "$incoming/pairing-build.zip" ]]; then incoming_pairing_build="$incoming/pairing-build.zip"; fi
 fi
 
 refuse() {
@@ -340,6 +348,47 @@ if [[ "$source_schema" == "$target_schema" && "$rehearsal" != none ]]; then
   refuse "schema is unchanged, so no migration qualification receipt applies"
 fi
 
+stored_pairing_build="$held/pairing-build-$change.zip"
+if [[ "$source_schema" != "$target_schema" && "$target_schema" == 0042 ]]; then
+  pairing_payload="$incoming_pairing_build"
+  if [[ -f "$stored_pairing_build" ]]; then
+    if [[ "$incoming_pairing_build" != none ]]; then
+      cmp -s "$incoming_pairing_build" "$stored_pairing_build" || refuse "change $change already binds another pairing build"
+    fi
+    pairing_payload="$stored_pairing_build"
+  fi
+  [[ "$pairing_payload" != none ]] || refuse "select the qualified --pairing-build before stopping readers"
+  pairing_proof="$rehearsal"
+  if [[ "$pairing_proof" == none && -f "$held/qualification-$change.json" ]]; then
+    pairing_proof="$held/qualification-$change.json"
+  fi
+  if [[ "$pairing_proof" != none ]]; then
+    pairing_digest="$(sha256sum "$pairing_payload" | cut -d' ' -f1)"
+    python3 - "$pairing_proof" "$pairing_digest" <<'PYCODE'
+import json
+import sys
+from pathlib import Path
+
+receipt = json.loads(Path(sys.argv[1]).read_bytes())
+if receipt.get("pairing_build_sha256") != sys.argv[2]:
+    raise SystemExit("pairing build differs from its qualification receipt")
+PYCODE
+  fi
+  if [[ "$phase" == unknown ]]; then
+    fence=0
+    systemd-run --quiet --wait --pipe --collect --property=Type=oneshot \
+      "--property=WorkingDirectory=$release" \
+      --property=EnvironmentFile=/etc/jarvis/migration.env \
+      "$release/.venv/bin/python" "$release/deploy/pairing_build.py" \
+      check-fence "$pairing_payload" --declaration-digest "$(sha256sum /etc/jarvis/memory.json | cut -d' ' -f1)" \
+      </dev/null || fence=$?
+    if [[ "$fence" == 75 ]]; then refuse "pairing build needs to catch up while the predecessor serves"; fi
+    (( fence == 0 )) || refuse "pairing build preflight failed before taking a hold"
+  fi
+elif [[ "$incoming_pairing_build" != none ]]; then
+  refuse "pairing build applies only to the pairing-build schema cut"
+fi
+
 migration() {
   local step="$1"
   shift
@@ -476,7 +525,20 @@ if [[ "$source_schema" != "$target_schema" ]]; then
   if [[ "$phase" == held ]]; then
     receipt_args=()
     if [[ "$rehearsal" != none ]]; then receipt_args+=("$rehearsal"); fi
-    migration prepare "${receipt_args[@]}" --codex-host-config-sha256 "$mapping_digest"
+    if [[ "$target_schema" == 0042 && ! -f "$stored_pairing_build" ]]; then
+      persist "$pairing_payload" "$stored_pairing_build"
+    fi
+    prepared=0
+    migration prepare "${receipt_args[@]}" --codex-host-config-sha256 "$mapping_digest" || prepared=$?
+    if (( prepared != 0 )); then
+      if [[ "$target_schema" == 0042 && "$prepared" == 75 && ! -e "$held/snapshot" ]] &&
+          check_maintenance "$source_release" "$scratch/authority.json" "$scratch/source-check.json" &&
+          check_source_activation "$source_release"; then
+        "$custody" not-applied "$change" --evidence "$scratch/source-check.json"
+        "$custody" start "$change"
+      fi
+      refuse "change $change blocked by migration preparation"
+    fi
   else
     [[ -f "$qualification" ]] || refuse "held $change. bound qualification receipt missing"
     if [[ "$rehearsal" != none ]]; then

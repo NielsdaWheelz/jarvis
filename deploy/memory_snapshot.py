@@ -41,7 +41,9 @@ TABLE_KEYS = {
     "source_conversation": "id",
     "memory_lane": 'machine COLLATE "C", account COLLATE "C"',
     "memory_leaf": "position",
-    "memory_node": "level, node_index",
+    "memory_node": "id",
+    "memory_node_child": "child_id",
+    "memory_compaction_work": "id",
     "memory_state": "id",
     "alembic_version": 'version_num COLLATE "C"',
     "owner_chat_route": 'conversation_id COLLATE "C"',
@@ -51,11 +53,13 @@ TABLE_KEYS = {
 }
 SEQUENCES = (
     "memory_leaf_position_seq",
+    "memory_node_id_seq",
+    "memory_compaction_work_id_seq",
     "memory_state_id_seq",
     "message_control_sequence",
 )
 # A new app schema can ship before its restore boundary is qualified.
-SCHEMA_REVISION = "0041"
+SCHEMA_REVISION = "0042"
 VECTOR_VERSION = "0.8.6"
 WRITER_ROLES = ("jarvis_migrator", "jarvis_runtime", "jarvis_memory")
 RESTORE_ROLES = (*WRITER_ROLES, "jarvis_backup")

@@ -27,7 +27,7 @@ from llm_tools import (
     TransientPositionRecorder,
     canonical_json_bytes,
 )
-from universal_memory import RangeReference, RecordReference, Reference
+from universal_memory import RecordReference, Reference
 from universal_memory.tools import MEMORY_READ_IDS, MEMORY_VIEW_SPEC, MEMORY_ZOOM_SPEC
 from universal_memory.types import ViewPage, ZoomResult
 
@@ -38,7 +38,7 @@ class MemoryToolDispatcher:
     def __init__(self, *, cutoff: int) -> None:
         self._cutoff = cutoff
         self._recorder = TransientPositionRecorder()
-        self._references: dict[RecordReference | RangeReference, None] = {}
+        self._references: dict[Reference, None] = {}
 
     @property
     def references(self) -> tuple[Reference, ...]:

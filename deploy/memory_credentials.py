@@ -169,9 +169,7 @@ def bootstrap_schema(connection, admit):
     initial = connection.scalar(
         text("""
         SELECT EXISTS (SELECT FROM memory_state WHERE id = 1 AND leaf_count = 0
-            AND view_through = 0 AND main_parts = '[]' AND compact_parts = '[]'
-            AND NOT main_shrinking AND NOT compact_shrinking
-            AND compaction_error IS NULL
+            AND view_through = 0 AND leaf_scheduled_through = 0 AND offer_count = 0
             AND dream_through = 0 AND last_nightly_attempt_at IS NULL)
     """)
     )

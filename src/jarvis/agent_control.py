@@ -766,7 +766,7 @@ class AgentController:
         view = observed.managed
         if view is not None and not observed.matches_managed_actor():
             return refused("ReviewStale")
-        managed = view is not None and "managed-session/2" in view.capabilities
+        managed = view is not None and "managed-session/3" in view.capabilities
         native_request_id = None
         if tool_id.removeprefix("agent.") in AGENT_MANAGED_WRITES | {
             "draft_edit",
@@ -953,6 +953,7 @@ class AgentController:
         machine: AgentLabel,
         profile: str | None = None,
         *,
+        interface: str | None = None,
         fresh_assignment: AgentDelegateInput | None = None,
     ) -> AgentPlacement | AgentError:
         """Bind the enrolled execution host and the authority for this operation."""
@@ -970,6 +971,12 @@ class AgentController:
         if len(matches) == 1:
             if profile is None:
                 return matches[0]
+            if interface not in {"native", "managed"}:
+                return AgentError(
+                    code="launch_interface_required",
+                    dispatch="not_sent",
+                    machine=machine,
+                )
             listed = await self.call(
                 ["list", "--machine", machine], WireInventory, inventory=True
             )
@@ -987,11 +994,14 @@ class AgentController:
             profiles = [p for p in peers[0].profiles if p.key == profile]
             if len(profiles) == 1:
                 selected = profiles[0]
-                if selected.surface == "managed":
+                if interface in selected.interfaces and (
+                    interface == "managed" or fresh_assignment is None
+                ):
                     return matches[0]
                 if (
                     fresh_assignment is not None
-                    and selected.surface == "terminal"
+                    and interface == "native"
+                    and "native" in selected.interfaces
                     and selected.provider == "Antigravity"
                 ):
                     grant = self.native_research_grant
@@ -1037,7 +1047,7 @@ class AgentController:
                         code=refusal, dispatch="not_sent", machine=machine
                     )
             return AgentError(
-                code="profile_not_managed" if profiles else "profile_unknown",
+                code="interface_unavailable" if profiles else "profile_unknown",
                 dispatch="not_sent",
                 machine=machine,
             )
@@ -1120,6 +1130,7 @@ class AgentController:
         peers = tuple(
             AgentPeerResult(
                 machine=p.label,
+                terminal_unavailable=p.terminalUnavailable,
                 ok=p.ok,
                 observedAt=p.observedAt,
                 profiles=tuple(
@@ -1129,17 +1140,13 @@ class AgentController:
                         native_research_cwd=research.cwd
                         if (
                             research is not None
-                            and x.surface == "terminal"
+                            and "native" in x.interfaces
                             and x.provider == "Antigravity"
                             and (p.machine, x.key, x.accountScope)
                             == (research.machine_id, research.profile, research.account)
                         )
                         else None,
-                        surface="managed"
-                        if x.surface == "managed"
-                        else "terminal"
-                        if x.surface == "terminal"
-                        else "unsupported",
+                        interfaces=x.interfaces,
                     )
                     for x in p.profiles or ()
                 ),
@@ -1658,6 +1665,8 @@ class AgentController:
             *([] if value.name is None else [value.name]),
             "--machine-id",
             machine_id,
+            "--interface",
+            value.interface or "managed",
             "--profile",
             value.profile,
         ]
@@ -1730,7 +1739,11 @@ class AgentController:
                 observed = recovered
         if isinstance(observed, WireFailure):
             result = observed
-        elif observed.launchId != launch_id or observed.machine != machine_id:
+        elif (
+            observed.launchId != launch_id
+            or observed.machine != machine_id
+            or observed.interface != (value.interface or "managed")
+        ):
             raise AgentOutcomeUnknown(
                 "launch receipt changed its action id or destination"
             )

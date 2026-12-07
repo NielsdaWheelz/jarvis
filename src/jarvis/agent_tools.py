@@ -279,6 +279,9 @@ def _launch_option(value: str | None, info: ValidationInfo) -> str | None:
 
 
 class AgentStartInput(ClosedModel):
+    interface: Literal["native", "managed"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     scratch: bool = False
     machine: AgentLabel
     profile: AgentProfile
@@ -291,6 +294,10 @@ class AgentStartInput(ClosedModel):
 
     @model_validator(mode="after")
     def workspace(self) -> Self:
+        if self.interface == "native" and (
+            self.scratch or self.trustActionId is not None
+        ):
+            raise ValueError("scratch and managed workspace consent require managed")
         if self.scratch and (self.cwd is not None or self.trustActionId is not None):
             raise ValueError("scratch creates its own folder")
         return self
@@ -735,6 +742,9 @@ class AgentCloseInput(AgentTargetInput):
 
 
 class AgentDelegateInput(ClosedModel):
+    interface: Literal["native", "managed"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     scratch: bool = False
     machine: AgentLabel | None = None
     profile: AgentProfile | None = None
@@ -754,7 +764,7 @@ class AgentDelegateInput(ClosedModel):
     def placement(self) -> AgentDelegateInput:
         if not self.brief and not self.attachments:
             raise ValueError("an assignment requires a brief or an attachment")
-        location = (self.machine, self.profile, self.cwd)
+        location = (self.machine, self.profile, self.cwd, self.interface)
         if self.scratch and any(
             x is not None for x in (self.cwd, self.target, self.after)
         ):
@@ -901,6 +911,7 @@ class _TerminalStatus[T: AccountAttention, N: NativeStatus](ClosedModel):
     reason: Literal[
         "recognized",
         "native_unobserved",
+        "layout_unknown",
         "provider_unrecognized",
         "remote_context",
         "observation_timeout",
@@ -950,7 +961,8 @@ class _TerminalStatus[T: AccountAttention, N: NativeStatus](ClosedModel):
         else:
             source = (
                 "terminal"
-                if self.reason in {"provider_unrecognized", "remote_context"}
+                if self.reason
+                in {"provider_unrecognized", "remote_context", "layout_unknown"}
                 else "unavailable"
             )
             valid = (
@@ -1010,13 +1022,35 @@ class Execution(_Wire):
 
 class SessionRef(_Wire):
     machine: AgentMachineId
-    tmuxId: str = Field(pattern=r"^\$[0-9]+$")
-    identityToken: str = Field(min_length=1)
+    conversationId: UUID | None = None
+    tmuxId: str
+    identityToken: str
+
+    @model_validator(mode="after")
+    def bound(self) -> Self:
+        if self.conversationId is not None:
+            if self.tmuxId or self.identityToken:
+                raise ValueError("managed conversation cannot name a terminal lifetime")
+        elif (
+            not self.tmuxId.startswith("$")
+            or not self.tmuxId[1:].isascii()
+            or not self.tmuxId[1:].isdigit()
+            or not self.identityToken
+        ):
+            raise ValueError("invalid terminal lifetime")
+        return self
 
     def handle(self) -> AgentHandle:
         # Match skid's SessionRef.Handle, including Go's JSON line separators.
         encoded = json.dumps(
-            ["skid-terminal-handle", self.machine, self.tmuxId, self.identityToken],
+            ["skid-conversation-handle", self.machine, str(self.conversationId)]
+            if self.conversationId is not None
+            else [
+                "skid-terminal-handle",
+                self.machine,
+                self.tmuxId,
+                self.identityToken,
+            ],
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -1097,7 +1131,7 @@ class AgentTerminal(_Wire):
     rawPanes: tuple[_RawPane, ...] = Field(default=(), exclude=True)
     name: str
     nameMode: Literal["automatic", "manual"]
-    terminalHandle: Annotated[str, Field(pattern=r"^t-[0-9a-f]{16}$")]
+    terminalHandle: AgentHandle
     ref: AgentReference
     attachedClients: int = Field(ge=0, strict=True)
     cwd: str | None = None
@@ -1123,10 +1157,18 @@ class AgentTerminal(_Wire):
 
     @model_validator(mode="after")
     def opens_this_session(self) -> AgentTerminal:
+        ref = _CloseRef.model_validate_json(urlsafe_b64decode(self.ref + "==="))
+        if self.terminalHandle != ref.handle():
+            raise ValueError("session handle differs from its reference")
         match self.open:
             case _ManagedOpen(target=target) | _DirectOpen(target=target):
-                ref = _CloseRef.model_validate_json(urlsafe_b64decode(self.ref + "==="))
-                if (target.tmuxId, target.identityToken, target.paneId) != (
+                if (
+                    target.conversationId,
+                    target.tmuxId,
+                    target.identityToken,
+                    target.paneId,
+                ) != (
+                    ref.conversationId,
                     ref.tmuxId,
                     ref.identityToken,
                     ref.paneId,
@@ -1135,10 +1177,14 @@ class AgentTerminal(_Wire):
                 if ref.root != getattr(target, "root", None):
                     raise ValueError("session open names another pane process")
                 if isinstance(self.open, _DirectOpen) and (
-                    self.rawPanes or self.agent or self.connection
+                    self.rawPanes or self.connection
                 ):
                     raise ValueError("direct open conflicts with the reported terminal")
             case _TerminalOpen(paneId=pane, generation=generation):
+                if ref.paneId == pane and str(ref.generation) != generation:
+                    raise ValueError(
+                        "terminal open differs from its captured generation"
+                    )
                 if not any(
                     raw.paneId == pane and raw.generation == generation
                     for raw in self.rawPanes
@@ -1175,7 +1221,7 @@ class Profile(_Wire):
     # reported and grant nothing.
     key: str
     label: str
-    surface: str = Field(min_length=1)
+    interfaces: tuple[str, ...]
     provider: str | None = Field(default=None, min_length=1)
     accountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
@@ -1232,6 +1278,7 @@ class Recovery(_Wire):
 
 
 class Peer(_Wire):
+    terminalUnavailable: bool = False
     label: AgentLabel
     machine: AgentMachineId
     ok: bool = Field(strict=True)
@@ -1267,7 +1314,7 @@ class WireInventory(_Wire):
 
 
 class ManagedConversation(_Wire):
-    provider: Literal["Codex", "Claude"]
+    provider: Literal["Codex", "Claude", "Antigravity"]
     account: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     thread: Annotated[str, Field(min_length=1, max_length=1024)]
 
@@ -1573,24 +1620,41 @@ class WireDraftEditResult(_Wire):
 
 
 class _ManagedForeground(_Wire):
-    provider: Literal["Codex", "Claude"]
+    provider: Literal["Codex", "Claude", "Antigravity"]
     pid: int = Field(gt=0)
     startIdentity: str
 
 
-class _ManagedSessionRef(_Wire):
-    machine: AgentMachineId
-    tmuxId: str
-    identityToken: str
-
-
 class _ManagedPane(_Wire):
+    conversationId: UUID | None = None
     tmuxId: str
     identityToken: str
     paneId: str
 
-    def reference(self, machine: AgentMachineId) -> AgentReference:
-        value = {"machine": machine, **self.model_dump()}
+    def reference(
+        self, machine: AgentMachineId, generation: str | None = None
+    ) -> AgentReference:
+        # The skid CLI checks references by re-encoding its ordered Go struct.
+        value: dict[str, str] = {}
+        if generation is not None:
+            value["generation"] = generation
+        if self.conversationId is not None:
+            if (
+                self.tmuxId
+                or self.identityToken
+                or self.paneId
+                or generation is not None
+            ):
+                raise ValueError("managed address also names a terminal")
+            value["conversationId"] = str(self.conversationId)
+        value.update(
+            machine=machine,
+            tmuxId=self.tmuxId,
+            identityToken=self.identityToken,
+            paneId=self.paneId,
+        )
+        if isinstance(self, _DirectPane):
+            value["root"] = self.root
         return (
             urlsafe_b64encode(json.dumps(value, separators=(",", ":")).encode())
             .decode()
@@ -1611,7 +1675,7 @@ class AgentWorktreeRemovalReceipt(ClosedModel):
 
 
 class ManagedTarget(_Wire):
-    session: _ManagedSessionRef
+    session: SessionRef
     paneId: str
     profile: AgentProfile
     foreground: _ManagedForeground
@@ -1621,6 +1685,7 @@ class ManagedTarget(_Wire):
     @property
     def ref(self) -> AgentReference:
         return _ManagedPane(
+            conversationId=self.session.conversationId,
             tmuxId=self.session.tmuxId,
             identityToken=self.session.identityToken,
             paneId=self.paneId,
@@ -2282,7 +2347,7 @@ class ClaudeAllowance(ClosedModel):
 class AccountUsageLimits(ClosedModel):
     key: str
     label: str
-    provider: Literal["Codex", "Claude"]
+    provider: Literal["Codex", "Claude", "Antigravity"]
     state: Literal["ready", "unavailable", "account_conflict"]
     accountLabel: str | None = None
     workspaceLabel: str | None = None
@@ -2334,6 +2399,8 @@ class WireManagedView(AgentManagedView, _Wire):
 
 
 class WireManagedLaunch(_Wire):
+    interface: Literal["native", "managed"]
+    open: SessionOpen | None = None
     launchId: UUID
     machine: AgentMachineId
     state: Literal["created", "reattached", "refused", "claimed", "unknown"]
@@ -2363,12 +2430,29 @@ class WireManagedLaunch(_Wire):
             ):
                 raise ValueError("managed launch has inconsistent inspection terminal")
         if self.state in {"created", "reattached"}:
-            if (
-                self.target is None
-                or self.handle is None
-                or self.ref != self.target.reference(self.machine)
-            ):
-                raise ValueError("managed launch has inconsistent capture")
+            if self.target is None or self.handle is None or self.ref is None:
+                raise ValueError("launch omits the captured session")
+            generation = None
+            if self.interface == "managed":
+                if (
+                    not isinstance(self.open, _ManagedOpen)
+                    or self.open.target != self.target
+                ):
+                    raise ValueError("managed launch names another conversation")
+            else:
+                if (
+                    not isinstance(self.open, _TerminalOpen)
+                    or self.open.paneId != self.target.paneId
+                ):
+                    raise ValueError("native launch names another pane")
+                generation = self.open.generation
+            if self.ref != self.target.reference(self.machine, generation):
+                raise ValueError("launch differs from its exact capture")
+            captured = _CloseRef.model_validate_json(
+                urlsafe_b64decode(self.ref + "===")
+            )
+            if captured.handle() != self.handle:
+                raise ValueError("launch handle differs from its capture")
         elif self.target is not None or self.handle is not None or self.ref is not None:
             raise ValueError("managed launch has inconsistent capture")
         return self
@@ -2407,6 +2491,8 @@ class WireNativeLaunch(WireManagedLaunch):
 
     @model_validator(mode="after")
     def accepted_birth(self) -> Self:
+        if self.interface != "native":
+            raise ValueError("native assignment receipt requires a native birth")
         if (self.nativeInput.state == "accepted") != (self.assignment is not None):
             raise ValueError(
                 "native input disposition differs from its accepted binding"
@@ -2474,7 +2560,7 @@ class _SideChatDestination(_Wire):
     effort: str | None = None
     profile: AgentProfile
     cwd: str
-    supervisor: _ManagedSessionRef
+    supervisor: SessionRef
 
 
 class WireSideChatReceipt(_Wire):
@@ -2489,7 +2575,7 @@ class WireSideChatReceipt(_Wire):
     reason: str | None = None
     terminal: _ManagedPane | None = None
     destination: _SideChatDestination | None = None
-    supervisor: _ManagedSessionRef | None = None
+    supervisor: SessionRef | None = None
     effectiveModel: str | None = None
 
     @model_validator(mode="after")
@@ -2702,8 +2788,23 @@ class AgentCloseReceipt(_Wire):
 
 
 class _CloseRef(SessionRef):
+    generation: UUID | None = None
     root: str | None = Field(default=None, pattern=r"^[1-9][0-9]*[.][0-9]+$")
-    paneId: str = Field(pattern=r"^%[0-9]+$")
+    paneId: str
+
+    @model_validator(mode="after")
+    def pane_binding(self) -> Self:
+        if self.conversationId is not None:
+            if self.root or self.generation or self.paneId:
+                raise ValueError("conversation reference also names a terminal")
+        elif (
+            not self.paneId.startswith("%")
+            or not self.paneId[1:].isascii()
+            or not self.paneId[1:].isdigit()
+            or (self.root and self.generation)
+        ):
+            raise ValueError("invalid terminal reference")
+        return self
 
 
 class _CloseTarget(_Wire):
@@ -2741,9 +2842,14 @@ class WireCloseReport(_Wire):
             return (
                 target.machine == captured.target.machine
                 and target.ref.machine == ref.machine
+                and target.ref.conversationId == ref.conversationId
                 and target.ref.tmuxId == ref.tmuxId
                 and target.ref.identityToken == ref.identityToken
-                and (terminal_only or target.ref.paneId == ref.paneId)
+                and (
+                    terminal_only
+                    or (target.ref.paneId, target.ref.generation, target.ref.root)
+                    == (ref.paneId, ref.generation, ref.root)
+                )
             )
 
         if self.proposed:
@@ -2846,14 +2952,14 @@ class AgentSessionResult(ClosedModel):
 class AgentProfileResult(ClosedModel):
     key: str
     provider: str | None = None
-    surface: Literal["managed", "terminal", "unsupported"] = Field(
-        description="managed profiles launch through agent.start and agent.delegate. "
-        "native_research_cwd offers an enrolled folder for fresh research."
-    )
+    interfaces: tuple[str, ...]
     native_research_cwd: str | None = None
 
 
 class AgentPeerResult(ClosedModel):
+    terminal_unavailable: bool = Field(
+        default=False, exclude_if=lambda value: not value
+    )
     machine: AgentLabel
     ok: bool
     observedAt: str | None = None
@@ -3415,7 +3521,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "list",
             "discover workers, optionally by machine/group. partial or unavailable is"
             " not empty. each session's open says what Jarvis may do: external and "
-            "unsupported rows are observation only. only managed-surface profiles "
+            "unsupported rows are observation only. profiles advertising managed "
             "can be started or delegated.",
             controller.list,
         ),
@@ -3531,7 +3637,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "start",
-            "open a session with a managed-surface profile from agent.list. choose "
+            "choose a native or managed interface from agent.list. choose "
             "cwd or scratch for a new folder. "
             "supports name, group and "
             "native model/effort overrides. trustActionId starts in the exact approved "
@@ -3685,7 +3791,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "and cwd or scratch for a new session, target for an existing "
             "managed session, or after for a follow-up to an assignment in "
             "this request's causal component. for a terminal profile with "
-            "native_research_cwd, use that cwd, direct mode and one plain brief. "
+            "native_research_cwd, choose native, that cwd and direct mode. "
             "start with text (never / or !). leave no leading or trailing whitespace. "
             "embedded newlines are the only supported control characters. "
             "source files are optional. the encoded brief, grant and base64 files "
@@ -3728,7 +3834,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
                     "authority": "delivered-live-request",
                     "automatic_retry": False,
                     **(
-                        {"session_protocol": "managed-session/2"}
+                        {"session_protocol": "managed-session/3"}
                         if verb
                         in AGENT_MANAGED_WRITES
                         | {

@@ -708,7 +708,9 @@ class Delegations:
             try:
                 receipt = await _until_stopped(
                     self._skid.call(
-                        [*launch, *flags] if submit else [*launch, "--observe"],
+                        [*launch, "--interface", "managed", *flags]
+                        if submit
+                        else [*launch, "--observe"],
                         WireManagedLaunch,
                         write=submit,
                     ),
@@ -721,7 +723,11 @@ class Delegations:
             if isinstance(receipt, WireFailure):
                 if submit and receipt.dispatch == "not_sent":
                     return receipt
-            elif receipt.launchId == launch_id and receipt.machine == machine_id:
+            elif (
+                receipt.interface == "managed"
+                and receipt.launchId == launch_id
+                and receipt.machine == machine_id
+            ):
                 if receipt.state == "refused":
                     code = (
                         "additional_directory_trust_required"
@@ -769,7 +775,7 @@ class Delegations:
                     return WireFailure(
                         code="managed_actor_changed", dispatch="not_sent"
                     )
-                if "managed-session/2" not in observed.managed.capabilities:
+                if "managed-session/3" not in observed.managed.capabilities:
                     return WireFailure(
                         code="ManagedSessionProtocolMismatch", dispatch="not_sent"
                     )

@@ -9,14 +9,24 @@ ALTER TABLE memory_state
     DROP COLUMN compact_shrinking,
     DROP COLUMN compaction_error,
     ADD COLUMN leaf_scheduled_through bigint NOT NULL DEFAULT 0,
-    ADD COLUMN offer_count bigint NOT NULL DEFAULT 0;
+    ADD COLUMN rebuild_declaration_sha256 text,
+    ADD COLUMN rebuild_policy_sha256 text;
 
 UPDATE memory_state SET view_through = 0;
 
 ALTER TABLE memory_state ADD CONSTRAINT ck_memory_state_progress CHECK (
     0 <= view_through AND view_through <= leaf_scheduled_through
-    AND leaf_scheduled_through <= leaf_count AND offer_count >= 0
+    AND leaf_scheduled_through <= leaf_count
     AND 0 <= dream_through AND dream_through <= leaf_count
+);
+ALTER TABLE memory_state ADD CONSTRAINT ck_memory_state_rebuild_declaration CHECK (
+    rebuild_declaration_sha256 ~ '^[0-9a-f]{64}$'
+);
+ALTER TABLE memory_state ADD CONSTRAINT ck_memory_state_rebuild_policy CHECK (
+    rebuild_policy_sha256 ~ '^[0-9a-f]{64}$'
+);
+ALTER TABLE memory_state ADD CONSTRAINT ck_memory_state_rebuild_identity CHECK (
+    (rebuild_declaration_sha256 IS NULL) = (rebuild_policy_sha256 IS NULL)
 );
 
 CREATE TABLE memory_node (
@@ -29,17 +39,15 @@ CREATE TABLE memory_node (
     match_text TEXT NOT NULL,
     embedding VECTOR(1536),
     embedding_model TEXT,
-    offer_order BIGINT,
     CONSTRAINT pk_memory_node PRIMARY KEY (id),
     CONSTRAINT ck_memory_node_shape CHECK (level BETWEEN 0 AND 62 AND first_position >= 0 AND first_position <= last_position AND ((level = 0 AND leaf_position IS NOT NULL AND leaf_position = first_position AND leaf_position = last_position) OR (level > 0 AND leaf_position IS NULL))),
     CONSTRAINT ck_memory_node_text CHECK (length(btrim(text)) > 0 AND octet_length(text) <= 2048 AND octet_length(match_text) <= 2048),
-    CONSTRAINT ck_memory_node_offer CHECK ((embedding IS NULL AND embedding_model IS NULL AND offer_order IS NULL) OR (embedding IS NOT NULL AND embedding_model IS NOT NULL AND offer_order IS NOT NULL AND offer_order > 0)),
+    CONSTRAINT ck_memory_node_embedding_model CHECK ((embedding IS NULL) = (embedding_model IS NULL)),
     CONSTRAINT uq_memory_node_leaf_position UNIQUE (leaf_position),
-    CONSTRAINT fk_memory_node_leaf_position_memory_leaf FOREIGN KEY(leaf_position) REFERENCES memory_leaf (position),
-    CONSTRAINT uq_memory_node_offer_order UNIQUE (offer_order)
+    CONSTRAINT fk_memory_node_leaf_position_memory_leaf FOREIGN KEY(leaf_position) REFERENCES memory_leaf (position)
 );
 
-CREATE INDEX ix_memory_node_level_offer ON memory_node (level, offer_order);
+CREATE INDEX ix_memory_node_level_id ON memory_node (level, id);
 
 CREATE TABLE memory_node_child (
     child_id BIGINT NOT NULL,
@@ -81,10 +89,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON
 GRANT SELECT, USAGE ON SEQUENCE memory_node_id_seq, memory_compaction_work_id_seq
     TO jarvis_runtime;
 GRANT SELECT ON memory_node, memory_node_child TO jarvis_memory;
-GRANT INSERT, SELECT, UPDATE ON memory_compaction_work TO jarvis_memory;
-GRANT UPDATE (embedding, embedding_model, offer_order) ON memory_node TO jarvis_memory;
-GRANT UPDATE (offer_count) ON memory_state TO jarvis_memory;
-GRANT SELECT, USAGE ON SEQUENCE memory_compaction_work_id_seq TO jarvis_memory;
+GRANT SELECT, UPDATE ON memory_compaction_work TO jarvis_memory;
+GRANT UPDATE (embedding, embedding_model) ON memory_node TO jarvis_memory;
 
 DO $$ BEGIN
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'jarvis_backup') THEN

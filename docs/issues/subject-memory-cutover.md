@@ -12,7 +12,9 @@ synthetic postgres recovered the oldest matching leaf from 32,768 eligible roots
 
 the historical live score and two capacity receipts named above were absent at their recorded paths during the follow-up audit. the aggregate observations remain here. the current three-case recency receipt reopened at `~/.local/state/jarvis/qualification/recency-blind-20261206/closeout.json`. use a final-pin content-bearing archive slice for the next capacity check and retain the per-attempt receipts.
 
-the audit also reproduced a [failed-vector dependency](subject-memory-failed-vector.md), an [early offline exit during a retry delay](subject-memory-offline-retry.md) and [a late correction missing from the briefing](subject-memory-briefing-correction.md). review also found [unsent cancellations retaining leases](subject-memory-cancelled-claim.md) and [bodyless receipts entering matching after display compression](subject-memory-blank-receipts.md).
+recovery rehearsal now proves that parked vectors leave later decisions runnable while still blocking export. requeue alone keeps export blocked until the repair writes the vector. scheduled retries run within a rebuild's no-progress budget, and confirmed unsent foreground cancellations release their exact claims. named receipts are under `~/.local/state/jarvis/qualification/subject-memory-recovery-20261206`.
+
+the [late correction missing from the briefing](subject-memory-briefing-correction.md) and [bodyless receipts entering matching after display compression](subject-memory-blank-receipts.md) remain open.
 
 resolved with the exact final release and matched clients, a fully reconciled build through the declared cutoff, an exact stopped-copy rehearsal against the installed predecessor, and a fresh installed capture through pairing, zoom and search/open. retain acceptance probes until those checks are complete.
 

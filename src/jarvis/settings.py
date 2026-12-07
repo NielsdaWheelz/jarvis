@@ -14,11 +14,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import (
     AfterValidator,
     Field,
+    Json,
     SecretStr,
     field_validator,
 )
 from universal_memory.policy import EMBEDDING_DIMENSIONS
 
+from jarvis.agent_tools import NativeResearchGrant
 from jarvis.codex_config import CodexHostConfig
 from jarvis.config import ConfigurationError
 from jarvis.database_config import (
@@ -142,6 +144,7 @@ class Settings(MemoryJobSettings):
     home_socket_path: AbsolutePath = HOME_SOCKET_PATH
     agent_cli_path: Path
     agent_state_directory: Path
+    native_research_grant: Json[NativeResearchGrant] | None = None
     workspace_project_id: str | None = Field(
         default=None, pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
     )

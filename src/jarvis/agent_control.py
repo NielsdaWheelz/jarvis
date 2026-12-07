@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
+import unicodedata
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Never, cast
@@ -32,6 +35,7 @@ from jarvis.agent_tools import (
     FRESH_CONTEXT_CAPABILITY,
     JOB_ANSWER_BYTES,
     MCP_CALLBACK_OPERATIONS,
+    NATIVE_ASSIGNMENT_INPUT_BYTES,
     SIDE_CHAT_CAPABILITY,
     SIDE_CHAT_OPERATION,
     TASK_REFERENCES_CAPABILITY,
@@ -72,12 +76,15 @@ from jarvis.agent_tools import (
     AgentObserveInput,
     AgentPeerResult,
     AgentPlacement,
+    AgentProfileResult,
     AgentReadInput,
     AgentReadResult,
     AgentSendInput,
     AgentSessionResult,
     AgentStartInput,
     AgentStartResult,
+    AgentStopAssignmentInput,
+    AgentStopAssignmentReceipt,
     AgentStopInput,
     AgentTarget,
     AgentTargetInput,
@@ -98,6 +105,8 @@ from jarvis.agent_tools import (
     AgentWriteResult,
     AgentWriteTarget,
     ConversationLifecycle,
+    NativeResearchGrant,
+    NativeResultRead,
     ObservedSession,
     SavedConversationAddress,
     SavedConversationsInput,
@@ -115,6 +124,7 @@ from jarvis.agent_tools import (
     WireManagedLaunch,
     WireManagedReceipt,
     WireMessageAnswerReceipt,
+    WireNativeLaunch,
     WirePromptOffer,
     WireReadResult,
     WireSideChatReceipt,
@@ -142,6 +152,7 @@ class AgentOutcomeUnknown(RuntimeError):
 def classify_agent_receipt(
     operation: str,
     value: AgentStartInput
+    | AgentStopAssignmentInput
     | AgentTargetInput
     | AgentTrustGrantInput
     | AgentLifecycleInput
@@ -169,6 +180,11 @@ def classify_agent_receipt(
     if operation == "start":
         if not isinstance(value, AgentStartInput):
             raise ValueError("foreign launch input")
+    elif operation == "stop_assignment":
+        if not isinstance(value, AgentStopAssignmentInput):
+            raise ValueError("foreign assignment stop input")
+        if observed is not None and not isinstance(observed, WireFailure):
+            raise ValueError("native assignment stop has no qualified receipt")
     elif operation == "trust_grant":
         if not isinstance(value, AgentTrustGrantInput):
             raise ValueError("foreign workspace grant input")
@@ -553,6 +569,7 @@ def _session(machine: AgentLabel, value: object) -> AgentSessionResult:
         name=row.name,
         provider=None if row.agent is None else row.agent.provider,
         profile=None if row.agent is None else row.agent.profile,
+        open=row.open_kind,
         group=row.group,
         cwd=row.cwd,
         status=TerminalStatus.model_validate(row.terminalStatus.model_dump()),
@@ -578,6 +595,7 @@ class AgentController:
         actions: ActionStore,
         source_conversation_id: str,
         attachments: AttachmentStore,
+        native_research_grant: NativeResearchGrant | None = None,
     ) -> None:
         if not cli_path.is_absolute() or not state_directory.is_absolute():
             raise ValueError("agent CLI and installed state directory must be absolute")
@@ -585,6 +603,7 @@ class AgentController:
         self.state_directory = state_directory
         self._actions = actions
         self._attachments = attachments
+        self.native_research_grant = native_research_grant
         self.mcp_callbacks = McpCallbacks()
         self.source_conversation_id = source_conversation_id
         self.delegations = Delegations(self, actions, source_conversation_id)
@@ -664,6 +683,11 @@ class AgentController:
                 raise AgentOutcomeUnknown(
                     "write outcome unknown; not replayed"
                 ) from exc
+            if isinstance(exc, ValueError) and model in (
+                NativeResultRead,
+                WireNativeLaunch,
+            ):
+                return WireFailure(code="native_protocol_invalid", dispatch="unknown")
             return WireFailure(code="unavailable", dispatch="not_sent")
         finally:
             if process.returncode is None:
@@ -726,6 +750,19 @@ class AgentController:
             or observed.session.terminalHandle != target.handle
         ):
             return refused("SessionIdentityMismatch")
+        if observed.session.open_kind == "external":
+            return refused("SessionObservationOnly")
+        if observed.session.open_kind == "unsupported":
+            return refused("SessionUnsupported")
+        if (
+            tool_id in {"agent.text", "agent.keys", "agent.stop", "agent.close"}
+            and observed.session.agent is not None
+            and observed.session.agent.provider == "Antigravity"
+            and await self._actions.live_native_assignment(
+                observed.session.ref, source_conversation_id=self.source_conversation_id
+            )
+        ):
+            return refused("native_assignment_requires_scoped_control")
         view = observed.managed
         if view is not None and not observed.matches_managed_actor():
             return refused("ReviewStale")
@@ -911,7 +948,14 @@ class AgentController:
             managed_environment_id=None if view is None else view.environmentId,
         )
 
-    async def resolve_machine(self, machine: AgentLabel) -> AgentPlacement | AgentError:
+    async def resolve_machine(
+        self,
+        machine: AgentLabel,
+        profile: str | None = None,
+        *,
+        fresh_assignment: AgentDelegateInput | None = None,
+    ) -> AgentPlacement | AgentError:
+        """Bind the enrolled execution host and the authority for this operation."""
         roster = await self.call(["status"], WireFleetStatus, inventory=True)
         if isinstance(roster, WireFailure):
             return AgentError(code="roster_unavailable", dispatch="not_sent")
@@ -924,7 +968,79 @@ class AgentController:
         except ValueError:
             return AgentError(code="roster_unavailable", dispatch="not_sent")
         if len(matches) == 1:
-            return matches[0]
+            if profile is None:
+                return matches[0]
+            listed = await self.call(
+                ["list", "--machine", machine], WireInventory, inventory=True
+            )
+            peers = (
+                ()
+                if isinstance(listed, WireFailure)
+                else tuple(
+                    p for p in listed.peers if p.machine == matches[0].machine_id
+                )
+            )
+            if len(peers) != 1 or peers[0].profiles is None:
+                return AgentError(
+                    code="machine_unavailable", dispatch="not_sent", machine=machine
+                )
+            profiles = [p for p in peers[0].profiles if p.key == profile]
+            if len(profiles) == 1:
+                selected = profiles[0]
+                if selected.surface == "managed":
+                    return matches[0]
+                if (
+                    fresh_assignment is not None
+                    and selected.surface == "terminal"
+                    and selected.provider == "Antigravity"
+                ):
+                    grant = self.native_research_grant
+                    if grant is None or (
+                        grant.machine_id,
+                        grant.profile,
+                        grant.account,
+                        grant.cwd,
+                    ) != (
+                        matches[0].machine_id,
+                        selected.key,
+                        selected.accountScope,
+                        fresh_assignment.cwd,
+                    ):
+                        return AgentError(
+                            code="native_research_not_enrolled",
+                            dispatch="not_sent",
+                            machine=machine,
+                        )
+                    brief = fresh_assignment.brief
+                    if brief.startswith(("/", "!")):
+                        refusal = "terminal_command_unsupported"
+                    elif brief != brief.strip() or any(
+                        c != "\n" and unicodedata.category(c) == "Cc" for c in brief
+                    ):
+                        refusal = "terminal_text_unsupported"
+                    elif (
+                        fresh_assignment.mode != "direct"
+                        or not brief
+                        or fresh_assignment.scratch
+                        or fresh_assignment.after
+                        or fresh_assignment.target
+                        or fresh_assignment.thread_references
+                    ):
+                        refusal = "native_assignment_unsupported"
+                    else:
+                        return AgentPlacement(
+                            machine=machine,
+                            machine_id=grant.machine_id,
+                            native_research=grant,
+                        )
+                    return AgentError(
+                        code=refusal, dispatch="not_sent", machine=machine
+                    )
+            return AgentError(
+                code="profile_not_managed" if profiles else "profile_unknown",
+                dispatch="not_sent",
+                machine=machine,
+            )
         return AgentError(
             code="machine_ambiguous" if matches else "machine_unknown",
             dispatch="not_sent",
@@ -1000,12 +1116,33 @@ class AgentController:
         result = await self.call(argv, WireInventory, inventory=True)
         if isinstance(result, WireFailure):
             self._failure(result)
+        research = self.native_research_grant
         peers = tuple(
             AgentPeerResult(
                 machine=p.label,
                 ok=p.ok,
                 observedAt=p.observedAt,
-                profiles=tuple(x.key for x in p.profiles or ()),
+                profiles=tuple(
+                    AgentProfileResult(
+                        key=x.key,
+                        provider=x.provider,
+                        native_research_cwd=research.cwd
+                        if (
+                            research is not None
+                            and x.surface == "terminal"
+                            and x.provider == "Antigravity"
+                            and (p.machine, x.key, x.accountScope)
+                            == (research.machine_id, research.profile, research.account)
+                        )
+                        else None,
+                        surface="managed"
+                        if x.surface == "managed"
+                        else "terminal"
+                        if x.surface == "terminal"
+                        else "unsupported",
+                    )
+                    for x in p.profiles or ()
+                ),
                 sessions=tuple(_session(p.label, s) for s in p.sessions or ()),
                 error=None if p.error is None else p.error.code,
             )
@@ -1796,6 +1933,78 @@ class AgentController:
         assert isinstance(projected, AgentControlResult)
         return HandlerSuccess(projected, actual_attempts=1)
 
+    async def native_assignment_body(
+        self, request: AgentDelegateInput, grant: NativeResearchGrant
+    ) -> str | WireFailure:
+        """Resolve only the conversation uploads explicitly selected in the action."""
+        from jarvis.attachments import CustodyConflict
+
+        files: list[dict[str, str]] = []
+        names: set[str] = set()
+        remaining = NATIVE_ASSIGNMENT_INPUT_BYTES
+        try:
+            for identifier in request.attachments:
+                original = await self._attachments.inspect(identifier)
+                if (
+                    original is None
+                    or original.size_bytes is None
+                    or not original.sha256
+                ):
+                    return WireFailure(
+                        code="attachment_unavailable", dispatch="not_sent"
+                    )
+                if original.size_bytes > remaining:
+                    return WireFailure(code="input_limit", dispatch="not_sent")
+                name = original.filename or "attachment"
+                if (
+                    name in names
+                    or name.startswith(".")
+                    or "/" in name
+                    or "\\" in name
+                    or len(name.encode()) > 255
+                    or any(unicodedata.category(c) == "Cc" for c in name)
+                ):
+                    return WireFailure(
+                        code="native_source_name_unavailable", dispatch="not_sent"
+                    )
+                record, source = await self._attachments.open_pending(identifier)
+                with source:
+                    data = source.read(original.size_bytes + 1)
+                digest = hashlib.sha256(data).hexdigest()
+                if (len(data), digest, record.sha256) != (
+                    original.size_bytes,
+                    original.sha256,
+                    original.sha256,
+                ):
+                    return WireFailure(
+                        code="attachment_unavailable", dispatch="not_sent"
+                    )
+                names.add(name)
+                remaining -= len(data)
+                files.append(
+                    {
+                        "name": name,
+                        "sha256": digest,
+                        "contentsBase64": base64.b64encode(data).decode("ascii"),
+                    }
+                )
+        except (CustodyConflict, OSError, WorkspaceError):
+            return WireFailure(code="attachment_unavailable", dispatch="not_sent")
+        body = json.dumps(
+            {
+                "brief": request.brief,
+                "grant": {"permission": "Supervised", "interaction": "default"},
+                "ownConversationTaskControl": grant.own_conversation_task_control,
+                "files": files,
+                "billing": "included",
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        if len(body.encode("utf-8")) > NATIVE_ASSIGNMENT_INPUT_BYTES:
+            return WireFailure(code="input_limit", dispatch="not_sent")
+        return body
+
     async def call_with_files[T: BaseModel](
         self,
         argv: list[str],
@@ -2227,6 +2436,45 @@ class AgentController:
         self, value: AgentKeysInput, context: ExecutionContext
     ) -> HandlerSuccess[AgentControlResult]:
         return await self._write("keys", value, context, keys=value.keys)
+
+    async def stop_assignment(
+        self, value: AgentStopAssignmentInput, context: ExecutionContext
+    ) -> HandlerSuccess[AgentStopAssignmentReceipt]:
+        action_id = self._effect_id(context)
+        stored = await self._actions.get(
+            action_id, source_conversation_id=self.source_conversation_id
+        )
+        if (
+            stored is None
+            or stored.agent_placement.native_account is None
+            or stored.payload.get("job_id") != str(value.job_id)
+        ):
+            raise RuntimeError("assignment stop lacks its frozen action and target")
+        # The pinned host has only a before-contact refusal. Any other reply
+        # leaves a billed-once stop unresolved, with no terminal-key retry.
+        response = await self.call(
+            [
+                "stop",
+                "--machine-id",
+                stored.agent_placement.machine_id,
+                "--assignment-id",
+                str(value.job_id),
+                "--id",
+                str(action_id),
+            ],
+            AgentStopAssignmentReceipt,
+            write=True,
+        )
+        if not isinstance(response, WireFailure):
+            raise AgentOutcomeUnknown(
+                "native assignment stop has no qualified success receipt"
+            )
+        if response.actionId not in {None, action_id}:
+            raise AgentOutcomeUnknown("native assignment stop changed its action id")
+        await self._stage(context, response)
+        if response.dispatch == "unknown":
+            raise AgentOutcomeUnknown("native assignment stop outcome is unknown")
+        self._failure(response)
 
     async def stop(
         self, value: AgentStopInput, context: ExecutionContext

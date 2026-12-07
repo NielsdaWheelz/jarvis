@@ -61,6 +61,7 @@ from jarvis.agent_tools import (
     AgentObservation,
     AgentPlacement,
     AgentStartInput,
+    AgentStopAssignmentInput,
     AgentTarget,
     AgentTargetInput,
     AgentTriageInput,
@@ -76,6 +77,9 @@ from jarvis.agent_tools import (
     ManagedConversation,
     ManagedDelegation,
     ManagedResultSeal,
+    NativeAcceptedInput,
+    NativeProgress,
+    NativeResultSeal,
     WireManagedReceipt,
     WireSideChatReceipt,
     WireStartResult,
@@ -856,7 +860,11 @@ class ActionStore:
             request = AgentDelegateInput.model_validate(stored.payload)
             managed = ManagedDelegation(
                 launch_id=uuid5(job_id, "skid managed launch")
-                if request.after is None and request.target is None
+                if (
+                    request.after is None
+                    and request.target is None
+                    and stored.agent_placement.native_account is None
+                )
                 else None
             )
             await _update_action(
@@ -1007,6 +1015,148 @@ class ActionStore:
                 connection, stored, result=state.model_dump(mode="json")
             )
 
+    async def live_native_assignment(
+        self, terminal_ref: str, *, source_conversation_id: str
+    ) -> bool:
+        async with self.engine.connect() as connection:
+            return bool(
+                await connection.scalar(
+                    select(
+                        select(action.c.id)
+                        .where(
+                            scoped_delegation(source_conversation_id),
+                            action.c.status == "queued",
+                            action.c.execution_contract["agent_placement"][
+                                "native_research"
+                            ]
+                            .as_string()
+                            .is_not(None),
+                            action.c.result["terminal"]["terminal"].as_string()
+                            == terminal_ref,
+                        )
+                        .exists()
+                    )
+                )
+            )
+
+    async def record_native_terminal(
+        self,
+        job_id: UUID,
+        terminal: JobTerminal,
+        accepted: NativeAcceptedInput | None,
+        *,
+        source_conversation_id: str,
+    ) -> bool:
+        async with self.engine.begin() as connection:
+            stored = await require_locked_action(
+                connection, job_id, expected_scope=source_conversation_id
+            )
+            state = delegation_state(stored)
+            if (
+                stored.agent_placement.native_account is None
+                or state.submission == "unentered"
+                or state.outcome is not None
+                or state.terminal not in (None, terminal)
+            ):
+                return False
+            if accepted is not None and (
+                accepted.inputId != str(job_id)
+                or accepted.briefSha256
+                != hashlib.sha256(
+                    AgentDelegateInput.model_validate(stored.payload).brief.encode()
+                ).hexdigest()
+                or state.native_input not in (None, accepted)
+            ):
+                return False
+            if state.terminal is None or (
+                accepted is not None and state.native_input is None
+            ):
+                recorded = state.model_copy(
+                    update={
+                        "terminal": terminal,
+                        "native_input": accepted or state.native_input,
+                        "submission": "confirmed" if accepted else state.submission,
+                    }
+                )
+                await _update_action(
+                    connection, stored, result=recorded.model_dump(mode="json")
+                )
+            return True
+
+    async def publish_delegation_notices(
+        self,
+        job_id: UUID,
+        *,
+        source_conversation_id: str,
+        after: int,
+        page: NativeProgress,
+    ) -> int:
+        """Commit the permission wakes and their read position together."""
+        if not page.follows(after):
+            raise ValueError("permission page has a gap or changes its cursor")
+        async with self.engine.begin() as connection:
+            stored = await require_locked_action(
+                connection, job_id, expected_scope=source_conversation_id
+            )
+            state = delegation_state(stored)
+            if (
+                stored.agent_placement.native_account is None
+                or state.submission == "unentered"
+            ):
+                raise ActionPersistenceDefect(
+                    "permission notice has no native assignment"
+                )
+            if state.outcome is not None or state.attention_cursor != after:
+                return state.attention_cursor
+            if state.terminal is None or any(
+                notice.paneRef != state.terminal.terminal for notice in page.notices
+            ):
+                raise ValueError(
+                    "permission notice differs from the captured native terminal"
+                )
+            for notice in page.notices:
+                # The host occurrence id stays stable across redraws. A replay may
+                # observe an older dialog already answered; keep the first wake.
+                source_id = f"{job_id}:permission:{notice.id}"
+                prior = await connection.scalar(
+                    select(message.c.id).where(
+                        message.c.source == "action",
+                        message.c.source_message_id == source_id,
+                    )
+                )
+                if prior is not None:
+                    continue
+                evidence = {
+                    "job_id": str(job_id),
+                    "machine": state.machine,
+                    "occurrence": notice.id,
+                    "pane_ref": notice.paneRef,
+                    "state": "needs_permission"
+                    if notice.pending
+                    else "permission_already_answered",
+                }
+                await append_waking_input(
+                    connection,
+                    role="host",
+                    source="action",
+                    text="delegated native research permission\n"
+                    + json.dumps(evidence, ensure_ascii=False),
+                    source_conversation_id=source_conversation_id,
+                    source_message_id=source_id,
+                    parent_request_id=stored.origin_message_id,
+                    action_id=job_id,
+                    created_at=datetime.now(UTC),
+                    message_id=uuid5(
+                        NAMESPACE_URL, f"jarvis-native-permission-v1:{source_id}"
+                    ),
+                )
+            if page.notices:
+                updated = state.model_copy(update={"attention_cursor": page.next})
+                await _update_action(
+                    connection, stored, result=updated.model_dump(mode="json")
+                )
+            return page.next
+
     async def finish_delegation(
         self,
         job_id: UUID,
@@ -1016,17 +1166,40 @@ class ActionStore:
         acknowledge: bool,
         source_conversation_id: str,
         managed_result: ManagedResultSeal | None = None,
-    ) -> None:
+        native_result: NativeResultSeal | None = None,
+        after_attention: int | None = None,
+    ) -> bool:
         async with self.engine.begin() as connection:
-            await lock_conversation(connection, source_conversation_id)
-            stored = await require_locked_action(connection, job_id)
+            stored = await require_locked_action(
+                connection, job_id, expected_scope=source_conversation_id
+            )
             state = delegation_state(stored)
+            if (
+                state.outcome == outcome
+                and state.managed.result == managed_result
+                and state.native_result == native_result
+            ):
+                return True
+            if native_result is not None and (
+                native_result.noticeCount != after_attention
+                or after_attention != state.attention_cursor
+            ):
+                return False
             if (
                 state.outcome is not None
                 or state.submission == "unentered"
                 or (
                     state.submission == "entered"
-                    and (acknowledge or outcome.state not in {"failed", "interrupted"})
+                    and (
+                        acknowledge
+                        or (
+                            outcome.state not in {"failed", "interrupted"}
+                            and not (
+                                stored.agent_placement.native_account is not None
+                                and outcome.state == "unknown"
+                            )
+                        )
+                    )
                 )
             ):
                 raise ActionPersistenceDefect("delegation cannot accept an outcome")
@@ -1035,7 +1208,22 @@ class ActionStore:
                     "delegation result substituted its terminal"
                 )
             managed = state.managed
-            if managed_result is not None:
+            if native_result is not None:
+                if (
+                    not acknowledge
+                    or managed_result is not None
+                    or stored.agent_placement.native_account is None
+                    or state.native_input != native_result.assignment
+                    or native_result.actionId != job_id
+                    or native_result.actualRoot != native_result.assignment.actualRoot
+                    or native_result.state != outcome.state
+                    or native_result.reason != outcome.reason
+                    or not native_result.matches(outcome.answer or "")
+                ):
+                    raise ActionPersistenceDefect(
+                        "native result differs from the accepted assignment"
+                    )
+            elif managed_result is not None:
                 if (
                     not acknowledge
                     or managed_result.actionId != job_id
@@ -1055,6 +1243,7 @@ class ActionStore:
                 update={
                     "terminal": terminal or state.terminal,
                     "managed": managed,
+                    "native_result": native_result,
                     "outcome": outcome,
                     "ack_pending": acknowledge,
                 }
@@ -1067,6 +1256,7 @@ class ActionStore:
                 result=state.model_dump(mode="json"),
             )
             await _publish_action_outcome(connection, settled, source_conversation_id)
+            return True
 
     async def acknowledge_delegation(self, job_id: UUID) -> None:
         async with self.engine.begin() as connection:
@@ -1859,7 +2049,7 @@ async def _link_native_action(
 
 
 async def require_locked_action(
-    connection: AsyncConnection, action_id: UUID
+    connection: AsyncConnection, action_id: UUID, *, expected_scope: str | None = None
 ) -> StoredAction:
     """Order existing-action transitions with admission, owner control and repair."""
     scope = await connection.scalar(
@@ -1867,8 +2057,8 @@ async def require_locked_action(
         .join(action, message.c.id == action.c.origin_message_id)
         .where(action.c.id == action_id)
     )
-    if scope is None:
-        raise ActionPersistenceDefect("action does not exist")
+    if scope is None or (expected_scope is not None and scope != expected_scope):
+        raise ActionPersistenceDefect("action does not exist in its conversation")
     # The origin and its scope are immutable. Every request and native writer
     # takes this scope lock before changing the facts that authorize a transition.
     await lock_conversation(connection, scope)
@@ -2009,6 +2199,7 @@ def _check_action_original(stored: StoredAction) -> None:
             "agent.start",
             "agent.trust_grant",
             "agent.worktree_remove",
+            "agent.stop_assignment",
             AGENT_DELEGATE_ID,
         )
     ) != (stored.current_execution_contract.agent_placement is not None):
@@ -2410,6 +2601,7 @@ def _agent_receipt_resolution(
     if not isinstance(
         value,
         AgentStartInput
+        | AgentStopAssignmentInput
         | AgentTargetInput
         | AgentTrustGrantInput
         | AgentLifecycleInput
@@ -2584,7 +2776,7 @@ def retired_worker_predicate(
     return or_(
         and_(
             tool == AGENT_DELEGATE_ID,
-            revision == action_contracts.RETIRED_DELEGATION_REVISION,
+            revision.in_(action_contracts.RETIRED_DELEGATION_REVISIONS),
         ),
         and_(tool == "agent.send", revision == action_contracts.RETIRED_SEND_REVISION),
         *(
@@ -2652,7 +2844,9 @@ def is_registered_delegation(stored: StoredAction) -> bool:
 
 
 def followup_placement(prior: StoredAction) -> AgentPlacement | None:
-    return prior.agent_placement if is_registered_delegation(prior) else None
+    if is_registered_delegation(prior) and prior.agent_placement.native_account is None:
+        return prior.agent_placement
+    return None
 
 
 def delegation_state(stored: StoredAction) -> DelegationState:
@@ -2663,6 +2857,31 @@ def delegation_state(stored: StoredAction) -> DelegationState:
         raise ActionPersistenceDefect("delegation label differs from its placement")
     if state.registration_receipt.job_id != stored.id:
         raise ActionPersistenceDefect("recorded delegation differs from its action")
+    binding, seal = state.native_input, state.native_result
+    if binding is not None and (
+        stored.agent_placement.native_research is None
+        or state.submission != "confirmed"
+        or state.terminal is None
+        or binding.inputId != str(stored.id)
+        or binding.briefSha256
+        != hashlib.sha256(
+            AgentDelegateInput.model_validate(stored.payload).brief.encode()
+        ).hexdigest()
+    ):
+        raise ActionPersistenceDefect("saved native input differs from its assignment")
+    if seal is not None and (
+        seal.assignment != binding
+        or seal.actionId != stored.id
+        or seal.actualRoot != seal.assignment.actualRoot
+        or state.outcome is None
+        or seal.state != state.outcome.state
+        or seal.reason != state.outcome.reason
+        or seal.noticeCount != state.attention_cursor
+        or not seal.matches(state.outcome.answer or "")
+    ):
+        raise ActionPersistenceDefect(
+            "saved native result differs from its custody evidence"
+        )
     expected = (
         "queued" if state.outcome is None else _JOB_TERMINAL_STATUS[state.outcome.state]
     )

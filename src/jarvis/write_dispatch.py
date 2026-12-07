@@ -65,6 +65,7 @@ from jarvis.agent_tools import (
     AgentPlacement,
     AgentSendInput,
     AgentStartInput,
+    AgentStopAssignmentInput,
     AgentTargetInput,
     AgentTrustGrantInput,
     AgentWorktreeRemoveInput,
@@ -369,6 +370,19 @@ class WriteToolDispatcher:
                     machine=payload.target.machine,
                     machine_id=capture.managed_actor.session.machine,
                 )
+        elif isinstance(payload, AgentStopAssignmentInput):
+            from jarvis.actions import delegation_state, is_registered_delegation
+
+            prior = await self._actions.action_in_component(request_id, payload.job_id)
+            if (
+                prior is None
+                or not is_registered_delegation(prior)
+                or prior.agent_placement.native_account is None
+                or delegation_state(prior).outcome is not None
+            ):
+                capture = AgentError(code="native_job_unavailable", dispatch="not_sent")
+            else:
+                capture = prior.agent_placement
         elif tool_id in AGENT_WRITE_IDS and isinstance(payload, AgentTargetInput):
             capture = await self._agents.locate(tool_id, payload)
         elif isinstance(
@@ -387,7 +401,15 @@ class WriteToolDispatcher:
                     capture = AgentError(code="job_not_found", dispatch="not_sent")
             else:
                 assert payload.machine is not None
-                capture = await self._agents.resolve_machine(payload.machine)
+                capture = await self._agents.resolve_machine(
+                    payload.machine,
+                    payload.profile
+                    if isinstance(payload, AgentDelegateInput | AgentStartInput)
+                    else None,
+                    fresh_assignment=payload
+                    if isinstance(payload, AgentDelegateInput)
+                    else None,
+                )
         if (
             isinstance(payload, AgentTrustGrantInput | AgentWorktreeRemoveInput)
             and isinstance(capture, AgentPlacement)

@@ -467,6 +467,7 @@ async def _compose_main(
         cli_path=settings.agent_cli_path,
         attachments=attachments,
         state_directory=settings.agent_state_directory,
+        native_research_grant=settings.native_research_grant,
         actions=actions,
         source_conversation_id=settings.owner_scope,
     )

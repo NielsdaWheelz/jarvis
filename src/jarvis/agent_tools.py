@@ -29,9 +29,11 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    Discriminator,
     Field,
     RootModel,
     StrictBool,
+    Tag,
     TypeAdapter,
     ValidationInfo,
     field_validator,
@@ -89,6 +91,7 @@ AGENT_WRITE_IDS = tuple(
         "text",
         "keys",
         "stop",
+        "stop_assignment",
         "close",
         "delegate",
     )
@@ -100,6 +103,7 @@ PROMPT_TEXT_LIMIT = 120_000
 # A JSON control escape takes six bytes per UTF-16 unit, in addition to target metadata.
 AGENT_PROMPT_INPUT_BYTES = 6 * PROMPT_TEXT_LIMIT + AGENT_INPUT_LIMIT_BYTES
 AGENT_CONTROL_LIMIT_BYTES = 65_536
+NATIVE_ASSIGNMENT_INPUT_BYTES = 65_536  # UTF-8 JSON on skid start's stdin.
 AGENT_INVENTORY_LIMIT_BYTES = 1_048_576
 AGENT_INFO_LIMIT_BYTES = AGENT_INVENTORY_LIMIT_BYTES + 1_048_576
 AGENT_REVIEW_LIMIT_BYTES = 1_048_576 + 32
@@ -122,6 +126,7 @@ AGENT_DEADLINE_SECONDS = {
         "text",
         "keys",
         "stop",
+        "stop_assignment",
         "close",
     }
     else 20.0
@@ -153,6 +158,7 @@ AGENT_DEADLINE_SECONDS = {
         "text",
         "keys",
         "stop",
+        "stop_assignment",
         "close",
         "delegate",
     )
@@ -200,7 +206,7 @@ MCP_CALLBACK_OPERATIONS = frozenset(
 )
 SIDE_CHAT_OPERATION = "thread.side-chat"
 AGENT_IMPLEMENTATION_REVISION = "jarvis-agent-control-v14"
-AGENT_DELEGATION_REVISION = "jarvis-agent-control-v15"
+AGENT_DELEGATION_REVISION = "jarvis-agent-control-v16"
 AGENT_MANAGED_REVISION = "jarvis-agent-control-v17"
 AGENT_POLICY_EPOCH = "jarvis-agent-control-v5"
 
@@ -714,6 +720,16 @@ class AgentStopInput(AgentTargetInput):
     pass
 
 
+class AgentStopAssignmentInput(ClosedModel):
+    job_id: UUID
+
+
+class AgentStopAssignmentReceipt(ClosedModel):
+    job_id: UUID
+    action_id: UUID
+    state: Literal["interrupted"]
+
+
 class AgentCloseInput(AgentTargetInput):
     terminal_only: bool = False
 
@@ -823,12 +839,68 @@ class PendingDecision(ClosedModel):
     requestId: str | None = None
 
 
-class _TerminalStatus[T: AccountAttention](ClosedModel):
+class NativeStatus(ClosedModel):
+    """A stock agent's last self-report from this exact foreground (skid
+    api.NativeStatus). An absent field is unknown, not false."""
+
+    state: Literal[
+        "idle",
+        "working",
+        "tool_use",
+        "reviewing",
+        "authenticating",
+        "initializing",
+        "error",
+    ]
+    observedAt: AwareDatetime
+    conversationId: UUID | None = None
+    model: str | None = None
+    effort: str | None = None
+    contextUsedPercent: float | None = Field(default=None, ge=0, le=100)
+    toolConfirmationPending: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def bounded(self) -> Self:
+        for value, limit in ((self.model, 256), (self.effort, 32)):
+            if value is not None and (
+                len(value.encode()) > limit or any(c in value for c in "\x00\r\n")
+            ):
+                raise ValueError("native model or effort is malformed")
+        return self
+
+    @property
+    def activity(self) -> Literal["working", "idle", "unknown"]:
+        if self.state in {"working", "tool_use"}:
+            return "working"
+        return "idle" if self.state == "idle" else "unknown"
+
+    @property
+    def interaction(self) -> Literal["permission", "none"]:
+        # Only a positive native confirmation is a pending interaction.
+        return "permission" if self.toolConfirmationPending is True else "none"
+
+
+class WireNativeStatus(NativeStatus, _Wire):
+    conversationId: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    model: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    effort: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    contextUsedPercent: float | None = Field(
+        default=None, ge=0, le=100, exclude_if=lambda value: value is None
+    )
+    toolConfirmationPending: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class _TerminalStatus[T: AccountAttention, N: NativeStatus](ClosedModel):
     activity: Literal["working", "idle", "unknown"]
     interaction: Literal["none", "permission", "question", "unknown"]
-    source: Literal["terminal", "unavailable"]
+    source: Literal["native", "terminal", "unavailable"]
     reason: Literal[
         "recognized",
+        "native_unobserved",
         "provider_unrecognized",
         "remote_context",
         "observation_timeout",
@@ -838,9 +910,32 @@ class _TerminalStatus[T: AccountAttention](ClosedModel):
     ]
     attention: T | None = None
     decision: PendingDecision | None = None
+    native: N | None = Field(
+        default=None,
+        description="source native: the agent's own last report and when it was "
+        "observed. native_unobserved means it has not reported yet.",
+    )
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
+        if self.source == "native":
+            native = self.native
+            if self.reason == "native_unobserved":
+                valid = (
+                    native is None and self.activity == self.interaction == "unknown"
+                )
+            else:
+                valid = (
+                    self.reason == "recognized"
+                    and native is not None
+                    and self.activity == native.activity
+                    and self.interaction == native.interaction
+                )
+            if not valid or self.attention is not None or self.decision is not None:
+                raise ValueError("native status evidence is inconsistent")
+            return self
+        if self.native is not None or self.reason == "native_unobserved":
+            raise ValueError("native status requires the native source")
         if self.decision is not None and self.interaction not in {
             "permission",
             "question",
@@ -869,20 +964,28 @@ class _TerminalStatus[T: AccountAttention](ClosedModel):
         return self
 
 
-class TerminalStatus(_TerminalStatus[AccountAttention]):
+class TerminalStatus(_TerminalStatus[AccountAttention, NativeStatus]):
     pass
 
 
-class WireTerminalStatus(_TerminalStatus[WireAccountAttention], _Wire):
+class WireTerminalStatus(
+    _TerminalStatus[WireAccountAttention, WireNativeStatus], _Wire
+):
     attention: WireAccountAttention | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    native: WireNativeStatus | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
 
 class Agent(_Wire):
+    # The observed foreground. Provider is display identity only; the session's
+    # open descriptor and managed handshake decide what Jarvis may do. Skid omits
+    # profile when it cannot verify the account.
     pid: int = Field(ge=1, strict=True)
     startIdentity: str = Field(min_length=1)
-    provider: Literal["Codex", "Claude"]
+    provider: str = Field(min_length=1)
     profile: str | None = None
 
 
@@ -931,9 +1034,66 @@ class _RawPane(_Wire):
     command: str
 
 
+class _ManagedOpen(_Wire):
+    kind: Literal["managed"]
+    target: _ManagedPane
+
+
+class _DirectOpen(_Wire):
+    kind: Literal["direct"]
+    target: _DirectPane
+
+
+class _TerminalOpen(_Wire):
+    kind: Literal["terminal"]
+    paneId: str
+    generation: str
+
+
+class _ExternalOpen(_Wire):
+    kind: Literal["external"]
+
+
+class _ChoosePaneOpen(_Wire):
+    kind: Literal["choosePane"]
+
+
+class _UnsupportedOpen(BaseModel):
+    # A descriptor this reader does not know stays visible and grants nothing.
+    model_config = ConfigDict(extra="allow", frozen=True)
+    kind: str
+
+
+_OPEN_KINDS = frozenset({"managed", "direct", "terminal", "external", "choosePane"})
+
+
+def _open_kind(value: object) -> str:
+    kind = (
+        cast("dict[str, object]", value).get("kind")
+        if isinstance(value, dict)
+        else getattr(value, "kind", None)
+    )
+    return kind if isinstance(kind, str) and kind in _OPEN_KINDS else "unsupported"
+
+
+type SessionOpen = Annotated[
+    Annotated[_ManagedOpen, Tag("managed")]
+    | Annotated[_DirectOpen, Tag("direct")]
+    | Annotated[_TerminalOpen, Tag("terminal")]
+    | Annotated[_ExternalOpen, Tag("external")]
+    | Annotated[_ChoosePaneOpen, Tag("choosePane")]
+    | Annotated[_UnsupportedOpen, Tag("unsupported")],
+    Discriminator(_open_kind),
+]
+OpenKind = Literal[
+    "managed", "direct", "terminal", "external", "choosePane", "unsupported"
+]
+
+
 class AgentTerminal(_Wire):
     terminalStatus: WireTerminalStatus
     activePaneId: str
+    open: SessionOpen
     rawPanes: tuple[_RawPane, ...] = Field(default=(), exclude=True)
     name: str
     nameMode: Literal["automatic", "manual"]
@@ -961,19 +1121,62 @@ class AgentTerminal(_Wire):
             raise ValueError("parent lacks a relationship revision")
         return self
 
+    @model_validator(mode="after")
+    def opens_this_session(self) -> AgentTerminal:
+        match self.open:
+            case _ManagedOpen(target=target) | _DirectOpen(target=target):
+                ref = _CloseRef.model_validate_json(urlsafe_b64decode(self.ref + "==="))
+                if (target.tmuxId, target.identityToken, target.paneId) != (
+                    ref.tmuxId,
+                    ref.identityToken,
+                    ref.paneId,
+                ):
+                    raise ValueError("session open names another pane")
+                if ref.root != getattr(target, "root", None):
+                    raise ValueError("session open names another pane process")
+                if isinstance(self.open, _DirectOpen) and (
+                    self.rawPanes or self.agent or self.connection
+                ):
+                    raise ValueError("direct open conflicts with the reported terminal")
+            case _TerminalOpen(paneId=pane, generation=generation):
+                if not any(
+                    raw.paneId == pane and raw.generation == generation
+                    for raw in self.rawPanes
+                ):
+                    raise ValueError("terminal open names no owned pane")
+            case _:
+                pass
+        return self
+
+    @property
+    def open_kind(self) -> OpenKind:
+        return cast("OpenKind", _open_kind(self.open))
+
 
 class WireFailure(_Wire):
     code: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")
     dispatch: Literal["not_sent", "unknown"]
     target: AgentReference | None = None
     actionId: UUID | None = None
+    reason: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,128}$")
+
+    @model_validator(mode="after")
+    def assignment_reason(self) -> Self:
+        if self.reason is not None and self.code not in {
+            "AssignmentRefused",
+            "AssignmentUnresolved",
+        }:
+            raise ValueError("foreign assignment failure reason")
+        return self
 
 
 class Profile(_Wire):
+    # Surface and provider are independent. Values this reader does not know are
+    # reported and grant nothing.
     key: str
     label: str
-    managed: bool | None = Field(default=None, strict=True)
-    provider: Literal["Codex", "Claude"] | None = None
+    surface: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
     accountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
@@ -1393,6 +1596,10 @@ class _ManagedPane(_Wire):
             .decode()
             .rstrip("=")
         )
+
+
+class _DirectPane(_ManagedPane):
+    root: str = Field(pattern=r"^[1-9][0-9]*[.][0-9]+$")
 
 
 class AgentWorktreeRemovalReceipt(ClosedModel):
@@ -2167,6 +2374,52 @@ class WireManagedLaunch(_Wire):
         return self
 
 
+class NativeAcceptedInput(_Wire):
+    inputId: CanonicalUuid
+    briefSha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    conversationId: CanonicalUuid
+    acceptedItem: str = Field(min_length=1, max_length=256)
+    actualRoot: CanonicalUuid
+
+
+class NativeInputDisposition(_Wire):
+    inputId: CanonicalUuid
+    state: Literal["claimed", "accepted", "unresolved", "refused"]
+    processId: int | None = Field(default=None, gt=0, strict=True)
+    processStart: str | None = Field(default=None, min_length=1)
+    conversationId: CanonicalUuid | None = None
+
+    @model_validator(mode="after")
+    def process_binding(self) -> Self:
+        present = self.processId is not None
+        if (
+            (self.processStart is not None) != present
+            or (self.conversationId is not None) != present
+            or (self.state == "accepted" and not present)
+        ):
+            raise ValueError("native input has incomplete process evidence")
+        return self
+
+
+class WireNativeLaunch(WireManagedLaunch):
+    nativeInput: NativeInputDisposition
+    assignment: NativeAcceptedInput | None = None
+
+    @model_validator(mode="after")
+    def accepted_birth(self) -> Self:
+        if (self.nativeInput.state == "accepted") != (self.assignment is not None):
+            raise ValueError(
+                "native input disposition differs from its accepted binding"
+            )
+        if self.assignment is not None and (
+            self.state not in {"created", "reattached"}
+            or self.nativeInput.inputId != self.assignment.inputId
+            or self.nativeInput.conversationId != self.assignment.conversationId
+        ):
+            raise ValueError("accepted native input differs from its original birth")
+        return self
+
+
 class WireManagedReceipt(_Wire):
     actionId: UUID
     target: ManagedTarget
@@ -2361,7 +2614,8 @@ class ObservedSession(_Wire):
             return False
         actor = view.target
         return (
-            actor.ref == self.session.ref
+            self.session.open_kind == "managed"
+            and actor.ref == self.session.ref
             and actor.paneId == self.session.activePaneId
             and actor.session.machine == self.machine
             and actor.profile == agent.profile
@@ -2448,6 +2702,7 @@ class AgentCloseReceipt(_Wire):
 
 
 class _CloseRef(SessionRef):
+    root: str | None = Field(default=None, pattern=r"^[1-9][0-9]*[.][0-9]+$")
     paneId: str = Field(pattern=r"^%[0-9]+$")
 
 
@@ -2534,26 +2789,75 @@ class AgentWriteTarget(ClosedModel):
     managed_environment_id: ScopedThreadId | None = None
 
 
+class NativeResearchGrant(ClosedModel):
+    own_conversation_task_control: StrictBool
+    machine_id: AgentMachineId
+    profile: AgentProfile
+    account: str = Field(pattern=r"^[0-9a-f]{64}$")
+    cwd: str = Field(min_length=1, max_length=4096)
+
+    @field_validator("own_conversation_task_control")
+    @classmethod
+    def admits_native_task_control(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("stock agy needs control of its own conversation tasks")
+        return value
+
+    @field_validator("cwd")
+    @classmethod
+    def exact_workspace(cls, value: str) -> str:
+        path = PurePosixPath(value)
+        if not path.is_absolute() or ".." in path.parts or str(path) != value:
+            raise ValueError("native research needs an exact absolute workspace")
+        return value
+
+
 class AgentPlacement(ClosedModel):
     machine: AgentLabel
     machine_id: AgentMachineId
+    native_research: NativeResearchGrant | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
+
+    @property
+    def native_account(self) -> str | None:
+        return self.native_research.account if self.native_research else None
 
 
 class AgentSessionResult(ClosedModel):
     target: AgentTarget
     name: str
     provider: str | None = None
-    profile: str | None = None
+    profile: str | None = Field(
+        default=None,
+        description="Absent for a recognized agent whose account Skid did not verify.",
+    )
+    open: OpenKind = Field(
+        description="managed: managed tools after agent.info confirms the protocol. "
+        "terminal or choosePane: a Skid-owned shell; terminal tools only. "
+        "direct: terminal tools for this exact session and pane. "
+        "external: observation only. unsupported: unknown to Jarvis; observation only."
+    )
     group: str | None = None
     cwd: str | None = None
     status: TerminalStatus
+
+
+class AgentProfileResult(ClosedModel):
+    key: str
+    provider: str | None = None
+    surface: Literal["managed", "terminal", "unsupported"] = Field(
+        description="managed profiles launch through agent.start and agent.delegate. "
+        "native_research_cwd offers an enrolled folder for fresh research."
+    )
+    native_research_cwd: str | None = None
 
 
 class AgentPeerResult(ClosedModel):
     machine: AgentLabel
     ok: bool
     observedAt: str | None = None
-    profiles: tuple[str, ...] = ()
+    profiles: tuple[AgentProfileResult, ...] = ()
     sessions: tuple[AgentSessionResult, ...] = ()
     error: str | None = None
 
@@ -2822,6 +3126,46 @@ class WireManagedAck(_Wire):
     state: Literal["acknowledged"]
 
 
+class NativePermissionNotice(_Wire):
+    seq: int = Field(strict=True, ge=1)
+    id: str = Field(min_length=1, max_length=256)
+    paneRef: AgentReference
+    pending: StrictBool
+
+
+class NativeProgress(_Wire):
+    state: Literal["progress"]
+    notices: tuple[NativePermissionNotice, ...] = Field(max_length=32)
+    next: int = Field(strict=True, ge=0)
+
+    def follows(self, cursor: int) -> bool:
+        return (
+            self.next == cursor + len(self.notices)
+            and all(n.seq == cursor + i for i, n in enumerate(self.notices, 1))
+            and len({n.id for n in self.notices}) == len(self.notices)
+        )
+
+
+class NativeResultSeal(ManagedResultSeal):
+    assignment: NativeAcceptedInput
+    noticeCount: int = Field(ge=0, strict=True)
+    finalItem: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @model_validator(mode="after")
+    def native_final(self) -> Self:
+        if (self.state == "answered") != (self.finalItem is not None):
+            raise ValueError("native answer and final occurrence must agree")
+        return self
+
+
+class WireNativeResult(NativeResultSeal):
+    answer: str
+
+
+class NativeResultRead(RootModel[NativeProgress | WireNativeResult]):
+    pass
+
+
 class ManagedDelegation(ClosedModel):
     launch_id: UUID | None = None
     conversation: ManagedConversation | None = None
@@ -2836,6 +3180,15 @@ class DelegationState(ClosedModel):
     registration_receipt: AgentDelegateReceipt
     machine: AgentLabel
     managed: ManagedDelegation
+    native_input: NativeAcceptedInput | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
+    native_result: NativeResultSeal | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
+    attention_cursor: int = Field(
+        default=0, ge=0, strict=True, exclude_if=lambda x: x == 0
+    )
     submission: Literal["unentered", "entered", "confirmed"] = "unentered"
     terminal: JobTerminal | None = None
     outcome: JobOutcome | None = None
@@ -2951,6 +3304,7 @@ AGENT_INPUT_TYPES: dict[str, type[BaseModel]] = {
     "text": AgentTextInput,
     "keys": AgentKeysInput,
     "stop": AgentStopInput,
+    "stop_assignment": AgentStopAssignmentInput,
     "close": AgentCloseInput,
     "delegate": AgentDelegateInput,
 }
@@ -2985,6 +3339,7 @@ AGENT_SUCCESS_TYPES: dict[str, type[BaseModel]] = {
     "text": AgentControlResult,
     "keys": AgentControlResult,
     "stop": AgentControlResult,
+    "stop_assignment": AgentStopAssignmentReceipt,
     "close": AgentCloseResult,
     "delegate": AgentDelegateReceipt,
 }
@@ -3059,7 +3414,9 @@ def agent_family(controller: AgentController) -> ToolFamily:
         (
             "list",
             "discover workers, optionally by machine/group. partial or unavailable is"
-            " not empty.",
+            " not empty. each session's open says what Jarvis may do: external and "
+            "unsupported rows are observation only. only managed-surface profiles "
+            "can be started or delegated.",
             controller.list,
         ),
         (
@@ -3174,7 +3531,8 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "start",
-            "open a codex or claude session. choose cwd or scratch for a new folder. "
+            "open a session with a managed-surface profile from agent.list. choose "
+            "cwd or scratch for a new folder. "
             "supports name, group and "
             "native model/effort overrides. trustActionId starts in the exact approved "
             "folder and account. use agent.delegate for work.",
@@ -3291,7 +3649,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "text",
-            "deliberately paste and submit text in an ordinary terminal.",
+            "deliberately paste and submit text in a Skid-owned terminal.",
             controller.text,
         ),
         (
@@ -3304,6 +3662,12 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "stop",
             "send ctrl-c to the captured ordinary terminal pane.",
             controller.stop,
+        ),
+        (
+            "stop_assignment",
+            "request a turn-scoped stop for a pending native research job in this "
+            "request's causal component. unsupported leaves the child parked.",
+            controller.stop_assignment,
         ),
         (
             "close",
@@ -3320,7 +3684,13 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "turn, queue requests a distinct turn. supply machine, profile "
             "and cwd or scratch for a new session, target for an existing "
             "managed session, or after for a follow-up to an assignment in "
-            "this request's causal component. the bound answer "
+            "this request's causal component. for a terminal profile with "
+            "native_research_cwd, use that cwd, direct mode and one plain brief. "
+            "start with text (never / or !). leave no leading or trailing whitespace. "
+            "embedded newlines are the only supported control characters. "
+            "source files are optional. the encoded brief, grant and base64 files "
+            f"together must fit {NATIVE_ASSIGNMENT_INPUT_BYTES:,} bytes. "
+            "the host may refuse the grant. permissions park the job. the bound answer "
             "arrives automatically. on an existing t3 target, copy exact rows "
             "from agent.conversations into thread_references.",
             controller.delegate,
@@ -3378,6 +3748,11 @@ def agent_family(controller: AgentController) -> ToolFamily:
                         }
                         else {}
                     ),
+                    **(
+                        {"native_assignment": "scoped-research/1"}
+                        if verb == "delegate"
+                        else {}
+                    ),
                     "action_max_attempts": 2 if tool_id == AGENT_DELEGATE_ID else 1,
                 },
             )
@@ -3395,6 +3770,8 @@ def validate_agent_success(
     require_confirmed: bool = False,
 ) -> BaseModel:
     receipt = AGENT_SUCCESS_TYPES[operation].model_validate(value)
+    if isinstance(receipt, AgentStopAssignmentReceipt):
+        raise ValueError("no native assignment stop is qualified for this release")
     if isinstance(receipt, AgentControlResult | AgentCloseResult | AgentManagedResult):
         requested = AgentTargetInput.model_validate({"target": arguments["target"]})
         if receipt.target != requested.target:

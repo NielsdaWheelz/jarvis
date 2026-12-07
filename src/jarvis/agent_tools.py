@@ -1224,6 +1224,8 @@ class Profile(_Wire):
     interfaces: tuple[str, ...]
     provider: str | None = Field(default=None, min_length=1)
     accountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    # This can name a human-managed login home without attesting a subscriber.
+    managedAccountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class RecoveryFailure(_Wire):

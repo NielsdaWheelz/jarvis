@@ -77,6 +77,7 @@ from jarvis.agent_tools import (
     AgentPeerResult,
     AgentPlacement,
     AgentProfileResult,
+    AgentProfileUnavailable,
     AgentReadInput,
     AgentReadResult,
     AgentSendInput,
@@ -1156,7 +1157,10 @@ class AgentController:
                         )
                         else None,
                         interfaces=x.usable_interfaces,
-                        unavailable=x.unavailable,
+                        unavailable=AgentProfileUnavailable(
+                            native=x.unavailable.get("native"),
+                            managed=x.unavailable.get("managed"),
+                        ),
                     )
                     for x in p.profiles or ()
                 ),

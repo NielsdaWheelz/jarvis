@@ -7,6 +7,7 @@ git diff --check
 uv run ruff format --check . deploy/prepare-cutover
 uv run ruff check . deploy/prepare-cutover
 uv run pyright
+uv run python -m unittest tests/skid_inventory.py
 
 artifact_directory="$(mktemp -d)"
 install_environment="$(mktemp -d)"

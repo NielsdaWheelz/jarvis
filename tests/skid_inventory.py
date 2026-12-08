@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from jarvis.agent_control import AgentController, decode_agent_reply
-from jarvis.agent_tools import AgentListInput, SessionRef, WireInventory
+from jarvis.agent_tools import AgentListInput, SessionRef, WireInventory, agent_family
 
 HOST = "mh-0123456789abcdef0123456789abcdef"
 
@@ -31,7 +31,10 @@ def inventory() -> dict:
             "label": "Antigravity",
             "provider": "Antigravity",
             "interfaces": ["native"],
-            "unavailable": {"managed": "settings_missing"},
+            "unavailable": {
+                "managed": "settings_missing",
+                "future-mode": "future_reason",
+            },
             "nativeAssignment": True,
         },
         {
@@ -134,6 +137,8 @@ class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
                 source_conversation_id="fixture",
                 attachments=Mock(),
             )
+            family = agent_family(controller)
+            self.assertIn("agent.list", {spec.id for spec in family.declarations})
             result = (await controller.list(AgentListInput())).value
         (peer,) = result.peers
         self.assertEqual(
@@ -147,7 +152,11 @@ class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
                 "pending": (),
             },
         )
-        self.assertEqual(peer.profiles[3].unavailable, {"managed": "settings_missing"})
+        self.assertEqual(
+            peer.profiles[3].model_dump()["unavailable"],
+            {"managed": "settings_missing"},
+        )
+        self.assertNotIn("unavailable", peer.profiles[0].model_dump())
         self.assertEqual(peer.profiles[4].label, "Future agent")
         self.assertEqual(
             {s.name: s.open for s in peer.sessions},

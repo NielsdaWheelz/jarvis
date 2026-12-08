@@ -2978,13 +2978,19 @@ class AgentSessionResult(ClosedModel):
     status: TerminalStatus
 
 
+class AgentProfileUnavailable(ClosedModel):
+    native: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    managed: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class AgentProfileResult(ClosedModel):
     key: str
     label: str
     provider: str | None = None
     interfaces: tuple[str, ...]
-    unavailable: dict[str, str] = Field(
-        default_factory=dict, exclude_if=lambda value: not value
+    unavailable: AgentProfileUnavailable = Field(
+        default_factory=AgentProfileUnavailable,
+        exclude_if=lambda value: value.native is None and value.managed is None,
     )
     native_research_cwd: str | None = None
 

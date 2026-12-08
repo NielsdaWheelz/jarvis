@@ -9,7 +9,7 @@ from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime
 from functools import partial
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NewType, Self, cast
 from uuid import UUID
 
 from llm_tools import (
@@ -226,8 +226,14 @@ class _Wire(ClosedModel):
         return value
 
 
+type AccountScope = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+EnrollmentScope = NewType("EnrollmentScope", str)
+HomeScope = NewType("HomeScope", str)
+SubscriberScope = NewType("SubscriberScope", str)
+
+
 class LifecycleAuthority(_Wire):
-    protocol: Literal["lifecycle/2"]
+    protocol: Literal["lifecycle/3"]
     host: AgentMachineId
     enrollment: Annotated[str, Field(pattern=r"^d-[0-9a-f]{32}$")]
     storeIncarnation: CanonicalUuid
@@ -266,9 +272,50 @@ class _ImportedBinding(_Wire):
     birth: str
 
 
+class _Subscriber(_Wire):
+    scope: SubscriberScope = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class _SubscriberAccount(_Wire):
+    kind: Literal["subscriber"]
+    value: _Subscriber
+
+
+class _Empty(_Wire):
+    pass
+
+
+class _UnverifiedSubscriber(_Wire):
+    kind: Literal["unverified"]
+    value: _Empty
+
+
+class _SubscriberObservation(_Subscriber):
+    tier: str = Field(pattern=r"^\S(?:.*\S)?$")
+
+
+class _VerifiedSubscriber(_Wire):
+    kind: Literal["verified"]
+    value: _SubscriberObservation
+
+
+class _OwnerHome(_Wire):
+    homeScope: HomeScope = Field(pattern=r"^[0-9a-f]{64}$")
+    observed: Annotated[
+        _UnverifiedSubscriber | _VerifiedSubscriber, Field(discriminator="kind")
+    ]
+
+
+class _OwnerHomeAccount(_Wire):
+    kind: Literal["ownerHome"]
+    value: _OwnerHome
+
+
 class _ManagedBinding(_Wire):
     conversation: CanonicalUuid
-    account: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    account: Annotated[
+        _SubscriberAccount | _OwnerHomeAccount, Field(discriminator="kind")
+    ]
     epoch: CanonicalUuid
 
 
@@ -1238,6 +1285,12 @@ class AgentTerminal(_Wire):
         ref = self.address
         if self.terminalHandle != ref.handle():
             raise ValueError("session handle differs from its reference")
+        if any(
+            isinstance(target.binding, _ManagedLive)
+            and target.binding.value.conversation != str(ref.conversationId)
+            for target in self.liveTargets
+        ):
+            raise ValueError("inventory live reference names another conversation")
         match self.open:
             case _ManagedOpen(target=target) | _DirectOpen(target=target):
                 if (
@@ -1300,6 +1353,48 @@ class WireFailure(_Wire):
         return self
 
 
+class _AllowedDirectories(_Wire):
+    kind: Literal["allowed"]
+    value: _Empty
+
+
+class _DirectoryRefusal(_Wire):
+    reason: Literal["native_interface", "provider_unqualified"]
+
+
+class _UnavailableDirectories(_Wire):
+    kind: Literal["unavailable"]
+    value: _DirectoryRefusal
+
+
+class _AccessLevels(_Wire):
+    levels: tuple[str, ...] = Field(min_length=1, max_length=4)
+
+    @field_validator("levels")
+    @classmethod
+    def available_prefix(cls, levels: tuple[str, ...]) -> tuple[str, ...]:
+        if (
+            levels
+            != ("Supervised", "Auto-accept edits", "Auto", "Full access")[: len(levels)]
+        ):
+            raise ValueError("invalid launch access levels")
+        return levels
+
+
+class _SelectableAccess(_Wire):
+    kind: Literal["selectable"]
+    value: _AccessLevels
+
+
+class _FixedPolicy(_Wire):
+    policy: Literal["provider_settings", "sandboxed_review"]
+
+
+class _FixedAccess(_Wire):
+    kind: Literal["fixed"]
+    value: _FixedPolicy
+
+
 class Profile(_Wire):
     # Surface and provider are independent. Values this reader does not know are
     # reported and grant nothing.
@@ -1307,9 +1402,35 @@ class Profile(_Wire):
     label: str = Field(min_length=1)
     interfaces: tuple[str, ...]
     provider: str | None = Field(default=None, min_length=1)
-    accountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    accountScope: EnrollmentScope | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$"
+    )
     # This can name a human-managed login home without attesting a subscriber.
-    managedAccountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    managedAccountScope: AccountScope | None = None
+    placements: (
+        dict[
+            Literal["native", "managed"],
+            tuple[Literal["folder", "scratch", "worktree"], ...],
+        ]
+        | None
+    ) = None
+    extraDirectories: (
+        dict[
+            Literal["native", "managed"],
+            Annotated[
+                _AllowedDirectories | _UnavailableDirectories,
+                Field(discriminator="kind"),
+            ],
+        ]
+        | None
+    ) = None
+    access: (
+        dict[
+            Literal["native", "managed"],
+            Annotated[_SelectableAccess | _FixedAccess, Field(discriminator="kind")],
+        ]
+        | None
+    ) = None
     unavailable: dict[str, Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]] = (
         Field(default_factory=dict)
     )
@@ -1399,16 +1520,21 @@ class Peer(_Wire):
             self.profiles
         ):
             raise ValueError("peer inventory repeats a profile")
-        if self.sessions is not None and any(
-            s.address.machine != self.machine for s in self.sessions
-        ):
-            raise ValueError("peer inventory names another execution host")
         if (self.current is None) != (self.lifecycleAuthority is None):
             raise ValueError("incomplete lifecycle observation")
-        if self.lifecycleAuthority is not None and (
-            not self.ok or self.lifecycleAuthority.host != self.machine
-        ):
+        authority = self.lifecycleAuthority
+        if authority is not None and (not self.ok or authority.host != self.machine):
             raise ValueError("lifecycle authority belongs to another host")
+        for session in self.sessions or ():
+            if session.address.machine != self.machine or any(
+                target.address.host != self.machine
+                or authority is None
+                or target.address.enrollment != authority.enrollment
+                for target in session.liveTargets
+            ):
+                raise ValueError(
+                    "peer inventory names another execution host or enrollment"
+                )
         return self
 
 
@@ -2592,6 +2718,8 @@ class WireManagedLaunch(_Wire):
                 or self.interface != "native"
                 or (
                     binding.value.session != self.target.identityToken
+                    or binding.value.server + "." + self.target.tmuxId[1:]
+                    != self.target.identityToken
                     or binding.value.pane != self.target.paneId
                     or str(binding.value.generation) != generation
                 )
@@ -2611,6 +2739,31 @@ class WireManagedLaunch(_Wire):
         return _CloseRef.model_validate_json(
             urlsafe_b64decode(self.ref + "===")
         ).handle()
+
+    def matches_launch(
+        self,
+        key: str,
+        placement: AgentPlacement,
+        expected_account: str | None = None,
+    ) -> bool:
+        if self.launchId != key or self.machine != placement.machine_id:
+            return False
+        if self.live is None:
+            return True
+        authority = placement.lifecycle
+        if (
+            authority is not None
+            and self.live.address.enrollment != authority.enrollment
+        ):
+            return False
+        binding = self.live.binding
+        return not isinstance(binding, _ManagedLive) or (
+            isinstance(binding.value.account, _SubscriberAccount)
+            and (
+                expected_account is None
+                or binding.value.account.value.scope == expected_account
+            )
+        )
 
 
 class NativeAcceptedInput(_Wire):

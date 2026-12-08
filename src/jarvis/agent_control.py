@@ -1705,6 +1705,7 @@ class AgentController:
                 argv += ["--" + flag, item]
         result: WireStartResult | WireFailure
         launch_id = self._effect_id(context)
+        expected_account = None
         if value.trustActionId is not None:
             grant = await self._actions.get(
                 value.trustActionId, source_conversation_id=self.source_conversation_id
@@ -1730,7 +1731,8 @@ class AgentController:
                 self._failure(refusal)
             if value.cwd is None:
                 argv += ["--cwd", consent.target.cwd]
-            argv += ["--expected-account", consent.target.account]
+            expected_account = consent.target.account
+            argv += ["--expected-account", expected_account]
             if consent.target.scope == "session":
                 launch_id = consent.decisionId
         scoped_launch = stored.agent_placement.observe_operation(launch_id)
@@ -1760,19 +1762,15 @@ class AgentController:
                 ],
                 WireManagedLaunch,
             )
-            if (
-                isinstance(recovered, WireManagedLaunch)
-                and recovered.launchId == scoped_launch
-                and recovered.machine == machine_id
+            if isinstance(recovered, WireManagedLaunch) and recovered.matches_launch(
+                scoped_launch, stored.agent_placement, expected_account
             ):
                 observed = recovered
         if isinstance(observed, WireFailure):
             result = observed
-        elif (
-            observed.launchId != scoped_launch
-            or observed.machine != machine_id
-            or observed.interface != (value.interface or "managed")
-        ):
+        elif not observed.matches_launch(
+            scoped_launch, stored.agent_placement, expected_account
+        ) or observed.interface != (value.interface or "managed"):
             raise AgentOutcomeUnknown(
                 "launch receipt changed its action id or destination"
             )

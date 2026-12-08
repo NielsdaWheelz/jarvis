@@ -534,8 +534,7 @@ class Delegations:
                     )
                     return
             elif (
-                receipt.launchId != scoped_launch
-                or receipt.machine != placement.machine_id
+                not receipt.matches_launch(scoped_launch, placement)
                 or receipt.nativeInput.inputId != job_id
             ):
                 await finish(JobOutcome(state="unknown", reason="native_birth_unbound"))
@@ -669,8 +668,7 @@ class Delegations:
                     return
                 if isinstance(observed, WireNativeLaunch):
                     if (
-                        observed.launchId != scoped_launch
-                        or observed.machine != placement.machine_id
+                        not observed.matches_launch(scoped_launch, placement)
                         or observed.ref != terminal.terminal
                         or observed.handle != terminal.live
                         or observed.assignment != value.assignment
@@ -756,11 +754,11 @@ class Delegations:
                     return WireFailure(
                         code="original_launch_scope_unavailable", dispatch="unknown"
                     )
-            elif (
-                receipt.interface == "managed"
-                and receipt.launchId == scoped_launch
-                and receipt.machine == placement.machine_id
+            elif receipt.interface != "managed" or not receipt.matches_launch(
+                scoped_launch, placement
             ):
+                return WireFailure(code="protocol_error", dispatch="unknown")
+            else:
                 if receipt.state == "refused":
                     code = (
                         "additional_directory_trust_required"

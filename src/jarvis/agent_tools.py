@@ -196,6 +196,9 @@ def _machine_name(value: str) -> str:
 type AgentLabel = Annotated[str, Field(min_length=1), AfterValidator(_machine_name)]
 type AgentMachineId = Annotated[str, Field(pattern=r"^mh-[0-9a-f]{32}$")]
 type AgentHandle = Annotated[str, Field(pattern=r"^t-[0-9a-f]{16}$")]
+type LiveReference = Annotated[
+    str, Field(pattern=r"^s2\.[A-Za-z0-9_-]+$", max_length=4096)
+]
 type AgentName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
 TASK_REFERENCES_CAPABILITY = "review-task-references/1"
 THREAD_REFERENCES_CAPABILITY = "review-thread-references/1"
@@ -221,6 +224,79 @@ class _Wire(ClosedModel):
                 raise ValueError("skid wire fields distinguish absence from null")
             return fields
         return value
+
+
+class LifecycleAuthority(_Wire):
+    protocol: Literal["lifecycle/2"]
+    host: AgentMachineId
+    enrollment: Annotated[str, Field(pattern=r"^d-[0-9a-f]{32}$")]
+    storeIncarnation: CanonicalUuid
+
+
+class LifecycleRevision(_Wire):
+    epoch: CanonicalUuid
+    revision: int = Field(ge=0, strict=True)
+
+
+class LifecycleOperation(_Wire):
+    storeIncarnation: CanonicalUuid
+    id: CanonicalUuid
+
+    def key(self) -> str:
+        return f"{self.storeIncarnation}.{self.id}"
+
+
+class _LiveAddress(_Wire):
+    enrollment: Annotated[str, Field(pattern=r"^d-[0-9a-f]{32}$")]
+    host: AgentMachineId
+    instance: CanonicalUuid
+
+
+class _OwnedBinding(_Wire):
+    server: str
+    session: str
+    pane: str
+    generation: CanonicalUuid
+
+
+class _ImportedBinding(_Wire):
+    server: str
+    session: str
+    pane: str
+    birth: str
+
+
+class _ManagedBinding(_Wire):
+    conversation: CanonicalUuid
+    account: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    epoch: CanonicalUuid
+
+
+class _OwnedLive(_Wire):
+    kind: Literal["owned"]
+    value: _OwnedBinding
+
+
+class _ImportedLive(_Wire):
+    kind: Literal["imported"]
+    value: _ImportedBinding
+
+
+class _ManagedLive(_Wire):
+    kind: Literal["managed"]
+    value: _ManagedBinding
+
+
+class LiveTarget(_Wire):
+    address: _LiveAddress
+    binding: Annotated[
+        _OwnedLive | _ImportedLive | _ManagedLive, Field(discriminator="kind")
+    ]
+
+
+class _LiveReferenceDocument(_Wire):
+    kind: Literal["live"]
+    value: LiveTarget
 
 
 class AgentTarget(ClosedModel):
@@ -1134,6 +1210,7 @@ class AgentTerminal(_Wire):
     nameMode: Literal["automatic", "manual"]
     terminalHandle: AgentHandle
     ref: AgentReference
+    liveTargets: tuple[LiveTarget, ...] = Field(default=(), exclude=True)
     attachedClients: int = Field(ge=0, strict=True)
     cwd: str | None = None
     activeCommand: str | None = None
@@ -1143,7 +1220,7 @@ class AgentTerminal(_Wire):
     execution: Execution | None = None
     group: str | None = None
     parent: SessionRef | None = None
-    parentRevision: str | None = Field(default=None, pattern=r"^(base|[0-9a-f]{32})$")
+    parentRevision: str | None = Field(default=None, min_length=1, max_length=256)
     parentUnresolved: bool | None = Field(default=None, strict=True)
 
     @model_validator(mode="after")
@@ -1307,11 +1384,13 @@ class Peer(_Wire):
     profiles: tuple[Profile, ...] | None = None
     sessions: tuple[AgentTerminal, ...] | None = None
     recovery: Recovery | None = None
+    current: LifecycleRevision | None = None
+    lifecycleAuthority: LifecycleAuthority | None = None
     error: WireFailure | None = None
 
     @model_validator(mode="after")
     def observed_or_error(self) -> Peer:
-        fields = (self.profiles, self.sessions, self.observedAt, self.recovery)
+        fields = (self.profiles, self.sessions, self.observedAt)
         if (self.error is None) != self.ok or any(
             (field is not None) != self.ok for field in fields
         ):
@@ -1324,6 +1403,12 @@ class Peer(_Wire):
             s.address.machine != self.machine for s in self.sessions
         ):
             raise ValueError("peer inventory names another execution host")
+        if (self.current is None) != (self.lifecycleAuthority is None):
+            raise ValueError("incomplete lifecycle observation")
+        if self.lifecycleAuthority is not None and (
+            not self.ok or self.lifecycleAuthority.host != self.machine
+        ):
+            raise ValueError("lifecycle authority belongs to another host")
         return self
 
 
@@ -1333,7 +1418,9 @@ class WireInventory(_Wire):
 
     @model_validator(mode="after")
     def partial_matches(self) -> WireInventory:
-        if self.partial != any(not item.ok for item in self.peers):
+        if self.partial != any(
+            not item.ok or item.terminalUnavailable for item in self.peers
+        ):
             raise ValueError("inventory partial flag is inconsistent")
         if len({peer.label for peer in self.peers}) != len(self.peers) or len(
             {peer.machine for peer in self.peers}
@@ -2430,7 +2517,9 @@ class WireManagedView(AgentManagedView, _Wire):
 class WireManagedLaunch(_Wire):
     interface: Literal["native", "managed"]
     open: SessionOpen | None = None
-    launchId: UUID
+    launchId: str
+    operation: LifecycleOperation
+    live: LiveTarget | None = None
     machine: AgentMachineId
     state: Literal["created", "reattached", "refused", "claimed", "unknown"]
     reason: str | None = None
@@ -2441,12 +2530,14 @@ class WireManagedLaunch(_Wire):
     target: _ManagedPane | None = None
     terminal: _ManagedPane | None = None
     inspectionRef: AgentReference | None = None
-    handle: AgentHandle | None = None
+    handle: LiveReference | None = None
     ref: AgentReference | None = None
     admissionFailure: WireFailure | None = None
 
     @model_validator(mode="after")
     def captured(self) -> WireManagedLaunch:
+        if self.launchId != self.operation.key():
+            raise ValueError("launch key changed")
         if self.attention is not None and (
             self.state != "refused" or self.reason != self.attention.reason
         ):
@@ -2459,7 +2550,12 @@ class WireManagedLaunch(_Wire):
             ):
                 raise ValueError("managed launch has inconsistent inspection terminal")
         if self.state in {"created", "reattached"}:
-            if self.target is None or self.handle is None or self.ref is None:
+            if (
+                self.target is None
+                or self.handle is None
+                or self.ref is None
+                or self.live is None
+            ):
                 raise ValueError("launch omits the captured session")
             generation = None
             if self.interface == "managed":
@@ -2477,14 +2573,44 @@ class WireManagedLaunch(_Wire):
                 generation = self.open.generation
             if self.ref != self.target.reference(self.machine, generation):
                 raise ValueError("launch differs from its exact capture")
-            captured = _CloseRef.model_validate_json(
-                urlsafe_b64decode(self.ref + "===")
+            captured = _LiveReferenceDocument.model_validate_json(
+                urlsafe_b64decode(self.handle[3:] + "===")
             )
-            if captured.handle() != self.handle:
-                raise ValueError("launch handle differs from its capture")
-        elif self.target is not None or self.handle is not None or self.ref is not None:
+            if (
+                captured.value != self.live
+                or captured.value.address.host != self.machine
+            ):
+                raise ValueError("launch live target differs from its capture")
+            binding = captured.value.binding
+            if isinstance(binding, _ManagedLive):
+                if self.interface != "managed" or binding.value.conversation != str(
+                    self.target.conversationId
+                ):
+                    raise ValueError("managed lifecycle target differs from its launch")
+            elif (
+                not isinstance(binding, _OwnedLive)
+                or self.interface != "native"
+                or (
+                    binding.value.session != self.target.identityToken
+                    or binding.value.pane != self.target.paneId
+                    or str(binding.value.generation) != generation
+                )
+            ):
+                raise ValueError("native lifecycle target differs from its launch")
+        elif (
+            self.target is not None
+            or self.handle is not None
+            or self.ref is not None
+            or self.live is not None
+        ):
             raise ValueError("managed launch has inconsistent capture")
         return self
+
+    def terminal_handle(self) -> str:
+        assert self.ref is not None
+        return _CloseRef.model_validate_json(
+            urlsafe_b64decode(self.ref + "===")
+        ).handle()
 
 
 class NativeAcceptedInput(_Wire):
@@ -2950,9 +3076,30 @@ class NativeResearchGrant(ClosedModel):
 class AgentPlacement(ClosedModel):
     machine: AgentLabel
     machine_id: AgentMachineId
+    lifecycle: LifecycleAuthority | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
+
     native_research: NativeResearchGrant | None = Field(
         default=None, exclude_if=lambda x: x is None
     )
+
+    def observe_operation(self, identifier: UUID) -> str:
+        if self.lifecycle is not None:
+            namespace = self.lifecycle.storeIncarnation
+        else:
+            # The converter archives predecessor launches under this namespace.
+            namespace = str(
+                UUID(
+                    bytes=hashlib.sha256(
+                        (
+                            "skid workflow predecessor lifecycle namespace\0"
+                            + self.machine_id
+                        ).encode()
+                    ).digest()[:16]
+                )
+            )
+        return LifecycleOperation(storeIncarnation=namespace, id=str(identifier)).key()
 
     @property
     def native_account(self) -> str | None:
@@ -3191,6 +3338,7 @@ type JobDisposition = Literal["answered", "failed", "interrupted", "unknown"]
 class JobTerminal(ClosedModel):
     terminal: AgentReference
     handle: AgentHandle
+    live: LiveReference | None = Field(default=None, exclude_if=lambda x: x is None)
 
 
 JOB_ANSWER_BYTES = 16 * 1024 * 1024

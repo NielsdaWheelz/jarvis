@@ -16,6 +16,7 @@ from jarvis.agent_tools import (
     AgentDelegateInput,
     AgentDelegateReceipt,
     AgentMachineId,
+    AgentPlacement,
     AgentTarget,
     JobOutcome,
     JobTerminal,
@@ -240,12 +241,15 @@ class Delegations:
                     and view.code == "conversation_unavailable"
                     and original_launch_id is not None
                 ):
+                    prior_operation = prior.agent_placement.observe_operation(
+                        original_launch_id
+                    )
                     reopened = await self._launch_terminal(
-                        machine_id,
+                        stored.agent_placement,
                         uuid5(stored.id, "skid managed launch"),
                         [
                             "--resume-from",
-                            str(original_launch_id),
+                            prior_operation,
                             "--conversation",
                             conversation.model_dump_json(),
                         ],
@@ -275,7 +279,11 @@ class Delegations:
                     if value is not None:
                         flags += [flag, value]
                 opened = await self._launch_terminal(
-                    machine_id, original_launch_id, flags, first_launch, cancellation
+                    stored.agent_placement,
+                    original_launch_id,
+                    flags,
+                    first_launch,
+                    cancellation,
                 )
                 if opened is None:
                     return
@@ -310,7 +318,7 @@ class Delegations:
         command = [
             "send",
             "--ref",
-            terminal.terminal,
+            terminal.live or terminal.terminal,
             "--id",
             str(stored.id),
             "--conversation",
@@ -444,7 +452,6 @@ class Delegations:
 
         placement = stored.agent_placement
         job_id = str(stored.id)
-        address = ["--machine-id", placement.machine_id, "--assignment-id", job_id]
         launch_id = UUID(
             bytes=hashlib.sha256(
                 ("skid workflow native assignment\0" + job_id).encode()
@@ -460,6 +467,18 @@ class Delegations:
                 source_conversation_id=self._scope,
             )
             on_event()
+
+        scoped_launch = placement.observe_operation(launch_id)
+        if placement.lifecycle is None:
+            submit = False
+        address = [
+            "--machine-id",
+            placement.machine_id,
+            "--assignment-id",
+            job_id,
+            "--id",
+            scoped_launch,
+        ]
 
         grant = placement.native_research
         assert grant is not None and request.profile and request.cwd
@@ -509,13 +528,13 @@ class Delegations:
                 if receipt.code == "native_protocol_invalid":
                     await finish(JobOutcome(state="unknown", reason=receipt.code))
                     return
-                if not submit and receipt.code == "AgentLaunchNotFound":
+                if not submit and receipt.code == "OperationUnobserved":
                     await finish(
                         JobOutcome(state="unknown", reason="native_claim_unobserved")
                     )
                     return
             elif (
-                receipt.launchId != launch_id
+                receipt.launchId != scoped_launch
                 or receipt.machine != placement.machine_id
                 or receipt.nativeInput.inputId != job_id
             ):
@@ -537,7 +556,11 @@ class Delegations:
                 return
             elif receipt.state in {"created", "reattached"}:
                 assert receipt.ref is not None and receipt.handle is not None
-                terminal = JobTerminal(terminal=receipt.ref, handle=receipt.handle)
+                terminal = JobTerminal(
+                    terminal=receipt.ref,
+                    handle=receipt.terminal_handle(),
+                    live=receipt.handle,
+                )
                 if await self._actions.record_native_terminal(
                     stored.id,
                     terminal,
@@ -646,10 +669,10 @@ class Delegations:
                     return
                 if isinstance(observed, WireNativeLaunch):
                     if (
-                        observed.launchId != launch_id
+                        observed.launchId != scoped_launch
                         or observed.machine != placement.machine_id
                         or observed.ref != terminal.terminal
-                        or observed.handle != terminal.handle
+                        or observed.handle != terminal.live
                         or observed.assignment != value.assignment
                         or not await self._actions.record_native_terminal(
                             stored.id,
@@ -694,7 +717,7 @@ class Delegations:
 
     async def _launch_terminal(
         self,
-        machine_id: AgentMachineId,
+        placement: AgentPlacement,
         launch_id: UUID,
         flags: list[str],
         submit: bool,
@@ -702,7 +725,10 @@ class Delegations:
     ) -> JobTerminal | WireFailure | None:
         from jarvis.agent_control import AgentOutcomeUnknown
 
-        launch = ["start", "--machine-id", machine_id, "--id", str(launch_id)]
+        scoped_launch = placement.observe_operation(launch_id)
+        if placement.lifecycle is None:
+            submit = False
+        launch = ["start", "--machine-id", placement.machine_id, "--id", scoped_launch]
         delay = 1.0
         while not cancellation.cancelled:
             try:
@@ -723,10 +749,17 @@ class Delegations:
             if isinstance(receipt, WireFailure):
                 if submit and receipt.dispatch == "not_sent":
                     return receipt
+                if (
+                    placement.lifecycle is None
+                    and receipt.code == "OperationUnobserved"
+                ):
+                    return WireFailure(
+                        code="original_launch_scope_unavailable", dispatch="unknown"
+                    )
             elif (
                 receipt.interface == "managed"
-                and receipt.launchId == launch_id
-                and receipt.machine == machine_id
+                and receipt.launchId == scoped_launch
+                and receipt.machine == placement.machine_id
             ):
                 if receipt.state == "refused":
                     code = (
@@ -740,7 +773,11 @@ class Delegations:
                     and receipt.handle is not None
                     and receipt.admissionFailure is None
                 ):
-                    return JobTerminal(terminal=receipt.ref, handle=receipt.handle)
+                    return JobTerminal(
+                        terminal=receipt.ref,
+                        handle=receipt.terminal_handle(),
+                        live=receipt.handle,
+                    )
             submit = False
             await _until_stopped(asyncio.sleep(delay), cancellation)
             delay = min(delay * 2, 30.0)
@@ -755,7 +792,10 @@ class Delegations:
         delay = 1.0
         while not cancellation.cancelled:
             observed = await _until_stopped(
-                self._skid.call(["info", "--ref", terminal.terminal], ObservedSession),
+                self._skid.call(
+                    ["info", "--ref", terminal.live or terminal.terminal],
+                    ObservedSession,
+                ),
                 cancellation,
             )
             if observed is None:

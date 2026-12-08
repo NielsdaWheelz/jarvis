@@ -106,6 +106,7 @@ from jarvis.agent_tools import (
     AgentWriteResult,
     AgentWriteTarget,
     ConversationLifecycle,
+    LifecycleAuthority,
     NativeResearchGrant,
     NativeResultRead,
     ObservedSession,
@@ -992,13 +993,20 @@ class AgentController:
                 return AgentError(
                     code="machine_unavailable", dispatch="not_sent", machine=machine
                 )
+            authority = peers[0].lifecycleAuthority
+            if authority is None:
+                return AgentError(
+                    code="host_scope_unavailable", dispatch="not_sent", machine=machine
+                )
             profiles = [p for p in peers[0].profiles if p.key == profile]
             if len(profiles) == 1:
                 selected = profiles[0]
                 if interface in selected.usable_interfaces and (
                     interface == "managed" or fresh_assignment is None
                 ):
-                    return matches[0]
+                    return AgentPlacement(
+                        machine=machine, machine_id=authority.host, lifecycle=authority
+                    )
                 if (
                     fresh_assignment is not None
                     and interface == "native"
@@ -1048,6 +1056,7 @@ class AgentController:
                             machine=machine,
                             machine_id=grant.machine_id,
                             native_research=grant,
+                            lifecycle=authority,
                         )
                     return AgentError(
                         code=refusal, dispatch="not_sent", machine=machine
@@ -1724,12 +1733,18 @@ class AgentController:
             argv += ["--expected-account", consent.target.account]
             if consent.target.scope == "session":
                 launch_id = consent.decisionId
-        try:
-            observed = await self.call(
-                [*argv, "--id", str(launch_id)], WireManagedLaunch, write=True
+        scoped_launch = stored.agent_placement.observe_operation(launch_id)
+        if stored.agent_placement.lifecycle is None:
+            observed = WireFailure(
+                code="original_launch_scope_unavailable", dispatch="unknown"
             )
-        except AgentOutcomeUnknown:
-            observed = WireFailure(code="unavailable", dispatch="unknown")
+        else:
+            try:
+                observed = await self.call(
+                    [*argv, "--id", scoped_launch], WireManagedLaunch, write=True
+                )
+            except AgentOutcomeUnknown:
+                observed = WireFailure(code="unavailable", dispatch="unknown")
         if (isinstance(observed, WireFailure) and observed.dispatch == "unknown") or (
             isinstance(observed, WireManagedLaunch)
             and observed.state in {"claimed", "unknown"}
@@ -1740,21 +1755,21 @@ class AgentController:
                     "--machine-id",
                     machine_id,
                     "--id",
-                    str(launch_id),
+                    scoped_launch,
                     "--observe",
                 ],
                 WireManagedLaunch,
             )
             if (
                 isinstance(recovered, WireManagedLaunch)
-                and recovered.launchId == launch_id
+                and recovered.launchId == scoped_launch
                 and recovered.machine == machine_id
             ):
                 observed = recovered
         if isinstance(observed, WireFailure):
             result = observed
         elif (
-            observed.launchId != launch_id
+            observed.launchId != scoped_launch
             or observed.machine != machine_id
             or observed.interface != (value.interface or "managed")
         ):
@@ -1770,7 +1785,9 @@ class AgentController:
             }
             if observed.ref is not None and observed.handle is not None:
                 projection.update(
-                    creation="created", target=observed.ref, handle=observed.handle
+                    creation="created",
+                    target=observed.ref,
+                    handle=observed.terminal_handle(),
                 )
             elif observed.state == "refused":
                 projection.update(
@@ -1785,6 +1802,23 @@ class AgentController:
         )
         assert isinstance(projected, AgentStartResult)
         return HandlerSuccess(projected, actual_attempts=1)
+
+    async def refresh_launch_scope(
+        self, placement: AgentPlacement
+    ) -> AgentPlacement | AgentError:
+        authority = await self.call(
+            ["capabilities", "--machine-id", placement.machine_id],
+            LifecycleAuthority,
+        )
+        if isinstance(authority, WireFailure):
+            return AgentError(code=authority.code, dispatch="not_sent")
+        if (
+            authority.host != placement.machine_id
+            or placement.lifecycle is None
+            or authority.enrollment != placement.lifecycle.enrollment
+        ):
+            return AgentError(code="host_scope_unavailable", dispatch="not_sent")
+        return placement.model_copy(update={"lifecycle": authority})
 
     async def trust_inspect(
         self, value: AgentTrustInspectInput, context: ExecutionContext | None = None

@@ -1052,11 +1052,13 @@ class ActionStore:
                 connection, job_id, expected_scope=source_conversation_id
             )
             state = delegation_state(stored)
+            retained = state.terminal
             if (
                 stored.agent_placement.native_account is None
                 or state.submission == "unentered"
                 or state.outcome is not None
-                or state.terminal not in (None, terminal)
+                or retained
+                not in (None, terminal, terminal.model_copy(update={"live": None}))
             ):
                 return False
             if accepted is not None and (
@@ -1068,7 +1070,7 @@ class ActionStore:
                 or state.native_input not in (None, accepted)
             ):
                 return False
-            if state.terminal is None or (
+            if retained != terminal or (
                 accepted is not None and state.native_input is None
             ):
                 recorded = state.model_copy(

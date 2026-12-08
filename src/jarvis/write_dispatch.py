@@ -399,6 +399,8 @@ class WriteToolDispatcher:
                 capture = None if prior is None else followup_placement(prior)
                 if capture is None:
                     capture = AgentError(code="job_not_found", dispatch="not_sent")
+                else:
+                    capture = await self._agents.refresh_launch_scope(capture)
             else:
                 assert payload.machine is not None
                 capture = await self._agents.resolve_machine(

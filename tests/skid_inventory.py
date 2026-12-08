@@ -1,0 +1,166 @@
+import json
+import tempfile
+import unittest
+from base64 import urlsafe_b64encode
+from pathlib import Path
+from unittest.mock import Mock
+
+from jarvis.agent_control import AgentController, decode_agent_reply
+from jarvis.agent_tools import AgentListInput, SessionRef, WireInventory
+
+HOST = "mh-0123456789abcdef0123456789abcdef"
+
+
+def inventory() -> dict:
+    profiles = [
+        {"key": "shell", "label": "Shell", "interfaces": ["native"]},
+        {
+            "key": "codex",
+            "label": "Codex",
+            "provider": "Codex",
+            "interfaces": ["native", "managed", "future-mode"],
+        },
+        {
+            "key": "claude",
+            "label": "Claude",
+            "provider": "Claude",
+            "interfaces": ["managed"],
+        },
+        {
+            "key": "agy",
+            "label": "Antigravity",
+            "provider": "Antigravity",
+            "interfaces": ["native"],
+            "unavailable": {"managed": "settings_missing"},
+            "nativeAssignment": True,
+        },
+        {
+            "key": "future",
+            "label": "Future agent",
+            "provider": "Fictional",
+            "interfaces": ["native", "managed"],
+        },
+        {
+            "key": "pending",
+            "label": "Pending enrollment",
+            "provider": "Antigravity",
+            "interfaces": [],
+        },
+    ]
+    sessions = []
+    for name, opened, provider in (
+        ("shell", {"kind": "external"}, None),
+        ("codex", {"kind": "managed"}, "Codex"),
+        ("future", {"kind": "managed"}, "Fictional"),
+        (
+            "future surface",
+            {"kind": "future-surface", "sourceId": "readable-extension"},
+            None,
+        ),
+    ):
+        index = len(sessions) + 1
+        if opened["kind"] == "managed":
+            target = {
+                "conversationId": f"5e0e4f92-3d34-43b8-a7a4-a0f25709654{index}",
+                "tmuxId": "",
+                "identityToken": "",
+                "paneId": "",
+            }
+            opened["target"] = target
+        else:
+            target = {
+                "tmuxId": f"${index}",
+                "identityToken": f"lifetime-{index}",
+                "paneId": f"%{index}",
+            }
+        ref = {"machine": HOST, **target}
+        lifetime = SessionRef.model_validate(
+            {k: v for k, v in ref.items() if k != "paneId"}
+        )
+        row = {
+            "name": name,
+            "nameMode": "automatic",
+            "open": opened,
+            "activePaneId": target["paneId"],
+            "ref": urlsafe_b64encode(json.dumps(ref).encode()).decode().rstrip("="),
+            "terminalHandle": lifetime.handle(),
+            "attachedClients": 0,
+            "terminalStatus": {
+                "source": "terminal",
+                "reason": "recognized",
+                "activity": "idle",
+                "interaction": "none",
+            },
+        }
+        if provider is not None:
+            row["agent"] = {
+                "provider": provider,
+                "profile": name,
+                "pid": index,
+                "startIdentity": "10",
+            }
+        sessions.append(row)
+    return {
+        "ok": True,
+        "result": {
+            "partial": False,
+            "peers": [
+                {
+                    "label": "fixture",
+                    "machine": HOST,
+                    "ok": True,
+                    "observedAt": "2026-12-07T20:00:00Z",
+                    "recovery": {"state": "tracking"},
+                    "profiles": profiles,
+                    "sessions": sessions,
+                }
+            ],
+        },
+    }
+
+
+class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_inventory_preserves_rows_and_filters_actions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "fixture.json").write_text(json.dumps(inventory()))
+            cli = root / "skid"
+            cli.write_text('#!/bin/sh\ncat "$(dirname "$0")/fixture.json"\n')
+            cli.chmod(0o700)
+            controller = AgentController(
+                cli_path=cli,
+                state_directory=root,
+                actions=Mock(),
+                source_conversation_id="fixture",
+                attachments=Mock(),
+            )
+            result = (await controller.list(AgentListInput())).value
+        (peer,) = result.peers
+        self.assertEqual(
+            {p.key: p.interfaces for p in peer.profiles},
+            {
+                "shell": ("native",),
+                "codex": ("native", "managed"),
+                "claude": ("managed",),
+                "agy": ("native",),
+                "future": (),
+                "pending": (),
+            },
+        )
+        self.assertEqual(peer.profiles[3].unavailable, {"managed": "settings_missing"})
+        self.assertEqual(peer.profiles[4].label, "Future agent")
+        self.assertEqual(
+            {s.name: s.open for s in peer.sessions},
+            {
+                "shell": "external",
+                "codex": "managed",
+                "future": "unsupported",
+                "future surface": "unsupported",
+            },
+        )
+
+    def test_unknown_provider_with_mismatched_target_is_invalid(self) -> None:
+        payload = inventory()
+        payload["result"]["peers"][0]["sessions"][2]["open"]["target"]["paneId"] = "%9"
+        with self.assertRaisesRegex(ValueError, "session open names another pane"):
+            decode_agent_reply(json.dumps(payload).encode(), WireInventory)

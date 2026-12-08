@@ -1095,10 +1095,11 @@ class _ChoosePaneOpen(_Wire):
 class _UnsupportedOpen(BaseModel):
     # A descriptor this reader does not know stays visible and grants nothing.
     model_config = ConfigDict(extra="allow", frozen=True)
-    kind: str
+    kind: str = Field(min_length=1)
 
 
 _OPEN_KINDS = frozenset({"managed", "direct", "terminal", "external", "choosePane"})
+_KNOWN_PROVIDERS = frozenset({"Codex", "Claude", "Antigravity"})
 
 
 def _open_kind(value: object) -> str:
@@ -1157,7 +1158,7 @@ class AgentTerminal(_Wire):
 
     @model_validator(mode="after")
     def opens_this_session(self) -> AgentTerminal:
-        ref = _CloseRef.model_validate_json(urlsafe_b64decode(self.ref + "==="))
+        ref = self.address
         if self.terminalHandle != ref.handle():
             raise ValueError("session handle differs from its reference")
         match self.open:
@@ -1195,7 +1196,13 @@ class AgentTerminal(_Wire):
         return self
 
     @property
+    def address(self) -> _CloseRef:
+        return _CloseRef.model_validate_json(urlsafe_b64decode(self.ref + "==="))
+
+    @property
     def open_kind(self) -> OpenKind:
+        if self.agent is not None and self.agent.provider not in _KNOWN_PROVIDERS:
+            return "unsupported"
         return cast("OpenKind", _open_kind(self.open))
 
 
@@ -1219,13 +1226,25 @@ class WireFailure(_Wire):
 class Profile(_Wire):
     # Surface and provider are independent. Values this reader does not know are
     # reported and grant nothing.
-    key: str
-    label: str
+    key: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    label: str = Field(min_length=1)
     interfaces: tuple[str, ...]
     provider: str | None = Field(default=None, min_length=1)
     accountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     # This can name a human-managed login home without attesting a subscriber.
     managedAccountScope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    unavailable: dict[str, Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]] = (
+        Field(default_factory=dict)
+    )
+    nativeAssignment: StrictBool = False
+
+    @property
+    def usable_interfaces(self) -> tuple[str, ...]:
+        if self.provider is None:
+            return ("native",) if "native" in self.interfaces else ()
+        if self.provider not in _KNOWN_PROVIDERS:
+            return ()
+        return tuple(mode for mode in ("native", "managed") if mode in self.interfaces)
 
 
 class RecoveryFailure(_Wire):
@@ -1297,6 +1316,14 @@ class Peer(_Wire):
             (field is not None) != self.ok for field in fields
         ):
             raise ValueError("peer inventory is inconsistent")
+        if self.profiles is not None and len({p.key for p in self.profiles}) != len(
+            self.profiles
+        ):
+            raise ValueError("peer inventory repeats a profile")
+        if self.sessions is not None and any(
+            s.address.machine != self.machine for s in self.sessions
+        ):
+            raise ValueError("peer inventory names another execution host")
         return self
 
 
@@ -2953,8 +2980,12 @@ class AgentSessionResult(ClosedModel):
 
 class AgentProfileResult(ClosedModel):
     key: str
+    label: str
     provider: str | None = None
     interfaces: tuple[str, ...]
+    unavailable: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     native_research_cwd: str | None = None
 
 

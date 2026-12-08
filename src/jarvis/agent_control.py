@@ -994,27 +994,32 @@ class AgentController:
             profiles = [p for p in peers[0].profiles if p.key == profile]
             if len(profiles) == 1:
                 selected = profiles[0]
-                if interface in selected.interfaces and (
+                if interface in selected.usable_interfaces and (
                     interface == "managed" or fresh_assignment is None
                 ):
                     return matches[0]
                 if (
                     fresh_assignment is not None
                     and interface == "native"
-                    and "native" in selected.interfaces
+                    and "native" in selected.usable_interfaces
                     and selected.provider == "Antigravity"
                 ):
                     grant = self.native_research_grant
-                    if grant is None or (
-                        grant.machine_id,
-                        grant.profile,
-                        grant.account,
-                        grant.cwd,
-                    ) != (
-                        matches[0].machine_id,
-                        selected.key,
-                        selected.accountScope,
-                        fresh_assignment.cwd,
+                    if (
+                        not selected.nativeAssignment
+                        or grant is None
+                        or (
+                            grant.machine_id,
+                            grant.profile,
+                            grant.account,
+                            grant.cwd,
+                        )
+                        != (
+                            matches[0].machine_id,
+                            selected.key,
+                            selected.accountScope,
+                            fresh_assignment.cwd,
+                        )
                     ):
                         return AgentError(
                             code="native_research_not_enrolled",
@@ -1046,6 +1051,8 @@ class AgentController:
                     return AgentError(
                         code=refusal, dispatch="not_sent", machine=machine
                     )
+                if reason := selected.unavailable.get(interface):
+                    return AgentError(code=reason, dispatch="not_sent", machine=machine)
             return AgentError(
                 code="interface_unavailable" if profiles else "profile_unknown",
                 dispatch="not_sent",
@@ -1136,17 +1143,20 @@ class AgentController:
                 profiles=tuple(
                     AgentProfileResult(
                         key=x.key,
+                        label=x.label,
                         provider=x.provider,
                         native_research_cwd=research.cwd
                         if (
                             research is not None
-                            and "native" in x.interfaces
+                            and x.nativeAssignment
+                            and "native" in x.usable_interfaces
                             and x.provider == "Antigravity"
                             and (p.machine, x.key, x.accountScope)
                             == (research.machine_id, research.profile, research.account)
                         )
                         else None,
-                        interfaces=x.interfaces,
+                        interfaces=x.usable_interfaces,
+                        unavailable=x.unavailable,
                     )
                     for x in p.profiles or ()
                 ),

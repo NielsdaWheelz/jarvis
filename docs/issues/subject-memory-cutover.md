@@ -52,6 +52,9 @@ the actual verifier passed through original part 128 at 06:58 utc. the worker re
 
 after the restart, several qualification files disappeared from their recorded paths, including the original dump, the local rebuild launcher, and earlier test receipts. the running and predecessor docker volumes remained present. the live rebuild continued writing progress. `~/.local/state/jarvis-active-cutover-20261209/` holds a new `checkpoint-0044-jarvis.dump`, the exact `memory.declaration`, and an independent `original-donor-0043-jarvis.dump` from the stopped earlier rehearsal. both archives passed checksum and full traversal checks. the donor's eight original-table digests match the live 0044 copy. it provides a backup of the originals and cannot serve as an install or resume input. earlier timing and verification results above describe checks completed before the files disappeared.
 
+
+`~/.local/state/jarvis-active-cutover-20261209/recovered-qualification/` now holds three inputs matched to their original hashes, the complete authoring payloads for the other three, the exact mixed-http verification output, and the recovered rehearsal driver. all 21 files passed the recovery manifest check. the original wrapper and individual terra run receipts are still missing. this recovery made no provider calls.
+
 ## prior fragment-pairing qualification
 
 cutover held by the owner. the direct replacement measures 604 nonblank, noncomment lines and 50 decision points against 525 and 52 at baseline. the targets remain 105 and 10. this comparison includes the moved candidate and graph helpers. the new scheduling, provenance checks and publication rules add work outside that count. an experimental consolidation saved three tracked lines and moved historical context assembly under the archive lock.

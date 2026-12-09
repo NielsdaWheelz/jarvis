@@ -461,7 +461,7 @@ class MemoryWorker:
                 if cancellation.cancelled:
                     await connection.rollback()
                     return False
-            return copied or not isinstance(answer, _RetryWork) or answer.charge
+            return not isinstance(answer, _RetryWork) or answer.charge
         except asyncio.CancelledError:
             preempted = True
             raise

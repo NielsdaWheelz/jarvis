@@ -1,5 +1,10 @@
 DROP TABLE memory_node;
 
+CREATE INDEX ix_source_record_embedding_inventory ON source_record
+    (id, received_at, (embedding IS NOT NULL))
+    WHERE kind = 'text' AND role IN ('owner', 'assistant', 'peer')
+        AND btrim(text, U&'\0020\0009\000A\000B\000C\000D\001C\001D\001E\001F\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') <> '';
+
 ALTER TABLE memory_state
     DROP CONSTRAINT ck_memory_state_frontiers,
     DROP CONSTRAINT ck_memory_state_progress,

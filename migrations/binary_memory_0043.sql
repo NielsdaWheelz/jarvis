@@ -37,17 +37,31 @@ CREATE TABLE memory_node (
     last_position BIGINT NOT NULL,
     text TEXT NOT NULL,
     match_text TEXT NOT NULL,
+    conversation_id UUID,
+    first_sequence BIGINT,
+    start_slot BIGINT,
+    activity_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    activity_is_receipt BOOLEAN NOT NULL,
     embedding VECTOR(1536),
     embedding_model TEXT,
     CONSTRAINT pk_memory_node PRIMARY KEY (id),
     CONSTRAINT ck_memory_node_shape CHECK (level BETWEEN 0 AND 62 AND first_position >= 0 AND first_position <= last_position AND ((level = 0 AND leaf_position IS NOT NULL AND leaf_position = first_position AND leaf_position = last_position) OR (level > 0 AND leaf_position IS NULL))),
     CONSTRAINT ck_memory_node_text CHECK (length(btrim(text)) > 0 AND octet_length(text) <= 2048 AND octet_length(match_text) <= 2048),
+    CONSTRAINT ck_memory_node_origin CHECK (
+        (conversation_id IS NULL AND first_sequence IS NULL AND start_slot IS NULL)
+        OR (conversation_id IS NOT NULL AND first_sequence IS NOT NULL
+            AND first_sequence >= 0 AND (start_slot IS NULL OR start_slot >= 0))
+    ),
+    CONSTRAINT fk_memory_node_conversation_id_source_conversation
+        FOREIGN KEY (conversation_id) REFERENCES source_conversation (id),
     CONSTRAINT ck_memory_node_embedding_model CHECK ((embedding IS NULL) = (embedding_model IS NULL)),
     CONSTRAINT uq_memory_node_leaf_position UNIQUE (leaf_position),
     CONSTRAINT fk_memory_node_leaf_position_memory_leaf FOREIGN KEY(leaf_position) REFERENCES memory_leaf (position)
 );
 
 CREATE INDEX ix_memory_node_level_id ON memory_node (level, id);
+CREATE UNIQUE INDEX ix_memory_node_block ON memory_node (conversation_id, level, start_slot)
+    WHERE start_slot IS NOT NULL;
 
 CREATE TABLE memory_node_child (
     child_id BIGINT NOT NULL,
@@ -72,6 +86,10 @@ CREATE TABLE memory_compaction_work (
     claim UUID,
     packet JSONB,
     result_node_id BIGINT,
+    start_slot BIGINT,
+    CONSTRAINT ck_memory_compaction_work_start_slot CHECK (
+        start_slot IS NULL OR (kind = 'leaf' AND start_slot >= 0)
+    ),
     CONSTRAINT pk_memory_compaction_work PRIMARY KEY (id),
     CONSTRAINT uq_memory_compaction_work_kind UNIQUE (kind, node_id),
     CONSTRAINT ck_memory_compaction_work_target CHECK ((kind = 'leaf' AND leaf_position IS NOT NULL AND node_id IS NULL) OR (kind IN ('embedding', 'pair') AND leaf_position IS NULL AND node_id IS NOT NULL)),

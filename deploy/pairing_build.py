@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from psycopg import AsyncConnection as CopyConnection
     from sqlalchemy.ext.asyncio import AsyncConnection
 
+PAIRING_SCHEMA = "0043"
 TABLES = (memory_node, memory_node_child, memory_compaction_work)
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,7 +52,7 @@ class ArchiveMoved(RuntimeError):
 class PairingBuild(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    format: Literal["jarvis-binary-pairing.v2"]
+    format: Literal["jarvis-binary-pairing.v3"]
     cutoff: int = Field(ge=0)
     declaration_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     policy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -197,7 +198,7 @@ async def export_build(
             with bundle.open(table.name, "w", force_zip64=True) as entry:
                 tables[table.name] = await copied_rows(conn, table, entry)
         manifest = PairingBuild(
-            format="jarvis-binary-pairing.v2",
+            format="jarvis-binary-pairing.v3",
             cutoff=cutoff,
             declaration_digest=observed_declaration,
             policy_digest=observed_policy,
@@ -218,15 +219,13 @@ async def install_build(
     with ZipFile(path) as bundle:
         for table in TABLES:
             columns = ",".join(f'"{column.name}"' for column in table.columns)
-            digest = hashlib.sha256()
             async with driver.cursor().copy(
                 f"COPY public.{table.name} ({columns}) FROM STDIN BINARY"
             ) as copy:
                 with bundle.open(table.name) as entry:
                     while chunk := entry.read(256 * 1024):
                         await copy.write(chunk)
-                        digest.update(chunk)
-            if digest.hexdigest() != manifest.tables[table.name]:
+            if await copied_rows(conn, table) != manifest.tables[table.name]:
                 raise RuntimeError(f"pairing build changed table {table.name}")
     await conn.execute(
         update(memory_state)

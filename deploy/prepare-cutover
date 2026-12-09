@@ -27,6 +27,7 @@ from memory_snapshot import (
     set_inventory_output_format,
 )
 from pairing_build import (
+    PAIRING_SCHEMA,
     ArchiveMoved,
     check_fence,
     install_build,
@@ -297,18 +298,18 @@ def check_qualification(document, manifest):
     )
     pairing = document.get("pairing_build_sha256")
     cutoff = document.get("pairing_build_cutoff")
-    if manifest["target"]["schema"] == "0042":
+    if manifest["target"]["schema"] == PAIRING_SCHEMA:
         require(
-            manifest["source"]["schema"] == "0041"
+            manifest["source"]["schema"] == "0042"
             and isinstance(pairing, str)
             and re.fullmatch(r"[0-9a-f]{64}", pairing)
             and type(cutoff) is int
             and cutoff >= 0,
-            "0042 requires a verified pairing build from 0041",
+            "0043 requires a verified pairing build from 0042",
         )
     else:
         require(
-            pairing is None and cutoff is None, "pairing build applies to 0042 only"
+            pairing is None and cutoff is None, "pairing build applies to 0043 only"
         )
     return qualified_work(document, manifest)
 
@@ -617,7 +618,7 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                 ):
                     evidence["target_codex_host_sha256"] = mapping_sha256
             if operation == "prepare" and not destination.exists():
-                if target["schema"] == "0042":
+                if target["schema"] == PAIRING_SCHEMA:
                     try:
                         async with asyncio.timeout(120):
                             await check_fence(
@@ -704,7 +705,7 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                     command.upgrade(cfg, target["schema"])
 
                 await conn.run_sync(upgrade)
-                if target["schema"] == "0042":
+                if target["schema"] == PAIRING_SCHEMA:
                     require(
                         file_digest(pairing_build) == document["pairing_build_sha256"],
                         "pairing build differs from the bound receipt",

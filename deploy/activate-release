@@ -349,7 +349,7 @@ if [[ "$source_schema" == "$target_schema" && "$rehearsal" != none ]]; then
 fi
 
 stored_pairing_build="$held/pairing-build-$change.zip"
-if [[ "$source_schema" != "$target_schema" && "$target_schema" == 0042 ]]; then
+if [[ "$source_schema" != "$target_schema" && "$target_schema" == 0043 ]]; then
   pairing_payload="$incoming_pairing_build"
   if [[ -f "$stored_pairing_build" ]]; then
     if [[ "$incoming_pairing_build" != none ]]; then
@@ -525,13 +525,13 @@ if [[ "$source_schema" != "$target_schema" ]]; then
   if [[ "$phase" == held ]]; then
     receipt_args=()
     if [[ "$rehearsal" != none ]]; then receipt_args+=("$rehearsal"); fi
-    if [[ "$target_schema" == 0042 && ! -f "$stored_pairing_build" ]]; then
+    if [[ "$target_schema" == 0043 && ! -f "$stored_pairing_build" ]]; then
       persist "$pairing_payload" "$stored_pairing_build"
     fi
     prepared=0
     migration prepare "${receipt_args[@]}" --codex-host-config-sha256 "$mapping_digest" || prepared=$?
     if (( prepared != 0 )); then
-      if [[ "$target_schema" == 0042 && "$prepared" == 75 && ! -e "$held/snapshot" ]] &&
+      if [[ "$target_schema" == 0043 && "$prepared" == 75 && ! -e "$held/snapshot" ]] &&
           check_maintenance "$source_release" "$scratch/authority.json" "$scratch/source-check.json" &&
           check_source_activation "$source_release"; then
         "$custody" not-applied "$change" --evidence "$scratch/source-check.json"

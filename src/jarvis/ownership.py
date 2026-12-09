@@ -6,12 +6,13 @@ import asyncio
 import hashlib
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from universal_memory.policy import READ_STATEMENT_SECONDS
+
+if TYPE_CHECKING:
+    from psycopg import Connection
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 DEPLOYMENT_LOCK_KEY = int.from_bytes(
     hashlib.sha256(b"jarvis-deployment-v1").digest()[:8],
@@ -36,7 +37,17 @@ class Database(Protocol):
     def connect(self) -> AbstractAsyncContextManager[AsyncConnection]: ...
 
 
+def lock_repair(connection: Connection, key: int) -> None:
+    """Use the same writer fence for a repair that ends with its transaction."""
+    if connection.execute(
+        "SELECT pg_try_advisory_xact_lock(%s)", (key,)
+    ).fetchone() != (True,):
+        raise DeploymentAlreadyOwned("another process owns this writer")
+
+
 async def lock_conversation(connection: AsyncConnection, conversation_id: str) -> None:
+    from sqlalchemy import text
+
     await connection.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
         {"scope": "jarvis-native:" + conversation_id},
@@ -58,6 +69,8 @@ class OwnedDatabase:
 
     @asynccontextmanager
     async def _transaction(self) -> AsyncIterator[AsyncConnection]:
+        from sqlalchemy.exc import DBAPIError
+
         if not self.active or self._connection.closed or self._connection.invalidated:
             raise DeploymentOwnershipDefect("deployment owner connection is unusable")
         self._transaction_task = asyncio.current_task()
@@ -95,6 +108,8 @@ class OwnedDatabase:
 
     async def check_available(self) -> bool:
         """Bound the wait for the writer before dispatching an embedding request."""
+        from sqlalchemy import text
+
         try:
             async with asyncio.timeout(READ_STATEMENT_SECONDS):
                 await self._lock.acquire()
@@ -109,6 +124,8 @@ class OwnedDatabase:
 
     async def wait_for_loss(self, shutdown: asyncio.Event) -> None:
         """Wake an otherwise idle listener when PostgreSQL drops its session."""
+        from sqlalchemy import text
+
         while not shutdown.is_set():
             async with self.begin() as connection:
                 await connection.execute(text("SELECT 1"))
@@ -134,6 +151,9 @@ def maintenance_ownership(
 async def _ownership(
     engine: AsyncEngine, keys: tuple[int, ...], memory_admitted: bool
 ) -> AsyncIterator[OwnedDatabase]:
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
     async with engine.connect() as connection:
         connection.info["jarvis_memory_admitted"] = memory_admitted
         try:
@@ -181,5 +201,6 @@ __all__ = [
     "DeploymentOwnershipDefect",
     "OwnedDatabase",
     "deployment_ownership",
+    "lock_repair",
     "maintenance_ownership",
 ]

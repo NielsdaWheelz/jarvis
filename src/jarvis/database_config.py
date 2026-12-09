@@ -7,7 +7,7 @@ import re
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Self
+from typing import TYPE_CHECKING, Annotated, Any, Self
 
 from pydantic import (
     AfterValidator,
@@ -17,7 +17,9 @@ from pydantic import (
     SecretStr,
     field_validator,
 )
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
 
 def _absolute(path: Path) -> Path:
@@ -105,6 +107,8 @@ def normalize_database_url(database_url: str) -> str:
 
 
 def create_engine(database_url: str, *, memory_reads: int = 0) -> AsyncEngine:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
     options: dict[str, Any] = {}
     if memory_reads:
         from universal_memory.policy import READ_STATEMENT_SECONDS

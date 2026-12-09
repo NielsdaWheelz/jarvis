@@ -14,8 +14,16 @@ def run(arguments: argparse.Namespace) -> int:
 
         return list_command()
 
-    from sqlalchemy.exc import SQLAlchemyError
-    from universal_memory import MemoryError
+    database_error: type[Exception]
+    if arguments.command == "memory":
+        from psycopg import Error
+
+        database_error = Error
+    else:
+        from sqlalchemy.exc import SQLAlchemyError
+
+        database_error = SQLAlchemyError
+    from universal_memory.policy import MemoryError
 
     logger = logging.getLogger("jarvis.cli")
     try:
@@ -33,7 +41,7 @@ def run(arguments: argparse.Namespace) -> int:
             if arguments.memory_command == "status":
                 print(
                     json.dumps(
-                        asyncio.run(memory_status(MemoryStatusSettings.from_env())),
+                        memory_status(MemoryStatusSettings.from_env()),
                         sort_keys=True,
                     )
                 )
@@ -43,12 +51,10 @@ def run(arguments: argparse.Namespace) -> int:
                     if arguments.memory_command == "retry-capture"
                     else None
                 )
-                asyncio.run(
-                    retry_memory(
-                        DatabaseSettings.from_env(),
-                        source,
-                        work_id=getattr(arguments, "work_id", None),
-                    )
+                retry_memory(
+                    DatabaseSettings.from_env(),
+                    source,
+                    work_id=getattr(arguments, "work_id", None),
                 )
                 print(
                     "memory retry armed; "
@@ -61,7 +67,7 @@ def run(arguments: argparse.Namespace) -> int:
     except MemoryError as error:
         logger.error("Jarvis command failed: code=%s", error.code)
         return 1
-    except (RuntimeError, OSError, ValueError, SQLAlchemyError) as error:
+    except (RuntimeError, OSError, ValueError, database_error) as error:
         logger.error("Jarvis command failed: type=%s", type(error).__name__)
         return 1
     except KeyboardInterrupt:

@@ -1,6 +1,6 @@
 # todo cutover
 
-use the [work contract](todo-completion.md) to qualify the paired builds on macbook. stage the signed android update with the installed package identity. reserve a short maintenance window for the owner’s tab and phone. keep the browser tab open until its actual file bytes have been secured.
+use the [work contract](todo-completion.md) to qualify the paired builds. stage the signed android update with the installed package identity. reserve a short maintenance window for the owner’s tab and phone. keep the browser tab open until its actual file bytes have been secured.
 
 ## freeze the old writers
 

@@ -83,7 +83,7 @@ jarvis keeps its durable cards and its owner-only email and calendar rules.
 ## verification and rollout
 
 1. reproduce the stuck request through the normal approval path in an isolated
-   rehearsal on macbook with postgres and a controlled google response. assert
+   rehearsal with postgres and a controlled google response. assert
    the actual stored request state, approval receipt, result event, and number
    of external submissions.
 2. run the same path after the fix. cover both orders of arrival between

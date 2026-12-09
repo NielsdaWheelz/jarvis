@@ -27,6 +27,8 @@ the hour-long medium-effort replay used the verified archive copy and the previo
 
 the named active and wall receipts are under `~/.local/state/jarvis/qualification/whole-chat-snapshots-20261209/capacity-windows-02/`. the exact read fixture is under `~/.local/state/jarvis/qualification/whole-chat-cold-next-20261209/archive-reads-final-01/`.
 
+full-archive cold status passed all six ordinary-load samples in 235–366 ms after the final changes. it preserved the whole 7,608-conversation inventory. one first-process stress sample was 716 ms. the scoped read path still needs the active-compactor condition and installed proof.
+
 the low-effort trial keeps gpt-6.1-terra and the same prompts, tools and acceptance rules. it passed six stock quality cases after one zero-inference account deferral. the separate capacity trial uses the later reader candidate. at ten active minutes both arms had 128 locally ready originals and one graph-verified original. the low arm had fewer input tokens and no demonstrated throughput gain at that checkpoint. it has no release authority.
 
 ## prior fragment-pairing qualification

@@ -31,6 +31,8 @@ the archive inventory now reads the current owner's published event ids once and
 
 the process still produces about 3.83 mb of complete status json. after the migration and query improvements, the full archive returned the same counts in 337–579 ms across the last six fresh processes. three exceeded 400 ms. the already-imported status operation took 123–138 ms, and serialization took 11–12 ms. see `~/.local/state/jarvis/qualification/whole-chat-cold-next-20261209/archive-reads-analyzed-01/receipt.json`.
 
+the final candidate converts only uuid and timestamp fields and writes compact json. the parsed inventory remains identical. at an observed macbook load average of 12.02 on 18 logical cpus, all six fresh commands on the restored archive completed in 235–366 ms, including the first. a separate load-average 27.48 cohort took 716 ms on the first command and 298–337 ms thereafter. both returned the whole list. the two cohorts used a stopped restored archive, with no compactor in that database. see `~/.local/state/jarvis/qualification/whole-chat-cold-next-20261209/archive-reads-compact-02/receipt.json` and `archive-reads-compact-01/receipt.json` in the same directory.
+
 the owner kept the 400 ms completed-result rule, including cold start. a persistent operator transport would need to preserve which owner can repair capture or compaction and support repair when the normal writer is stopped. the current implementation keeps the existing command and authority.
 
 time both installed commands against a local migrated database with their normal settings. resolution requires the first result within 400 ms, including ordinary startup and database access.

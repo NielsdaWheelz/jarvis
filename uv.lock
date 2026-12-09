@@ -691,7 +691,7 @@ requires-dist = [
     { name = "python-multipart", specifier = "==0.0.32" },
     { name = "requests", specifier = "==2.34.2" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = "==2.0.43" },
-    { name = "universal-memory", git = "https://github.com/NielsdaWheelz/universal-memory.git?rev=a09b61a432ce19a8f8212d4a67e9be8a8077a6b2" },
+    { name = "universal-memory", git = "https://github.com/NielsdaWheelz/universal-memory.git?rev=c2e6e18833af922f09adef11109803d3930400a0" },
     { name = "uvicorn", specifier = "==0.54.0" },
 ]
 
@@ -1642,7 +1642,7 @@ wheels = [
 [[package]]
 name = "universal-memory"
 version = "0.1.0"
-source = { git = "https://github.com/NielsdaWheelz/universal-memory.git?rev=a09b61a432ce19a8f8212d4a67e9be8a8077a6b2#a09b61a432ce19a8f8212d4a67e9be8a8077a6b2" }
+source = { git = "https://github.com/NielsdaWheelz/universal-memory.git?rev=c2e6e18833af922f09adef11109803d3930400a0#c2e6e18833af922f09adef11109803d3930400a0" }
 dependencies = [
     { name = "llm-tools" },
     { name = "pgvector" },

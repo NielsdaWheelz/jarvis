@@ -31,7 +31,11 @@ the named active and wall receipts are under `~/.local/state/jarvis/qualificatio
 
 full-archive cold status passed all six ordinary-load samples in 235–366 ms after the final changes. it preserved the whole 7,608-conversation inventory. one first-process stress sample was 716 ms. the owner accepted this [cold status follow-up](memory-status-inventory-latency.md). the scoped read path still needs the active-compactor condition and installed proof.
 
-the low-effort trial keeps gpt-6.1-terra and the same prompts, tools and acceptance rules. it passed six stock quality cases after one zero-inference account deferral. the separate capacity trial uses the later reader candidate. at ten active minutes both arms had 128 locally ready originals and one graph-verified original. the low arm had fewer input tokens and no demonstrated throughput gain at that checkpoint. it has no release authority.
+the low-effort trial kept gpt-6.1-terra and the same prompts and tools. it passed six stock quality cases after one zero-inference account deferral. its hour-long replay verified 140 originals, with 384 locally ready. the medium-effort control verified 139, with 399 locally ready. the low arm used the later reader candidate. 57 of its 59 foreground views took at most 400 ms, with a peak of 576 ms. both fixtures and provider processes were removed. see `capacity-low-windows-01/verified-summary.json` and `capacity-low-window-SHA256SUMS` in `~/.local/state/jarvis/qualification/whole-chat-snapshots-20261209/`.
+
+the owner kept `gpt-6.1-terra/medium` for pairing and compaction after reviewing the shared subscription cost. the earlier blinded compactor tests found the same required facts with an estimated 4.6-fold credit cost for the incumbent sol/xhigh route. the estimate is not a percentage of this account’s allowance. personal replies and dreaming use `gpt-6.2-sol/xhigh`. explicit gemini modes retain their models. [model comparison](memory-model-refresh.md) · [published credit rates](https://learn.chatgpt.com/docs/pricing#token-rates)
+
+the 403-part reference was the 95th percentile across the 153 hours with arrivals in seven days, out of 18,676 original parts. a long original can contribute several parts. the owner retired both the hourly test and the planned busy-day replay. [live catch-up](memory-live-catch-up.md) remains unmeasured. the [spec](../subject-memory-pairing.md#acceptance) requires full historical coverage without a rebuild time target. the 400 ms foreground and retry rules still apply.
 
 ## prior fragment-pairing qualification
 

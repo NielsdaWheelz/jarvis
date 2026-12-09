@@ -266,15 +266,17 @@ class MemoryWorker:
                 return False
             if batch is None:
                 return False
-            copied = bool(batch.copies)
-            if copied:
+            if batch.copies:
                 await self.memory.library.complete_compaction(
                     connection, replace(batch, tasks=()), {}
                 )
+                # Copies can publish a fixed sibling of the prepared task.
+                for task in batch.tasks:
+                    await tree.release_compaction_claim(connection, task)
+                return True
         if not batch.tasks:
-            return copied or batch.progressed
+            return batch.progressed
         (task,) = batch.tasks
-        batch = replace(batch, copies=())
         may_have_submitted = False
         preempted = False
         try:

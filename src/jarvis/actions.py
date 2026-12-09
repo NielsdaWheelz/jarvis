@@ -43,7 +43,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis import action_contracts
 from jarvis.admission import AdmissionClosed, lock_tool_attempt
-from jarvis.agent_control import classify_agent_receipt
+from jarvis.agent_control import (
+    AgentReceiptInput,
+    classify_agent_receipt,
+    settled_agent_receipt,
+)
 from jarvis.agent_tools import (
     AGENT_DELEGATE_ID,
     AGENT_DELEGATION_REVISION,
@@ -70,17 +74,20 @@ from jarvis.agent_tools import (
     AgentWorktreeRemovalReceipt,
     AgentWorktreeRemoveInput,
     AgentWriteTarget,
+    DelegationResult,
     DelegationState,
     JobDisposition,
     JobOutcome,
     JobTerminal,
-    ManagedConversation,
+    LifecycleOperation,
     ManagedDelegation,
-    ManagedResultSeal,
+    ManagedSubject,
     NativeAcceptedInput,
     NativeProgress,
     NativeResultSeal,
-    WireManagedReceipt,
+    WireNativeResult,
+    WireOrchestrationResult,
+    WireOrchestrationWait,
     WireSideChatReceipt,
     WireStartResult,
     WireTrustReceipt,
@@ -899,7 +906,7 @@ class ActionStore:
         return tuple(map(stored_action, rows))
 
     async def enter_delegation_submission(
-        self, job_id: UUID, *, source_conversation_id: str, only_unentered: bool = False
+        self, job_id: UUID, *, source_conversation_id: str
     ) -> bool:
         async with self.engine.begin() as connection:
             await lock_conversation(connection, source_conversation_id)
@@ -908,107 +915,70 @@ class ActionStore:
                 == "pause"
             ):
                 return False
-            stored = await require_locked_action(connection, job_id)
+            stored = await require_locked_action(
+                connection, job_id, expected_scope=source_conversation_id
+            )
             state = delegation_state(stored)
-            if only_unentered and state.submission != "unentered":
+            if state.submission != "unentered":
                 return False
-            if state.outcome is not None or state.submission == "confirmed":
+            if state.outcome is not None:
                 raise ActionPersistenceDefect(
                     "delegation cannot enter submission on this machine"
                 )
-            if state.submission == "unentered":
-                state = state.model_copy(update={"submission": "entered"})
-                await _update_action(
-                    connection, stored, result=state.model_dump(mode="json")
-                )
-            return True
-
-    async def prepare_managed_input(
-        self,
-        action_id: UUID,
-        terminal: JobTerminal,
-        conversation: ManagedConversation,
-        *,
-        source_conversation_id: str,
-        epoch: UUID | None = None,
-        original_launch_id: UUID | None = None,
-    ) -> bool:
-        async with self.engine.begin() as connection:
-            await lock_conversation(connection, source_conversation_id)
-            if (
-                await connection.scalar(latest_control(source_conversation_id))
-                == "pause"
-            ):
-                return False
-            stored = await require_locked_action(connection, action_id)
-            state = delegation_state(stored)
-            if (
-                state.submission != "entered"
-                or state.outcome is not None
-                or state.terminal is not None
-            ):
-                return False
-            state = state.model_copy(
-                update={
-                    "terminal": terminal,
-                    "managed": state.managed.model_copy(
-                        update={
-                            "conversation": conversation,
-                            "input_epoch": epoch,
-                            "launch_id": state.managed.launch_id or original_launch_id,
-                        }
-                    ),
-                }
-            )
+            state = state.model_copy(update={"submission": "entered"})
             await _update_action(
                 connection, stored, result=state.model_dump(mode="json")
             )
             return True
 
-    async def confirm_managed_input(self, receipt: WireManagedReceipt) -> None:
+    async def bind_managed_subject(
+        self,
+        job_id: UUID,
+        subject: ManagedSubject,
+        *,
+        source_conversation_id: str,
+    ) -> None:
+        """Commit the exact subject before sending or waiting on it."""
         async with self.engine.begin() as connection:
-            stored = await require_locked_action(connection, receipt.actionId)
+            stored = await require_locked_action(
+                connection, job_id, expected_scope=source_conversation_id
+            )
             state = delegation_state(stored)
+            placement = stored.agent_placement
+            expected_id = str(job_id)
+            if state.managed.launch_id:
+                request = AgentDelegateInput.model_validate(stored.payload)
+                if not (request.attachments or request.thread_references):
+                    launch = LifecycleOperation(
+                        storeIncarnation=subject.root.key.storeIncarnation,
+                        id=str(state.managed.launch_id),
+                    )
+                    expected_id = launch.first_input().id
             if (
-                state.managed.conversation != receipt.target.conversation
-                or state.terminal is None
-                or state.terminal.terminal != receipt.target.ref
-                or (
-                    stored.agent_target is not None
-                    and stored.agent_target.managed_actor != receipt.target
-                )
-                or (
-                    state.managed.input_epoch is not None
-                    and state.managed.input_epoch != receipt.epoch
-                )
-                or state.submission not in {"entered", "confirmed"}
-                or state.outcome is not None
-                or receipt.state not in {"accepted", "steered"}
-                or not receipt.actualRoot
-                or not receipt.acceptedItem
+                placement.lifecycle is None
+                or subject.root.kind != "input"
+                or subject.root.key.id != expected_id
+                or placement.native_account is not None
+                or subject.address.host != placement.machine_id
+                or subject.address.enrollment != placement.lifecycle.enrollment
+                or subject.root.key.storeIncarnation
+                != placement.lifecycle.storeIncarnation
+                or state.submission == "unentered"
+                or state.managed.subject not in (None, subject)
             ):
                 raise ActionPersistenceDefect(
-                    "managed input lacks a matching native binding"
+                    "managed subject differs from assigned host or recorded work"
                 )
-            if state.submission == "confirmed":
-                if (
-                    state.managed.actual_root,
-                    state.managed.accepted_item,
-                    state.managed.input_digest,
-                ) != (receipt.actualRoot, receipt.acceptedItem, receipt.digest):
-                    raise ActionPersistenceDefect("managed input binding changed")
+            if state.managed.subject == subject:
                 return
+            if state.outcome is not None:
+                raise ActionPersistenceDefect(
+                    "completed assignment changed its subject"
+                )
             state = state.model_copy(
                 update={
-                    "submission": "confirmed",
-                    "managed": state.managed.model_copy(
-                        update={
-                            "actual_root": receipt.actualRoot,
-                            "accepted_item": receipt.acceptedItem,
-                            "input_digest": receipt.digest,
-                            "input_epoch": receipt.epoch,
-                        }
-                    ),
+                    "submission": "addressed",
+                    "managed": state.managed.model_copy(update={"subject": subject}),
                 }
             )
             await _update_action(
@@ -1083,6 +1053,50 @@ class ActionStore:
                 await _update_action(
                     connection, stored, result=recorded.model_dump(mode="json")
                 )
+            return True
+
+    async def publish_managed_attention(
+        self,
+        job_id: UUID,
+        event: WireOrchestrationWait,
+        *,
+        source_conversation_id: str,
+    ) -> bool:
+        notice = event.root
+        if notice.kind not in ("needs_answer", "blocked"):
+            raise ValueError(
+                "managed attention requires a scoped offer or proven blocker"
+            )
+        data = event.model_dump_json(exclude_none=True)
+        source_id = f"{job_id}:attention:{hashlib.sha256(data.encode()).hexdigest()}"
+        async with self.engine.begin() as connection:
+            stored = await require_locked_action(
+                connection, job_id, expected_scope=source_conversation_id
+            )
+            state = delegation_state(stored)
+            if state.managed.subject != notice.subject or state.outcome is not None:
+                return False
+            if await connection.scalar(
+                select(message.c.id).where(
+                    message.c.source == "action",
+                    message.c.source_message_id == source_id,
+                )
+            ):
+                return False
+            await append_waking_input(
+                connection,
+                role="host",
+                source="action",
+                text="delegated managed attention\n" + data,
+                source_conversation_id=source_conversation_id,
+                source_message_id=source_id,
+                parent_request_id=stored.origin_message_id,
+                action_id=job_id,
+                created_at=datetime.now(UTC),
+                message_id=uuid5(
+                    NAMESPACE_URL, "jarvis-managed-attention:" + source_id
+                ),
+            )
             return True
 
     async def publish_delegation_notices(
@@ -1162,15 +1176,33 @@ class ActionStore:
     async def finish_delegation(
         self,
         job_id: UUID,
-        outcome: JobOutcome,
+        result: DelegationResult,
         *,
-        terminal: JobTerminal | None,
-        acknowledge: bool,
         source_conversation_id: str,
-        managed_result: ManagedResultSeal | None = None,
-        native_result: NativeResultSeal | None = None,
-        after_attention: int | None = None,
-    ) -> bool:
+    ) -> DelegationState | None:
+        """Commit the result and wake together before exposing pending custody."""
+        managed_result = native_result = None
+        if isinstance(result, WireNativeResult):
+            native_result = NativeResultSeal.model_validate(
+                result.model_dump(exclude={"answer"})
+            )
+            outcome = JobOutcome(
+                state=result.state, reason=result.reason, answer=result.answer or None
+            )
+        elif isinstance(result, WireOrchestrationResult):
+            managed_result = result.manifest
+            outcome = JobOutcome(
+                state=managed_result.result.state,
+                reason=managed_result.result.reason,
+                answer=result.answer,
+            )
+        else:
+            if result.state == "answered" or result.answer is not None:
+                raise ActionPersistenceDefect(
+                    "delegation answer requires a result seal"
+                )
+            outcome = result
+        acknowledge = managed_result is not None or native_result is not None
         async with self.engine.begin() as connection:
             stored = await require_locked_action(
                 connection, job_id, expected_scope=source_conversation_id
@@ -1178,15 +1210,15 @@ class ActionStore:
             state = delegation_state(stored)
             if (
                 state.outcome == outcome
-                and state.managed.result == managed_result
+                and state.managed.manifest == managed_result
                 and state.native_result == native_result
             ):
-                return True
-            if native_result is not None and (
-                native_result.noticeCount != after_attention
-                or after_attention != state.attention_cursor
+                return state
+            if (
+                native_result is not None
+                and native_result.noticeCount != state.attention_cursor
             ):
-                return False
+                return None
             if (
                 state.outcome is not None
                 or state.submission == "unentered"
@@ -1205,21 +1237,14 @@ class ActionStore:
                 )
             ):
                 raise ActionPersistenceDefect("delegation cannot accept an outcome")
-            if terminal is not None and state.terminal not in (None, terminal):
-                raise ActionPersistenceDefect(
-                    "delegation result substituted its terminal"
-                )
             managed = state.managed
             if native_result is not None:
+                # record_native_terminal has fixed the terminal and its input.
                 if (
-                    not acknowledge
-                    or managed_result is not None
-                    or stored.agent_placement.native_account is None
+                    stored.agent_placement.native_account is None
                     or state.native_input != native_result.assignment
                     or native_result.actionId != job_id
                     or native_result.actualRoot != native_result.assignment.actualRoot
-                    or native_result.state != outcome.state
-                    or native_result.reason != outcome.reason
                     or not native_result.matches(outcome.answer or "")
                 ):
                     raise ActionPersistenceDefect(
@@ -1227,23 +1252,15 @@ class ActionStore:
                     )
             elif managed_result is not None:
                 if (
-                    not acknowledge
-                    or managed_result.actionId != job_id
-                    or managed_result.actualRoot != managed.actual_root
-                    or managed_result.state != outcome.state
+                    managed.subject != managed_result.subject
                     or not managed_result.matches(outcome.answer or "")
                 ):
                     raise ActionPersistenceDefect(
-                        "managed result substituted its binding"
+                        "managed result differs from its exact assignment or answer"
                     )
-                managed = managed.model_copy(update={"result": managed_result})
-            elif acknowledge:
-                raise ActionPersistenceDefect(
-                    "managed acknowledgement needs its result seal"
-                )
+                managed = managed.model_copy(update={"manifest": managed_result})
             state = state.model_copy(
                 update={
-                    "terminal": terminal or state.terminal,
                     "managed": managed,
                     "native_result": native_result,
                     "outcome": outcome,
@@ -1258,7 +1275,7 @@ class ActionStore:
                 result=state.model_dump(mode="json"),
             )
             await _publish_action_outcome(connection, settled, source_conversation_id)
-            return True
+            return state
 
     async def acknowledge_delegation(self, job_id: UUID) -> None:
         async with self.engine.begin() as connection:
@@ -2600,16 +2617,7 @@ def _agent_receipt_resolution(
 ) -> tuple[Literal["succeeded", "failed", "uncertain"], dict[str, object]]:
     operation = str(stored.tool_name).removeprefix("agent.")
     value = AGENT_INPUT_TYPES[operation].model_validate(stored.payload)
-    if not isinstance(
-        value,
-        AgentStartInput
-        | AgentStopAssignmentInput
-        | AgentTargetInput
-        | AgentTrustGrantInput
-        | AgentLifecycleInput
-        | AgentTriageInput
-        | AgentWorktreeRemoveInput,
-    ):
+    if not isinstance(value, AgentReceiptInput):
         raise ActionPersistenceDefect("worker receipt has foreign input")
     observed = (
         None
@@ -2620,23 +2628,13 @@ def _agent_receipt_resolution(
         operation,
         value,
         observed,
-        machine_id=stored.agent_placement.machine_id if operation == "start" else None,
         capture=stored.agent_target,
         action_id=stored.id,
+        placement=stored.agent_placement
+        if isinstance(value, AgentStartInput | AgentStopAssignmentInput)
+        else None,
     )
-    if (
-        result is None
-        or (
-            isinstance(result, AgentManagedResult)
-            and result.responseMode != "message"
-            and result.state in {"claimed", "unknown"}
-        )
-        or (isinstance(result, AgentTrustResult) and result.state == "unknown")
-        or (
-            isinstance(result, AgentWorktreeRemovalReceipt)
-            and result.state == "unknown"
-        )
-    ):
+    if not settled_agent_receipt(result):
         return "uncertain", agent_uncertainty_result(stored)
     failed = isinstance(result, AgentError)
     return (
@@ -2780,7 +2778,10 @@ def retired_worker_predicate(
             tool == AGENT_DELEGATE_ID,
             revision.in_(action_contracts.RETIRED_DELEGATION_REVISIONS),
         ),
-        and_(tool == "agent.send", revision == action_contracts.RETIRED_SEND_REVISION),
+        and_(
+            tool.in_(action_contracts.RETIRED_CONTROL_V14),
+            revision == "jarvis-agent-control-v14",
+        ),
         *(
             and_(tool.like(f"{family}.%"), revision.in_(revisions))
             for family, revisions in action_contracts.RETIRED_WORKER_REVISIONS.items()

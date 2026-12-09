@@ -62,6 +62,7 @@ AGENT_READ_IDS = tuple(
         "info",
         "work_inspect",
         "read",
+        "wait",
         "input_history",
         "conversations",
         "worktrees",
@@ -114,7 +115,9 @@ AGENT_WRITE_SECONDS = 45.0
 AGENT_UPLOAD_SECONDS = 3600.0
 AGENT_FEEDBACK_SECONDS = 180.0
 AGENT_DEADLINE_SECONDS = {
-    verb: AGENT_WRITE_SECONDS
+    verb: 85.0
+    if verb == "wait"
+    else AGENT_WRITE_SECONDS
     if verb
     in AGENT_MANAGED_WRITES
     | {
@@ -135,6 +138,7 @@ AGENT_DEADLINE_SECONDS = {
         "info",
         "work_inspect",
         "read",
+        "wait",
         "input_history",
         "conversations",
         "worktrees",
@@ -209,8 +213,8 @@ MCP_CALLBACK_OPERATIONS = frozenset(
 )
 SIDE_CHAT_OPERATION = "thread.side-chat"
 AGENT_IMPLEMENTATION_REVISION = "jarvis-agent-control-v14"
-AGENT_DELEGATION_REVISION = "jarvis-agent-control-v16"
-AGENT_MANAGED_REVISION = "jarvis-agent-control-v17"
+AGENT_DELEGATION_REVISION = "jarvis-agent-control-v18"
+AGENT_MANAGED_REVISION = "jarvis-agent-control-v19"
 AGENT_POLICY_EPOCH = "jarvis-agent-control-v5"
 
 
@@ -233,7 +237,7 @@ SubscriberScope = NewType("SubscriberScope", str)
 
 
 class LifecycleAuthority(_Wire):
-    protocol: Literal["lifecycle/3"]
+    protocol: Literal["lifecycle/4"]
     host: AgentMachineId
     enrollment: Annotated[str, Field(pattern=r"^d-[0-9a-f]{32}$")]
     storeIncarnation: CanonicalUuid
@@ -250,6 +254,14 @@ class LifecycleOperation(_Wire):
 
     def key(self) -> str:
         return f"{self.storeIncarnation}.{self.id}"
+
+    def first_input(self) -> Self:
+        digest = hashlib.sha256(
+            b"skid workflow managed first input\0" + self.key().encode()
+        ).digest()
+        return type(self)(
+            storeIncarnation=self.storeIncarnation, id=str(UUID(bytes=digest[:16]))
+        )
 
 
 class _LiveAddress(_Wire):
@@ -340,6 +352,14 @@ class LiveTarget(_Wire):
         _OwnedLive | _ImportedLive | _ManagedLive, Field(discriminator="kind")
     ]
 
+    def ref(self) -> str:
+        document = {
+            "kind": "live",
+            "value": self.model_dump(mode="json", exclude_none=True),
+        }
+        raw = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode()
+        return "s2." + urlsafe_b64encode(raw).rstrip(b"=").decode()
+
 
 class _LiveReferenceDocument(_Wire):
     kind: Literal["live"]
@@ -374,8 +394,24 @@ class AgentListInput(ClosedModel):
         return self
 
 
-class AgentReadInput(AgentTargetInput):
-    maxBytes: int = Field(default=16384, ge=1, le=32768, strict=True)
+class AgentReadInput(ClosedModel):
+    saved: LiveReference | None = None
+    terminal: AgentTarget | None = None
+    view: Literal["messages", "activity"] = "messages"
+    cursor: str | None = Field(default=None, max_length=4096)
+    maxBytes: int | None = Field(default=None, ge=1, le=32768, strict=True)
+
+    @model_validator(mode="after")
+    def reading(self) -> Self:
+        if (self.saved is None) == (self.terminal is None):
+            raise ValueError("choose a saved history or an explicit terminal")
+        if self.saved is not None:
+            ManagedAddress.parse(self.saved)
+            if self.maxBytes is not None:
+                raise ValueError("saved history uses the returned page cursors")
+        elif self.cursor is not None or self.view != "messages":
+            raise ValueError("terminal reads use maxBytes")
+        return self
 
 
 class AgentInputHistoryInput(AgentTargetInput):
@@ -503,7 +539,7 @@ SelectedThreads = Annotated[
 class AgentSendInput(AgentTargetInput):
     text: PromptText = ""
     attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
-    mode: Literal["direct", "queue"] = "direct"
+    mode: Literal["direct", "queue"] = "queue"
     wantResult: bool = False
     freshContext: bool = False
     compactBeforeSend: CanonicalUuid | None = None
@@ -847,7 +883,7 @@ class AgentKeysInput(AgentTargetInput):
 
 
 class AgentStopInput(AgentTargetInput):
-    pass
+    scope: str | None = Field(default=None, min_length=1, max_length=8192)
 
 
 class AgentStopAssignmentInput(ClosedModel):
@@ -857,7 +893,18 @@ class AgentStopAssignmentInput(ClosedModel):
 class AgentStopAssignmentReceipt(ClosedModel):
     job_id: UUID
     action_id: UUID
-    state: Literal["interrupted"]
+    state: Literal[
+        "interrupted",
+        "refused",
+        "requested",
+        "confirmed",
+        "already_ended",
+        "partial",
+        "unresolved",
+    ]
+    subject: str | None = None
+    reason: str | None = None
+    offeredScope: str | None = None
 
 
 class AgentCloseInput(AgentTargetInput):
@@ -1337,6 +1384,7 @@ class AgentTerminal(_Wire):
 
 
 class WireFailure(_Wire):
+    ref: str | None = Field(default=None, min_length=1, max_length=8192)
     code: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")
     dispatch: Literal["not_sent", "unknown"]
     target: AgentReference | None = None
@@ -3083,7 +3131,7 @@ class WireReadResult(_Wire):
 
 class AgentWriteResult(_Wire):
     method: Literal["terminal", "managed"]
-    outcome: Literal["written", "unknown"]
+    outcome: Literal["written", "unknown", "observed"]
     replyAddressIncluded: bool | None = None
     managed: WireManagedReceipt | None = None
 
@@ -3192,6 +3240,9 @@ class WireCloseReport(_Wire):
 
 
 class AgentWriteTarget(ClosedModel):
+    lifecycle: LifecycleAuthority | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
     target: AgentTarget
     ref: AgentReference
     name: str | None = None
@@ -3201,6 +3252,23 @@ class AgentWriteTarget(ClosedModel):
     managed_actor: ManagedTarget | None = None
     managed_request_id: str | None = None
     managed_environment_id: ScopedThreadId | None = None
+    live: LiveReference | None = Field(default=None, exclude_if=lambda x: x is None)
+
+    def input_subject(self, action: UUID) -> ManagedSubject | None:
+        owner, actor = self.lifecycle, self.managed_actor
+        if owner is None or actor is None or owner.host != actor.session.machine:
+            return None
+        address = ManagedAddress.model_validate(
+            {
+                "host": owner.host,
+                "enrollment": owner.enrollment,
+                "conversation": actor.conversation.model_dump(),
+            }
+        )
+        return ManagedSubject.input(
+            address,
+            LifecycleOperation(storeIncarnation=owner.storeIncarnation, id=str(action)),
+        )
 
 
 class NativeResearchGrant(ClosedModel):
@@ -3227,6 +3295,7 @@ class NativeResearchGrant(ClosedModel):
 
 
 class AgentPlacement(ClosedModel):
+    stop_subject: str | None = Field(default=None, exclude_if=lambda x: x is None)
     machine: AgentLabel
     machine_id: AgentMachineId
     lifecycle: LifecycleAuthority | None = Field(
@@ -3377,6 +3446,10 @@ class AgentFeedbackResult(WireFeedbackResult):
 
 
 class AgentStartResult(ClosedModel):
+    saved: str | None = None
+    live: str | None = None
+    operation: str | None = None
+    phase: str | None = None
     machine: AgentLabel
     target: AgentTarget | None = None
     captured: bool
@@ -3386,15 +3459,41 @@ class AgentStartResult(ClosedModel):
 
 
 class AgentControlResult(ClosedModel):
+    stopScope: str | None = None
+    stopState: (
+        Literal[
+            "refused",
+            "requested",
+            "confirmed",
+            "already_ended",
+            "partial",
+            "unresolved",
+        ]
+        | None
+    ) = None
+    offeredScope: str | None = None
+    affected: tuple[str, ...] = ()
+    reason: str | None = None
     target: AgentTarget
     method: Literal["terminal", "managed"]
-    outcome: Literal["written", "unknown"]
+    outcome: Literal["written", "unknown", "observed"]
 
 
 class AgentManagedResult(ClosedModel):
     actionId: UUID
     target: AgentTarget
+    subject: str | None = None
     state: Literal[
+        "reserved",
+        "uncertain",
+        "answered",
+        "needs_answer",
+        "blocked",
+        "missing",
+        "retired",
+        "disposed",
+        "unavailable",
+        "unresolved",
         "accepted",
         "steered",
         "queued",
@@ -3612,7 +3711,654 @@ class NativeResultRead(RootModel[NativeProgress | WireNativeResult]):
     pass
 
 
+class _SavedConversation(_Wire):
+    provider: str = Field(min_length=1)
+    account: str = Field(min_length=1)
+    thread: str = Field(min_length=1, max_length=1024)
+
+
+class ManagedAddress(_Wire):
+    enrollment: Annotated[str, Field(pattern=r"^d-[0-9a-f]{32}$")]
+    host: AgentMachineId
+    conversation: _SavedConversation
+
+    def ref(self) -> str:
+        document = {"kind": "saved", "value": self.model_dump(mode="json")}
+        raw = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode()
+        return "s2." + urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    @classmethod
+    def parse(cls, ref: str) -> Self:
+        if not ref.startswith("s2.") or len(ref) > 4096:
+            raise ValueError("invalid saved reference")
+        raw = urlsafe_b64decode(ref[3:] + "===")
+        doc = decode_json(
+            raw.decode(), duplicate="duplicate saved field", constant="invalid number"
+        )
+        if (
+            not isinstance(doc, dict)
+            or set(cast("dict[str, object]", doc)) != {"kind", "value"}
+            or doc["kind"] != "saved"
+        ):
+            raise ValueError("expected saved conversation")
+        result = cls.model_validate(doc["value"])
+        if result.ref() != ref:
+            raise ValueError("noncanonical saved reference")
+        return result
+
+
+class _InputSubject(_Wire):
+    kind: Literal["input"]
+    conversation: ManagedAddress
+    key: LifecycleOperation
+
+
+class _TaskSubject(_Wire):
+    kind: Literal["task"]
+    parent: ManagedAddress
+    key: LifecycleOperation
+
+
+class ManagedSubject(
+    RootModel[Annotated[_InputSubject | _TaskSubject, Field(discriminator="kind")]]
+):
+    def ref(self) -> str:
+        if isinstance(self.root, _InputSubject):
+            return f"in/{self.root.conversation.ref()}/{self.root.key.key()}"
+        return f"task/{self.root.parent.ref()}/{self.root.key.key()}"
+
+    @classmethod
+    def parse(cls, ref: str) -> Self:
+        parts = ref.split("/")
+        if len(parts) != 3 or parts[0] not in {"in", "task"}:
+            raise ValueError("select an exact input or task")
+        address = ManagedAddress.parse(parts[1])
+        incarnation, _, identifier = parts[2].partition(".")
+        key = LifecycleOperation(storeIncarnation=incarnation, id=identifier)
+        result = (
+            cls.input(address, key)
+            if parts[0] == "in"
+            else cls(_TaskSubject(kind="task", parent=address, key=key))
+        )
+        if result.ref() != ref:
+            raise ValueError("noncanonical subject")
+        return result
+
+    @property
+    def address(self) -> ManagedAddress:
+        return (
+            self.root.conversation
+            if isinstance(self.root, _InputSubject)
+            else self.root.parent
+        )
+
+    @classmethod
+    def input(cls, address: ManagedAddress, key: LifecycleOperation) -> Self:
+        return cls(_InputSubject(kind="input", conversation=address, key=key))
+
+
+class ManagedTurn(_Wire):
+    conversation: ManagedAddress
+    writerEpoch: CanonicalUuid
+    receivingTurn: str = Field(min_length=1)
+
+
+class ManagedInputBinding(ManagedTurn):
+    acceptedItem: str = Field(min_length=1)
+
+
+class _Reserved(_Wire):
+    kind: Literal["reserved"]
+
+
+class _Queued(_Wire):
+    kind: Literal["queued"]
+    queueId: str = Field(min_length=1)
+
+
+class _Accepted(_Wire):
+    kind: Literal["accepted", "steered"]
+    binding: ManagedInputBinding
+
+
+class _AdmissionRefusal(_Wire):
+    kind: Literal["refused", "uncertain"]
+    reason: str = Field(min_length=1)
+
+
+type ManagedAdmission = Annotated[
+    _Reserved | _Queued | _Accepted | _AdmissionRefusal, Field(discriminator="kind")
+]
+
+
+class WireOrchestrationReceipt(_Wire):
+    subject: ManagedSubject
+    admission: ManagedAdmission
+
+    @model_validator(mode="after")
+    def destination(self) -> Self:
+        if (
+            isinstance(self.admission, _Accepted)
+            and self.subject.root.kind == "input"
+            and self.admission.binding.conversation != self.subject.address
+        ):
+            raise ValueError("admission changed its saved conversation")
+        return self
+
+    def for_action(self, target: AgentTarget, action: UUID) -> AgentManagedResult:
+        admitted = self.admission
+        binding = admitted.binding if isinstance(admitted, _Accepted) else None
+        return AgentManagedResult(
+            target=target,
+            actionId=action,
+            subject=self.subject.ref(),
+            state=admitted.kind,
+            actualRoot=binding.receivingTurn if binding else None,
+            acceptedItem=binding.acceptedItem if binding else None,
+            reason=admitted.reason if isinstance(admitted, _AdmissionRefusal) else None,
+        )
+
+
+class _TaskProgress(_Wire):
+    kind: Literal["admitted", "starting", "working", "joining"]
+
+
+class _Waiting(_Wire):
+    kind: Literal["pending", "timed_out"]
+    subject: ManagedSubject
+    last: Annotated[
+        _Reserved | _Queued | _Accepted | _AdmissionRefusal | _TaskProgress,
+        Field(discriminator="kind"),
+    ]
+
+    @model_validator(mode="after")
+    def progress_of_subject(self) -> Self:
+        if isinstance(self.last, _TaskProgress) != (self.subject.root.kind == "task"):
+            raise ValueError("progress belongs to another kind of subject")
+        if (
+            isinstance(self.last, _Accepted)
+            and self.last.binding.conversation != self.subject.address
+        ):
+            raise ValueError("progress changed receiving conversation")
+        return self
+
+
+class _Answered(_Wire):
+    kind: Literal["answered"]
+    resultRef: ManagedSubject
+
+
+class _Ended(_Wire):
+    kind: Literal["refused", "interrupted", "failed"]
+    reason: str = Field(min_length=1)
+
+
+class _Done(_Wire):
+    kind: Literal["done"]
+    subject: ManagedSubject
+    outcome: Annotated[_Answered | _Ended, Field(discriminator="kind")]
+
+    @model_validator(mode="after")
+    def selected_result(self) -> Self:
+        if (
+            isinstance(self.outcome, _Answered)
+            and self.outcome.resultRef != self.subject
+        ):
+            raise ValueError("completion substituted the result")
+        return self
+
+
+class _AttentionInput(_Wire):
+    kind: Literal["input"]
+    input: ManagedSubject
+
+
+class _AttentionTurn(_Wire):
+    kind: Literal["turn"]
+    turn: ManagedTurn
+
+
+class ManagedQuestion(_Wire):
+    conversation: ManagedAddress
+    writerEpoch: CanonicalUuid
+    interactionId: CanonicalUuid
+
+
+class _NeedsAnswer(_Wire):
+    kind: Literal["needs_answer"]
+    subject: ManagedSubject
+    scope: Annotated[_AttentionInput | _AttentionTurn, Field(discriminator="kind")]
+    questionRef: ManagedQuestion
+    offer: ReviewInteraction
+
+    @model_validator(mode="after")
+    def exact_question(self) -> Self:
+        q = self.questionRef
+        if str(self.offer.id) != q.interactionId:
+            raise ValueError("interaction differs from the offered question")
+        if isinstance(self.scope, _AttentionTurn):
+            if (
+                self.scope.turn.conversation != q.conversation
+                or self.scope.turn.writerEpoch != q.writerEpoch
+                or (
+                    self.subject.root.kind == "input"
+                    and self.subject.address != q.conversation
+                )
+            ):
+                raise ValueError("interaction belongs to another turn")
+        elif (
+            self.scope.input.root.kind != "input"
+            or self.scope.input.address != q.conversation
+            or (self.subject.root.kind == "input" and self.subject != self.scope.input)
+        ):
+            raise ValueError("interaction belongs to another input")
+        return self
+
+
+class _Blocked(_Wire):
+    kind: Literal["blocked"]
+    subject: ManagedSubject
+    sessionRef: LiveTarget
+    reason: str = Field(min_length=1)
+
+
+class _Lost(_Wire):
+    kind: Literal["unavailable", "unresolved"]
+    subject: ManagedSubject
+    reason: str = Field(min_length=1)
+
+
+class _Absent(_Wire):
+    kind: Literal["retired", "disposed", "missing"]
+    subject: ManagedSubject
+
+
+class WireOrchestrationWait(
+    RootModel[
+        Annotated[
+            _Waiting | _Done | _NeedsAnswer | _Blocked | _Lost | _Absent,
+            Field(discriminator="kind"),
+        ]
+    ]
+):
+    def summary(self) -> AgentWaitResult:
+        event = self.root
+        details: dict[str, object] = {
+            "subject": event.subject.ref(),
+            "state": event.kind,
+        }
+        if isinstance(event, _Waiting):
+            details["progress"] = event.last.kind
+            if isinstance(event.last, _Accepted):
+                details["binding"] = event.last.binding
+        elif isinstance(event, _Done):
+            details["state"] = event.outcome.kind
+            if isinstance(event.outcome, _Answered):
+                details["result"] = event.outcome.resultRef.ref()
+            else:
+                details["reason"] = event.outcome.reason
+        elif isinstance(event, _NeedsAnswer):
+            q = event.questionRef
+            details.update(
+                question=f"question/{q.conversation.ref()}/{q.writerEpoch}/{q.interactionId}",
+                offer=event.offer,
+            )
+        elif isinstance(event, _Lost | _Blocked):
+            details["reason"] = event.reason
+        return AgentWaitResult.model_validate(details)
+
+
+class ManagedSeal(_Wire):
+    actualRoot: str = Field(min_length=1)
+    state: Literal["answered", "failed", "interrupted"]
+    reason: str | None = Field(default=None, exclude_if=lambda x: x is None)
+    length: int = Field(ge=0, le=JOB_ANSWER_BYTES, strict=True)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ManagedManifest(_Wire):
+    subject: ManagedSubject
+    input: ManagedSubject
+    binding: ManagedInputBinding
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    result: ManagedSeal
+
+    @model_validator(mode="after")
+    def input_binding(self) -> Self:
+        if (
+            self.input.root.kind != "input"
+            or self.binding.conversation != self.input.address
+            or self.binding.receivingTurn != self.result.actualRoot
+        ):
+            raise ValueError("result changed its accepted input binding")
+        if self.subject.root.kind == "input" and self.subject != self.input:
+            raise ValueError("input result substituted its subject")
+        return self
+
+    def matches(self, answer: str) -> bool:
+        body = answer.encode()
+        return (
+            len(body) == self.result.length
+            and hashlib.sha256(body).hexdigest() == self.result.sha256
+        )
+
+
+class WireOrchestrationResult(_Wire):
+    manifest: ManagedManifest
+    answer: str
+
+    @model_validator(mode="after")
+    def exact_bytes(self) -> Self:
+        if not self.manifest.matches(self.answer):
+            raise ValueError("result bytes differ from retained manifest")
+        return self
+
+
+class WireOrchestrationAck(_Wire):
+    kind: Literal["acknowledged"]
+    subject: ManagedSubject
+
+
+class _MessageOrigin(_Wire):
+    conversation: ManagedAddress
+    sender: ManagedAddress | None = None
+    input: ManagedSubject | None = None
+
+    @model_validator(mode="after")
+    def occurrence(self) -> Self:
+        if self.input is not None and (
+            self.input.root.kind != "input" or self.input.address != self.conversation
+        ):
+            raise ValueError("history row cites another input")
+        return self
+
+
+class _ManagedMessage(_Wire):
+    kind: Literal["message"]
+    itemRef: str = Field(min_length=1)
+    turn: str | None = None
+    origin: _MessageOrigin
+    role: str = Field(min_length=1)
+    body: str
+    streaming: StrictBool = False
+
+
+class _ManagedStep(_Wire):
+    kind: Literal["step"]
+    itemRef: str = Field(min_length=1)
+    turn: str | None = None
+    allowedKind: str = Field(min_length=1)
+    body: str
+
+
+class _ManagedOmission(_Wire):
+    kind: Literal["omitted"]
+    itemRef: str = Field(min_length=1)
+    turn: str | None = None
+    reason: str = Field(min_length=1)
+
+
+class _ItemsPage(_Wire):
+    kind: Literal["items"]
+    rows: tuple[
+        Annotated[
+            _ManagedMessage | _ManagedStep | _ManagedOmission,
+            Field(discriminator="kind"),
+        ],
+        ...,
+    ]
+    older: str | None = None
+    newer: str | None = None
+    itemNext: str | None = None
+
+
+class _GapPage(_Wire):
+    kind: Literal["gap"]
+    reason: str
+    restartCursor: str | None = None
+
+
+class WireOrchestrationPage(
+    RootModel[Annotated[_ItemsPage | _GapPage, Field(discriminator="kind")]]
+):
+    pass
+
+
+class AgentReadView(ClosedModel):
+    terminal: AgentReadResult | None = None
+    page: WireOrchestrationPage | None = None
+
+
+class AgentWaitResult(ClosedModel):
+    subject: str
+    state: str
+    reason: str | None = None
+    question: str | None = None
+    offer: ReviewInteraction | None = None
+    result: str | None = None
+    progress: str | None = None
+    binding: ManagedInputBinding | None = None
+
+
+class AgentWaitInput(ClosedModel):
+    subject: str = Field(min_length=1, max_length=8192)
+    timeoutSeconds: int = Field(default=0, ge=0, le=60, strict=True)
+
+    @field_validator("subject")
+    @classmethod
+    def exact_subject(cls, value: str) -> str:
+        ManagedSubject.parse(value)
+        return value
+
+
+class _ManagedBirthEffects(_Wire):
+    interface: Literal["managed"] | None = None
+    open: _ManagedOpen | None = None
+    firstInputId: CanonicalUuid | None = None
+    launchId: str
+    state: str
+    target: _ManagedPane | None = None
+    terminal: _ManagedPane | None = None
+    reason: str | None = None
+    message: str | None = None
+    attention: WireAccountAttention | None = None
+
+
+class _ChildPlacement(_Wire):
+    id: CanonicalUuid
+    parent: LiveTarget
+    parentIncarnation: CanonicalUuid
+    destinationHost: AgentMachineId
+    destinationEnrollment: str
+    launch: LifecycleOperation
+
+
+class ManagedBirthReceipt(_Wire):
+    saved: ManagedAddress | None = None
+    firstInput: WireOrchestrationReceipt | None = None
+    operation: LifecycleOperation
+    phase: Literal[
+        "reserved",
+        "dispatching",
+        "opened",
+        "canceled",
+        "refused",
+        "partial",
+        "ended",
+        "unresolved",
+    ]
+    target: LiveTarget | None = None
+    reason: str | None = None
+    effects: _ManagedBirthEffects | None = None
+    admission: str | None = None
+    placement: _ChildPlacement | None = None
+    nativeFork: str | None = None
+    custody: str | None = None
+
+
+class ManagedBirth(_Wire):
+    receipt: ManagedBirthReceipt
+    saved: ManagedAddress | None = None
+
+    @model_validator(mode="after")
+    def owner(self) -> Self:
+        target = self.receipt.target
+        if self.receipt.saved is not None and self.receipt.saved != self.saved:
+            raise ValueError("managed birth substituted its saved address")
+        if self.receipt.phase == "opened" and self.saved is None:
+            raise ValueError("openable managed session lacks its saved address")
+        if self.saved is not None and (
+            target is None
+            or target.address.host != self.saved.host
+            or target.address.enrollment != self.saved.enrollment
+        ):
+            raise ValueError("saved address differs from launch owner")
+        return self
+
+
+class _LaunchOnly(_Wire):
+    kind: Literal["launch_only"]
+    launch: ManagedBirth
+
+
+class _FirstBirth(_Wire):
+    launch: ManagedBirth
+    firstInput: WireOrchestrationReceipt
+
+    @model_validator(mode="after")
+    def first_input(self) -> Self:
+        if (
+            self.firstInput.subject.root.kind != "input"
+            or self.firstInput.subject.address != self.launch.saved
+            or self.firstInput.subject.root.key
+            != self.launch.receipt.operation.first_input()
+            or self.launch.receipt.firstInput not in (None, self.firstInput)
+        ):
+            raise ValueError("first input changed its launch address")
+        return self
+
+
+class _Prompted(_FirstBirth):
+    kind: Literal["prompted"]
+
+
+class _Delegated(_FirstBirth):
+    kind: Literal["delegated"]
+    taskRef: ManagedSubject
+
+    @model_validator(mode="after")
+    def child_task(self) -> Self:
+        if self.taskRef.root.kind != "task":
+            raise ValueError("delegated launch lacks its task")
+        return self
+
+
+class WireOrchestrationStart(
+    RootModel[
+        Annotated[_LaunchOnly | _Prompted | _Delegated, Field(discriminator="kind")]
+    ]
+):
+    pass
+
+
+class _StopTask(_Wire):
+    kind: Literal["task"]
+    task: ManagedSubject
+
+
+class _StopSession(_Wire):
+    kind: Literal["session"]
+    session: LiveTarget
+
+
+class ManagedStopScope(
+    RootModel[
+        Annotated[
+            _AttentionInput | _AttentionTurn | _StopTask | _StopSession,
+            Field(discriminator="kind"),
+        ]
+    ]
+):
+    def ref(self) -> str:
+        item = self.root
+        if isinstance(item, _AttentionInput):
+            if item.input.root.kind != "input":
+                raise ValueError("stop input changed kind")
+            return item.input.ref()
+        if isinstance(item, _StopTask):
+            if item.task.root.kind != "task":
+                raise ValueError("stop task changed kind")
+            return item.task.ref()
+        if isinstance(item, _AttentionTurn):
+            turn = item.turn
+            native = (
+                urlsafe_b64encode(turn.receivingTurn.encode()).rstrip(b"=").decode()
+            )
+            return f"turn/{turn.conversation.ref()}/{turn.writerEpoch}/{native}"
+        return item.session.ref()
+
+
+class ManagedMemberStop(_Wire):
+    scope: ManagedStopScope
+    receipt: WireOrchestrationStop
+
+
+class WireOrchestrationStop(_Wire):
+    kind: Literal[
+        "refused", "requested", "confirmed", "already_ended", "partial", "unresolved"
+    ]
+    reason: str | None = None
+    offeredScope: ManagedStopScope | None = None
+    stopKey: LifecycleOperation | None = None
+    scope: ManagedStopScope | None = None
+    affected: tuple[ManagedStopScope, ...] | None = Field(default=None, min_length=1)
+    outcome: Annotated[_Answered | _Ended, Field(discriminator="kind")] | None = None
+    memberReceipts: tuple[ManagedMemberStop, ...] | None = Field(
+        default=None, min_length=1
+    )
+
+    @model_validator(mode="after")
+    def receipt_fields(self) -> Self:
+        required = {
+            "refused": {"reason"},
+            "requested": {"stopKey", "scope"},
+            "confirmed": {"stopKey", "affected"},
+            "already_ended": {"outcome"},
+            "partial": {"memberReceipts"},
+            "unresolved": {"stopKey", "reason"},
+        }
+        fields = self.model_fields_set - {"kind"}
+        if self.kind == "refused":
+            fields = fields - {"offeredScope"}
+        if fields != required[self.kind]:
+            raise ValueError("stop evidence differs from its stated phase")
+        if self.reason is not None and not self.reason:
+            raise ValueError("stop reason missing")
+        for scope in (self.scope, self.offeredScope, *(self.affected or ())):
+            if scope is not None:
+                scope.ref()
+        return self
+
+
+class ManagedStopEvidence(_Wire):
+    selected: str
+    key: LifecycleOperation
+    receipt: WireOrchestrationStop
+
+    @model_validator(mode="after")
+    def operation(self) -> Self:
+        if self.receipt.stopKey is not None and self.receipt.stopKey != self.key:
+            raise ValueError("stop receipt changed its key")
+        if self.receipt.scope is not None and self.receipt.scope.ref() != self.selected:
+            raise ValueError("stop receipt changed its selected scope")
+        return self
+
+
 class ManagedDelegation(ClosedModel):
+    subject: ManagedSubject | None = Field(default=None, exclude_if=lambda x: x is None)
+    manifest: ManagedManifest | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
     launch_id: UUID | None = None
     conversation: ManagedConversation | None = None
     input_epoch: UUID | None = None
@@ -3635,14 +4381,20 @@ class DelegationState(ClosedModel):
     attention_cursor: int = Field(
         default=0, ge=0, strict=True, exclude_if=lambda x: x == 0
     )
-    submission: Literal["unentered", "entered", "confirmed"] = "unentered"
+    submission: Literal["unentered", "entered", "addressed", "confirmed"] = "unentered"
     terminal: JobTerminal | None = None
     outcome: JobOutcome | None = None
     ack_pending: bool = False
 
 
+type DelegationResult = JobOutcome | WireOrchestrationResult | WireNativeResult
+
+
 type AgentObservation = (
     WireFailure
+    | WireOrchestrationReceipt
+    | WireOrchestrationStart
+    | ManagedStopEvidence
     | WireStartResult
     | AgentWriteResult
     | AgentCloseReceipt
@@ -3677,7 +4429,17 @@ def validate_stored_agent_evidence(
     operation: str, value: object
 ) -> AgentActionEvidence:
     evidence = AgentActionEvidence.model_validate(value)
-    if isinstance(evidence.observed, WireStartResult) and operation != "start":
+    if isinstance(evidence.observed, WireOrchestrationReceipt) and operation != "send":
+        raise ValueError("foreign orchestration admission")
+    if isinstance(evidence.observed, ManagedStopEvidence) and operation not in {
+        "stop",
+        "stop_assignment",
+    }:
+        raise ValueError("foreign scoped stop")
+    if (
+        isinstance(evidence.observed, WireStartResult | WireOrchestrationStart)
+        and operation != "start"
+    ):
         raise ValueError("foreign launch evidence")
     if isinstance(evidence.observed, AgentCloseReceipt) and operation != "close":
         raise ValueError("foreign close evidence")
@@ -3726,6 +4488,7 @@ AGENT_INPUT_TYPES: dict[str, type[BaseModel]] = {
     "info": AgentInfoInput,
     "work_inspect": AgentWorkInspectInput,
     "read": AgentReadInput,
+    "wait": AgentWaitInput,
     "input_history": AgentInputHistoryInput,
     "conversations": AgentConversationsInput,
     "saved_conversations": SavedConversationsInput,
@@ -3760,7 +4523,8 @@ AGENT_SUCCESS_TYPES: dict[str, type[BaseModel]] = {
     "list": AgentListResult,
     "info": AgentInfoResult,
     "work_inspect": AgentWorkInspectResult,
-    "read": AgentReadResult,
+    "read": AgentReadView,
+    "wait": AgentWaitResult,
     "input_history": AgentInputHistoryResult,
     "conversations": AgentConversationsResult,
     "saved_conversations": SavedConversationsPage,
@@ -3820,6 +4584,11 @@ def agent_implementation(tool: ToolId) -> str:
     if tool == AGENT_DELEGATE_ID:
         return AGENT_DELEGATION_REVISION
     if tool.removeprefix("agent.") in AGENT_MANAGED_WRITES | {
+        "read",
+        "wait",
+        "start",
+        "stop",
+        "stop_assignment",
         "draft_edit",
         "feedback",
         "info",
@@ -3886,6 +4655,11 @@ def agent_family(controller: AgentController) -> ToolFamily:
             "read bounded rendered terminal text; scope and truncation remain "
             "explicit.",
             controller.read,
+        ),
+        (
+            "wait",
+            "observe an exact saved input or task. a wait never consumes the result.",
+            controller.wait,
         ),
         (
             "input_history",
@@ -3986,23 +4760,11 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "send",
-            "send to the selected managed session. direct starts or steers a turn. "
-            "queue requests a distinct turn, and queued means custody. "
-            "attachments takes ordered upload ids from this conversation. "
-            "text may be omitted with files. agent.info reports per-operation limits. "
-            "freshContext starts a new provider context in this conversation. "
-            "a busy session queues it. requires review-fresh-context/1. "
-            "use agent.info with usageLimits for allowance and the offered "
-            "feedback.upload action for confirmed codex feedback. "
-            "/goal uses the selected provider's goal control receipt. "
-            "type /compact to compact in its own turn. "
-            "claude also accepts preservation instructions. "
-            "compactBeforeSend takes the offered resumeCompaction.item. "
-            "wantResult keeps a sealed result for collection through the skid cli. "
-            "use agent.delegate with that target to receive the answer automatically. "
-            "copy exact scoped rows from agent.conversations into thread_references. "
-            "for qualified Codex sessions, task_references takes exact thread ids "
-            "from agent.conversations for the same target.",
+            "submit one independent input to the selected managed conversation. "
+            "each receipt identifies the input. acceptance names its receiving turn. "
+            "pass its subject to agent.wait. attachments are ordered upload ids. "
+            "copy scoped references from agent.conversations into thread_references. "
+            "use agent.delegate for an automatic answer wake.",
             controller.send,
         ),
         (
@@ -4174,7 +4936,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
                     "authority": "delivered-live-request",
                     "automatic_retry": False,
                     **(
-                        {"session_protocol": "managed-session/3"}
+                        {"session_protocol": "managed-orchestration/1"}
                         if verb
                         in AGENT_MANAGED_WRITES
                         | {
@@ -4216,8 +4978,10 @@ def validate_agent_success(
     require_confirmed: bool = False,
 ) -> BaseModel:
     receipt = AGENT_SUCCESS_TYPES[operation].model_validate(value)
-    if isinstance(receipt, AgentStopAssignmentReceipt):
-        raise ValueError("no native assignment stop is qualified for this release")
+    if isinstance(receipt, AgentStopAssignmentReceipt) and (
+        receipt.subject is None or str(receipt.job_id) != arguments.get("job_id")
+    ):
+        raise ValueError("assignment stop lacks its exact managed subject")
     if isinstance(receipt, AgentControlResult | AgentCloseResult | AgentManagedResult):
         requested = AgentTargetInput.model_validate({"target": arguments["target"]})
         if receipt.target != requested.target:

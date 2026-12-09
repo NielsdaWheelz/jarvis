@@ -580,7 +580,14 @@ def classify_agent_receipt(
             raise ValueError("close receipt differs from its captured target")
         if value.terminal_only and observed.interrupt != "not_sent":
             raise ValueError("terminal-only closure contains interruption")
-        if observed.terminal == "unknown" or observed.interrupt == "unknown":
+        if observed.terminal == "unknown" or (
+            observed.interrupt == "unknown"
+            and not (
+                observed.operation
+                and observed.terminal == "closed"
+                and observed.failure
+            )
+        ):
             return None
         closed = AgentCloseResult(
             target=value.target,

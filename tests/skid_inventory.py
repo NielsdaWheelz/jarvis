@@ -7,7 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
-from jarvis.agent_control import AgentController, decode_agent_reply
+from jarvis.agent_control import (
+    AgentController,
+    classify_agent_receipt,
+    decode_agent_reply,
+)
 from jarvis.agent_tools import (
     AgentCloseInput,
     AgentListInput,
@@ -493,6 +497,14 @@ class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
         }
         proposal = receipt(False, {"phase": "needs_confirmation", "plan": plan})
         self.assertEqual(proposal.code, "BranchConfirmationRequired")
+        with self.assertRaises(ValueError):
+            receipt(
+                False,
+                {
+                    "phase": "needs_confirmation",
+                    "plan": {**plan, "runAs": {"kind": "selectedLogin", "value": {}}},
+                },
+            )
         unresolved = receipt(
             False, {"phase": "unresolved", "reason": "dispatch_unconfirmed"}
         )
@@ -526,6 +538,68 @@ class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertRaises(ValueError),
             ):
                 receipt(True, result, store_id)
+
+    def test_observed_outer_close_keeps_terminal_proof_and_unconfirmed_exit(
+        self,
+    ) -> None:
+        peer = inventory()["result"]["peers"][0]
+        row = peer["sessions"][0]
+        live = row["liveTargets"][0]
+        addr = AgentTarget(machine=peer["label"], handle=row["terminalHandle"])
+        capture = AgentWriteTarget(
+            target=addr, ref=row["ref"], close_ref=row["closeRef"]
+        )
+        action = UUID(int=77)
+        key = f"{peer['lifecycleAuthority']['storeIncarnation']}.{action}"
+        effect = {
+            "phase": "unresolved",
+            "reason": "conversation_exit_unconfirmed",
+            "interrupt": "written",
+            "terminal": "outer_closed",
+            "exitProof": "tmux_session_closed/exact",
+        }
+
+        def observe(bits):
+            report = decode_agent_reply(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "operation": key,
+                        "result": {
+                            "root": live["address"],
+                            "phase": "unresolved",
+                            "effect": bits,
+                        },
+                        "message": "terminal closed · conversation exit unconfirmed",
+                    }
+                ).encode(),
+                WireCloseReport,
+            )
+            return report.receipt(capture, False)
+
+        observed = observe(effect)
+        projected = classify_agent_receipt(
+            "close",
+            AgentCloseInput(target=addr),
+            observed,
+            capture=capture,
+            action_id=action,
+        )
+        self.assertEqual(
+            (projected.code, projected.dispatch, projected.close.terminal),
+            ("conversation_exit_unconfirmed", "sent", "closed"),
+        )
+        self.assertEqual(observed.operation.key(), key)
+        self.assertEqual(observe({**effect, "exitProof": ""}).terminal, "unknown")
+
+    def test_inventory_requires_exactly_one_live_target(self) -> None:
+        for n in (0, 2):
+            with self.subTest(count=n):
+                payload = current_inventory()
+                row = payload["result"]["peers"][0]["sessions"][0]
+                row["liveTargets"] = row["liveTargets"] * n
+                with self.assertRaises(ValueError):
+                    decode_agent_reply(json.dumps(payload).encode(), WireInventory)
 
     def test_unknown_provider_with_mismatched_target_is_invalid(self) -> None:
         payload = inventory()

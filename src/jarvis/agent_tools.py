@@ -3429,6 +3429,23 @@ class WireCloseReport(_Wire):
             )
         ):
             raise ValueError("close lacks evidence that the selected instance ended")
+        if (
+            row.phase == "unresolved"
+            and live.binding.kind != "managed"
+            and effect is not None
+            and effect.terminal == "outer_closed"
+            and effect.exitProof
+        ):
+            return AgentCloseReceipt(
+                requestRef=captured.ref,
+                operation=key,
+                terminal="closed",
+                interrupt=interrupt,
+                failure=WireFailure(
+                    code=effect.reason or row.reason or "conversation_exit_unconfirmed",
+                    dispatch="unknown",
+                ),
+            )
         return AgentCloseReceipt(
             requestRef=captured.ref,
             operation=key,

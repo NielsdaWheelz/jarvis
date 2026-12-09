@@ -1,4 +1,4 @@
-"""Semantic pairing with binary compression and quiet disposable dreaming."""
+"""Conversation pairing, binary compression, and disposable dreaming."""
 
 from __future__ import annotations
 
@@ -80,25 +80,15 @@ _OFFLINE_STALL_SECONDS = tree.WORK_LEASE_SECONDS + INDEX_INTERVAL_SECONDS
 
 
 class _MemoryFailureEvents:
-    def __init__(self, slots: tuple[tuple[str, tree.WorkTask], ...] = ()) -> None:
-        self.slots = slots
+    def __init__(self, task: tree.WorkTask | None = None) -> None:
+        self.task = task
 
     def emit(self, event: KernelEvent) -> None:
-        if event.kind is EventKind.validation and self.slots:
+        if event.kind is EventKind.validation and self.task is not None:
             validation = {item.name: item.value for item in event.attributes}
             if validation.get("valid") is not False:
                 return
-            fields: list[JsonValue] = []
-            for index, (_, task) in enumerate(self.slots):
-                code = validation.get(f"field_{index}")
-                if code is not None:
-                    fields.append(
-                        {
-                            "work_id": task.work_id,
-                            "kind": task.kind,
-                            "code": code,
-                        }
-                    )
+            code = validation.get("field_0")
             data = {
                 key: validation[key]
                 for key in ("failure_stage", "extra_fields", "unmapped")
@@ -107,7 +97,13 @@ class _MemoryFailureEvents:
             LOGGER.warning(
                 "compaction invalid form %s",
                 canonical_json_bytes(
-                    {"run_id": str(event.run_id), **data, "fields": fields}
+                    {
+                        "run_id": str(event.run_id),
+                        "work_id": self.task.work_id,
+                        "kind": self.task.kind,
+                        "field_code": code,
+                        **data,
+                    }
                 ).decode("utf-8"),
             )
             return
@@ -158,6 +154,12 @@ class _MemoryFailureEvents:
                 "utf-8"
             ),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _RetryWork:
+    code: str
+    charge: bool = True
 
 
 class MemoryWorker:
@@ -272,38 +274,21 @@ class MemoryWorker:
                     connection, replace(batch, tasks=()), {}
                 )
         if not batch.tasks:
-            return bool(batch.copies) or batch.progressed
+            return copied or batch.progressed
         (task,) = batch.tasks
         batch = replace(batch, copies=())
         may_have_submitted = False
         preempted = False
         try:
             selected = await self.routes.choose_route("compactor")
-            code = None
-            result = None
-            partner_id = None
-            charge = True
-            search_error = None
+            answer: OneShotCompleted | _RetryWork
             if isinstance(selected, DeferredRoute):
-                code = "route_deferred"
-                charge = False
+                answer = _RetryWork("route_deferred", charge=False)
             else:
                 assert isinstance(selected.provider, ProviderConfiguration)
-                definition = replace(definition, provider=selected.provider)
-                plan = self.plan
-                dispatcher: EmptyToolDispatcher | MemoryToolDispatcher = (
-                    EmptyToolDispatcher()
-                )
-                diagnostic_field = "summary"
-                context_kind = "historical_memory_view"
-                payload: dict[str, JsonValue] = {
-                    "kind": task.kind,
-                    "children": [child.handle for child in task.children],
-                    "source": task.source,
-                    "target_bytes": NODE_TARGET_BYTES,
-                    "hard_bytes": NODE_HARD_BYTES,
-                    "previous_error": task.diagnostic,
-                }
+                search_error: MemoryServiceError | None = None
+                dispatcher: EmptyToolDispatcher | MemoryToolDispatcher
+                payload: dict[str, JsonValue]
                 if task.kind == "select":
 
                     async def search(
@@ -315,7 +300,7 @@ class MemoryWorker:
                                 task.work_id, task.claim, value
                             )
                         except MemoryServiceError as error:
-                            search_error = error.code
+                            search_error = error
                             raise DeclaredToolFailure(
                                 MemoryToolFailure.model_validate({"code": error.code}),
                                 actual_attempts=error.actual_attempts,
@@ -327,8 +312,8 @@ class MemoryWorker:
                         spec=PAIR_SEARCH_SPEC,
                         execute=Available(search),
                         replay_policy=ReplayPolicy.BilledOnce,
-                        implementation_revision="jarvis-pair-search-v3",
-                        policy_epoch=PolicyEpoch("jarvis-memory-pairing-v3"),
+                        implementation_revision="jarvis-pair-search-v4",
+                        policy_epoch=PolicyEpoch(self.pairing_revision),
                         policy_inputs={"scope": "claimed-unpaired-same-level-roots"},
                     )
                     definition, plan = build_pairing_role(
@@ -342,9 +327,33 @@ class MemoryWorker:
                         cutoff=task.context_through,
                         principal=Principal("jarvis-pairing"),
                     )
-                    diagnostic_field = "partner_id"
                     context_kind = "source_conversation"
-                    payload = {"source": task.source, "previous_error": task.diagnostic}
+                    preferred = task.preferred
+                    payload = {
+                        "source": task.source,
+                        "preferred": None
+                        if preferred is None
+                        else preferred.model_dump(mode="json"),
+                        "may_abstain_without_search": task.may_abstain_without_search,
+                    }
+                else:
+                    definition = replace(definition, provider=selected.provider)
+                    plan = self.plan
+                    dispatcher = EmptyToolDispatcher()
+                    context_kind = "historical_memory_view"
+                    payload = {
+                        "kind": task.kind,
+                        "target_bytes": NODE_TARGET_BYTES,
+                        "hard_bytes": NODE_HARD_BYTES,
+                    }
+                    if task.kind == "leaf":
+                        payload["source"] = task.source
+                    else:
+                        payload["children"] = [
+                            {"handle": child.handle, "text": child.text}
+                            for child in task.children
+                        ]
+                payload["previous_error"] = task.diagnostic
                 instant = datetime.now(UTC)
                 run_id = RunId(str(uuid4()))
                 inputs = (HostInput(InputId(str(run_id)), PromptSections(()), instant),)
@@ -365,7 +374,7 @@ class MemoryWorker:
                 try:
                     bootstrap_context(definition, inputs, instant, plan, sections)
                 except ContextLimitExceeded:
-                    code = "context_too_large"
+                    answer = _RetryWork("context_too_large")
                 else:
                     await self.owner.require_current(permit)
                     if cancellation.cancelled:
@@ -386,7 +395,7 @@ class MemoryWorker:
                         budget_factory=ExactToolBudgetFactory(),
                         cancellation=cancellation,
                         field_diagnostics=True,
-                        event_sink=_MemoryFailureEvents(((diagnostic_field, task),)),
+                        event_sink=_MemoryFailureEvents(task),
                     )
                     LOGGER.info(
                         "compaction work=%d kind=%s input=%d output=%d "
@@ -410,29 +419,19 @@ class MemoryWorker:
                     ):
                         return False
                     if isinstance(outcome, OneShotCompleted):
-                        if task.kind == "select":
-                            issued_id = cast(Mapping[str, str | None], outcome.result)[
-                                "partner_id"
-                            ]
-                            partner_id = None if issued_id is None else int(issued_id)
-                        else:
-                            proposed = cast(Mapping[str, str], outcome.result)[
-                                "summary"
-                            ].strip()
-                            size = len(proposed.encode())
-                            if proposed and size <= NODE_HARD_BYTES:
-                                result = proposed
-                            else:
-                                code = f"invalid_summary_bytes:{size}"
+                        answer = (
+                            outcome
+                            if search_error is None
+                            else _RetryWork(
+                                f"pair_search_{search_error.code}",
+                                charge=search_error.code != "rate_limited",
+                            )
+                        )
                     elif outcome.type is OneShotStopKind.quota_exhausted:
                         self.routes.opening_failed(selected.route)
-                        code = "quota_exhausted"
-                        charge = False
+                        answer = _RetryWork("quota_exhausted", charge=False)
                     else:
-                        code = outcome.type.value
-            if search_error is not None and code is None:
-                code = f"pair_search_{search_error}"
-                charge = search_error != "rate_limited"
+                        answer = _RetryWork(outcome.type.value)
             self.owner.require_issuer(permit)
             async with self.owner.database.begin() as connection:
                 if (
@@ -441,37 +440,42 @@ class MemoryWorker:
                 ):
                     preempted = True
                     return False
-                if code is None and task.kind == "select":
-                    try:
-                        await tree.complete_pair_choice(
-                            connection,
-                            task,
-                            partner_id,
-                            merge_role_revision=self.definition.session_compatibility_revision,
+                if isinstance(answer, OneShotCompleted):
+                    if task.kind == "select":
+                        issued_id = cast(Mapping[str, str | None], answer.result)[
+                            "partner_id"
+                        ]
+                        try:
+                            await tree.complete_pair_choice(
+                                connection,
+                                task,
+                                None if issued_id is None else int(issued_id),
+                                merge_role_revision=self.definition.session_compatibility_revision,
+                            )
+                        except MemoryError as error:
+                            if error.code == "pair_search_pending_index":
+                                answer = _RetryWork(error.code, charge=False)
+                            elif error.code == "invalid_input":
+                                answer = _RetryWork("invalid_partner_decision")
+                            else:
+                                raise
+                    else:
+                        summary = cast(Mapping[str, str], answer.result)["summary"]
+                        await self.memory.library.complete_compaction(
+                            connection, batch, {task.work_id: summary}
                         )
-                    except MemoryError as error:
-                        if error.code == "pair_search_pending_index":
-                            code, charge = error.code, False
-                        elif error.code == "invalid_input":
-                            code = "invalid_partner_decision"
-                        else:
-                            raise
-                elif result is not None:
-                    await self.memory.library.complete_compaction(
-                        connection, batch, {task.work_id: result}
-                    )
-                if code is not None:
+                if isinstance(answer, _RetryWork):
                     await tree.record_compaction_failure(
                         connection,
                         task,
-                        code,
+                        answer.code,
                         defer_seconds=COMPACTION_RETRY_SECONDS,
-                        charge=charge,
+                        charge=answer.charge,
                     )
                 if cancellation.cancelled:
                     await connection.rollback()
                     return False
-            return charge or copied
+            return copied or not isinstance(answer, _RetryWork) or answer.charge
         except asyncio.CancelledError:
             preempted = True
             raise

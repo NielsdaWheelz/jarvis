@@ -39,7 +39,7 @@
     "compactor": {
       "effort": "medium",
       "model": "gpt-6.1-terra",
-      "revision": "jarvis-memory-compactor-v9"
+      "revision": "jarvis-memory-compactor-v10"
     },
     "dreamer": {
       "effort": "xhigh",
@@ -49,12 +49,12 @@
     "main": {
       "effort": "xhigh",
       "model": "gpt-6.2-sol",
-      "revision": "jarvis-main-one-main-v40"
+      "revision": "jarvis-main-one-main-v41"
     },
     "pairing": {
       "effort": "medium",
       "model": "gpt-6.1-terra",
-      "revision": "jarvis-memory-pairing-v3"
+      "revision": "jarvis-memory-pairing-v4"
     }
   },
   "schema_version": "jarvis-session-compatibility.v6"

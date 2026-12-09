@@ -57,6 +57,8 @@ after the restart, several qualification files disappeared from their recorded p
 
 weekly included allowance exhausted at 21:43 utc on december 9. the maintenance run reached 9,294 locally ready parts. 22 provider jobs deferred with zero charged attempts or held claims. the owner used their banked reset and the same worker recovered automatically. by 21:50 it had 9,344 locally ready parts, 17,513 settled pairs, and no quota deferrals or parked jobs. the portable `checkpoint-0044-20261209T214800Z.dump` was traversed in full and its checksums reopened. the full archive and installed checks remain pending.
 
+`~/.local/state/jarvis-active-cutover-20261209/installed-acceptance/` stages the installed nexus read check against mounted configuration. fresh ordinary capture, matching, exact source opening, and the saved continuation after a chat resumes are covered by the sequence. syntax and recovered file hashes passed. run against the matched installed release after cutover, capture server-side timings separately, and remove the temporary probe after installed acceptance.
+
 ## prior fragment-pairing qualification
 
 cutover held by the owner. the direct replacement measures 604 nonblank, noncomment lines and 50 decision points against 525 and 52 at baseline. the targets remain 105 and 10. this comparison includes the moved candidate and graph helpers. the new scheduling, provenance checks and publication rules add work outside that count. an experimental consolidation saved three tracked lines and moved historical context assembly under the archive lock.

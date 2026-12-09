@@ -7,31 +7,33 @@ import hashlib
 import json
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Any
-from uuid import UUID, uuid5
+from uuid import UUID
 
 from llm_agent_kernel import CancellationToken
 from llm_tools.content import utf8_slice
 
 from jarvis.agent_tools import (
+    AGENT_CALL_SECONDS,
     AgentDelegateInput,
     AgentDelegateReceipt,
-    AgentMachineId,
-    AgentPlacement,
     AgentTarget,
+    DelegationResult,
+    DelegationState,
     JobOutcome,
     JobTerminal,
-    ManagedResultSeal,
+    LifecycleOperation,
+    ManagedAddress,
+    ManagedSubject,
     NativeProgress,
     NativeResultRead,
     NativeResultSeal,
-    ObservedSession,
     WireFailure,
     WireManagedAck,
-    WireManagedLaunch,
-    WireManagedReceipt,
-    WireManagedResult,
-    WireManagedView,
     WireNativeLaunch,
+    WireNativeResult,
+    WireOrchestrationAck,
+    WireOrchestrationResult,
+    WireOrchestrationStart,
 )
 
 if TYPE_CHECKING:
@@ -158,286 +160,323 @@ class Delegations:
         from jarvis.agent_control import AgentOutcomeUnknown
 
         state = delegation_state(stored)
-        managed = state.managed
-        machine_id = stored.agent_placement.machine_id
-        address = [str(stored.id), "--machine-id", machine_id]
+        placement = stored.agent_placement
         if state.outcome is not None:
-            seal = state.native_result or managed.result
-            if state.ack_pending and seal is not None:
-                await self._ack_result(
-                    address, seal, state.outcome.answer or "", cancellation
-                )
+            if state.ack_pending:
+                await self._acknowledge(stored, state, cancellation)
             return
-
-        async def finish(
-            outcome: JobOutcome, seal: ManagedResultSeal | None = None
-        ) -> None:
-            await self._actions.finish_delegation(
-                stored.id,
-                outcome,
-                terminal=None,
-                acknowledge=seal is not None,
-                managed_result=seal,
-                source_conversation_id=self._scope,
-            )
-            on_event()
-
         request = AgentDelegateInput.model_validate(stored.payload)
-        first_launch = state.submission == "unentered"
-        if first_launch and not await self._actions.enter_delegation_submission(
-            stored.id, source_conversation_id=self._scope, only_unentered=True
+        first = state.submission == "unentered"
+        if first and not await self._actions.enter_delegation_submission(
+            stored.id, source_conversation_id=self._scope
         ):
             return
         if cancellation.cancelled:
             return
-        if stored.agent_placement.native_account is not None:
+
+        async def finish(result: DelegationResult) -> None:
+            committed = await self._actions.finish_delegation(
+                stored.id, result, source_conversation_id=self._scope
+            )
+            if committed is not None:
+                on_event()
+                if committed.ack_pending:
+                    await self._acknowledge(stored, committed, cancellation)
+
+        if placement.native_account is not None:
             await self._observe_native(
                 stored,
                 request,
-                first_launch,
+                first,
                 state.attention_cursor,
                 cancellation,
                 on_event,
+                finish,
             )
             return
-        conversation, terminal, epoch = (
-            managed.conversation,
-            state.terminal,
-            managed.input_epoch,
-        )
-        captured = stored.agent_target
-        actor = None if captured is None else captured.managed_actor
-        first_send = terminal is None
-        original_launch_id = managed.launch_id
-        if terminal is None and captured is not None:
-            assert actor is not None and captured.managed_epoch is not None
-            conversation, epoch = actor.conversation, captured.managed_epoch
-            terminal = JobTerminal(terminal=captured.ref, handle=captured.target.handle)
-        elif terminal is None:
-            if request.after is not None:
+
+        authority, subject = placement.lifecycle, state.managed.subject
+        if authority is None:
+            await finish(
+                JobOutcome(state="failed", reason="original_launch_scope_unavailable")
+            )
+            return
+        if subject is None:
+            saved = None
+            if captured := stored.agent_target:
+                if captured.managed_actor is not None:
+                    conversation = captured.managed_actor.conversation.model_dump()
+                    saved = ManagedAddress.model_validate(
+                        {
+                            "host": authority.host,
+                            "enrollment": authority.enrollment,
+                            "conversation": conversation,
+                        }
+                    )
+            elif request.after is not None:
                 prior = await self._actions.get(
                     request.after, source_conversation_id=self._scope
                 )
-                if (
-                    prior is None
-                    or not is_registered_delegation(prior)
-                    or prior.agent_placement.machine_id != machine_id
-                ):
-                    await finish(
-                        JobOutcome(state="failed", reason="conversation_unavailable")
-                    )
-                    return
-                source = delegation_state(prior)
-                conversation, terminal = source.managed.conversation, source.terminal
-                original_launch_id = source.managed.launch_id
-                if conversation is None or terminal is None:
-                    await finish(
-                        JobOutcome(state="failed", reason="conversation_unavailable")
-                    )
-                    return
-                view = await self._managed_view(machine_id, terminal, cancellation)
-                if (
-                    isinstance(view, WireFailure)
-                    and view.code == "conversation_unavailable"
-                    and original_launch_id is not None
-                ):
-                    prior_operation = prior.agent_placement.observe_operation(
-                        original_launch_id
-                    )
-                    reopened = await self._launch_terminal(
-                        stored.agent_placement,
-                        uuid5(stored.id, "skid managed launch"),
-                        [
-                            "--resume-from",
-                            prior_operation,
-                            "--conversation",
-                            conversation.model_dump_json(),
-                        ],
-                        first_launch,
-                        cancellation,
-                    )
-                    if reopened is None:
-                        return
-                    if isinstance(reopened, WireFailure):
-                        await finish(JobOutcome(state="failed", reason=reopened.code))
-                        return
-                    terminal = reopened
-                    view = await self._managed_view(machine_id, terminal, cancellation)
+                if prior is not None and is_registered_delegation(prior):
+                    original = delegation_state(prior).managed.subject
+                    if (
+                        original is not None
+                        and original.address.host == authority.host
+                        and original.address.enrollment == authority.enrollment
+                    ):
+                        saved = original.address
             else:
-                assert original_launch_id is not None
-                assert request.profile is not None
-                flags = ["--profile", request.profile]
-                if request.scratch:
-                    flags.append("--scratch")
-                else:
-                    assert request.cwd is not None
-                    flags.extend(["--cwd", request.cwd])
-                for flag, value in (
-                    ("--model", request.model),
-                    ("--effort", request.effort),
-                ):
-                    if value is not None:
-                        flags += [flag, value]
-                opened = await self._launch_terminal(
-                    stored.agent_placement,
-                    original_launch_id,
-                    flags,
-                    first_launch,
-                    cancellation,
-                )
-                if opened is None:
-                    return
-                if isinstance(opened, WireFailure):
-                    await finish(JobOutcome(state="failed", reason=opened.code))
-                    return
-                terminal = opened
-                view = await self._managed_view(machine_id, terminal, cancellation)
-            if view is None:
-                return
-            if isinstance(view, WireFailure):
-                await finish(JobOutcome(state="failed", reason=view.code))
-                return
-            if conversation is not None and view.target.conversation != conversation:
-                await finish(
-                    JobOutcome(state="failed", reason="conversation_unavailable")
-                )
-                return
-            conversation, epoch = view.target.conversation, view.epoch
-        assert conversation is not None
-        if first_send:
-            if not await self._actions.prepare_managed_input(
-                stored.id,
-                terminal,
-                conversation,
-                epoch=epoch,
-                original_launch_id=original_launch_id,
-                source_conversation_id=self._scope,
-            ):
-                return
-        root = managed.actual_root
-        command = [
-            "send",
-            "--ref",
-            terminal.live or terminal.terminal,
-            "--id",
-            str(stored.id),
-            "--conversation",
-            conversation.model_dump_json(),
-        ]
-        if epoch is not None:
-            command += ["--epoch", str(epoch)]
-        if actor is not None:
-            command += ["--review-target", actor.model_dump_json()]
-        send = [*command, "--mode", request.mode, "--want-result", "--stdin"]
-        for reference in request.thread_references:
-            send += ["--thread-reference", reference.model_dump_json()]
-        delay = 1.0
-        while root is None and not cancellation.cancelled:
-            try:
-                if first_send and request.attachments:
-                    call = self._skid.call_with_files(
-                        send, WireManagedReceipt, request.brief, request.attachments
-                    )
-                else:
-                    call = self._skid.call(
-                        send if first_send else [*command, "--observe"],
-                        WireManagedReceipt,
-                        text=request.brief if first_send else None,
-                        write=first_send,
-                    )
-                receipt = await _until_stopped(call, cancellation)
-            except AgentOutcomeUnknown:
-                receipt = WireFailure(code="unavailable", dispatch="unknown")
-            if receipt is None:
-                return
-            if (
-                isinstance(receipt, WireManagedReceipt)
-                and receipt.actionId == stored.id
-                and receipt.target.session.machine == machine_id
-                and receipt.target.ref == terminal.terminal
-                and receipt.target.conversation == conversation
-                and (epoch is None or receipt.epoch == epoch)
-                and (actor is None or receipt.target == actor)
-            ):
-                if (
-                    receipt.state in {"accepted", "steered"}
-                    and receipt.actualRoot
-                    and receipt.acceptedItem
-                    and (request.mode == "direct" or receipt.state == "accepted")
-                ):
-                    await self._actions.confirm_managed_input(receipt)
-                    root = receipt.actualRoot
-                    break
-                if receipt.state in {
-                    "refused",
-                    "failed",
-                    "interrupted",
-                    "invalid",
-                    "conflict",
-                }:
+                launch_id = state.managed.launch_id
+                if launch_id is None or request.profile is None:
                     await finish(
                         JobOutcome(
-                            state="interrupted"
-                            if receipt.state == "interrupted"
-                            else "failed",
-                            reason=(
-                                "input_refused"
-                                if receipt.state == "refused"
-                                else receipt.reason or receipt.state
-                            ),
+                            state="failed", reason="original_launch_scope_unavailable"
                         )
                     )
                     return
-            elif (
-                first_send
-                and isinstance(receipt, WireFailure)
-                and receipt.dispatch == "not_sent"
-            ):
-                await finish(JobOutcome(state="failed", reason=receipt.code))
-                return
-            first_send = False
-            await _until_stopped(asyncio.sleep(delay), cancellation)
-            delay = min(delay * 2, 30.0)
-        delay = 1.0
-        while not cancellation.cancelled and root is not None:
-            result = await _until_stopped(
-                self._skid.call(
-                    ["result", *address], WireManagedResult, deadline_seconds=305
-                ),
-                cancellation,
-            )
-            if result is None:
-                return
-            if isinstance(result, WireFailure):
-                if result.code in {
-                    "JobAcknowledged",
-                    "JobNotFound",
-                    "ReviewNotFound",
-                }:
-                    await finish(JobOutcome(state="unknown", reason="result_lost"))
+                launch_key = placement.observe_operation(launch_id)
+                base = [
+                    "start",
+                    "--machine-id",
+                    placement.machine_id,
+                    "--id",
+                    launch_key,
+                ]
+                # Attachments and references belong to the saved send command.
+                prompted = not (request.attachments or request.thread_references)
+                args = [*base, "--interface", "managed", "--profile", request.profile]
+                if request.scratch:
+                    args.append("--scratch")
+                elif request.cwd:
+                    args.extend(["--cwd", request.cwd])
+                for flag, field in (
+                    ("--model", request.model),
+                    ("--effort", request.effort),
+                ):
+                    if field is not None:
+                        args.extend([flag, field])
+                if prompted:
+                    args.append("--stdin")
+                submit = first
+                while not cancellation.cancelled:
+                    try:
+                        opened = await _until_stopped(
+                            self._skid.call(
+                                args if submit else [*base, "--observe"],
+                                WireOrchestrationStart,
+                                text=request.brief if prompted and submit else None,
+                                write=submit,
+                            ),
+                            cancellation,
+                        )
+                    except AgentOutcomeUnknown:
+                        opened = WireFailure(
+                            code="launch_unresolved", dispatch="unknown"
+                        )
+                    if opened is None:
+                        return
+                    if isinstance(opened, WireFailure):
+                        if submit and opened.dispatch == "not_sent":
+                            await finish(JobOutcome(state="failed", reason=opened.code))
+                            return
+                    else:
+                        result = opened.root
+                        birth = result.launch
+                        if birth.receipt.operation.key() != launch_key or (
+                            birth.saved is not None
+                            and (
+                                birth.saved.host != placement.machine_id
+                                or birth.saved.enrollment != authority.enrollment
+                            )
+                        ):
+                            raise ValueError(
+                                "managed birth changed its selected operation or host"
+                            )
+                        if birth.receipt.phase in ("refused", "canceled", "ended"):
+                            await finish(
+                                JobOutcome(
+                                    state="failed",
+                                    reason=birth.receipt.reason or birth.receipt.phase,
+                                )
+                            )
+                            return
+                        if hasattr(result, "firstInput"):
+                            if result.kind != "prompted" or not prompted:
+                                raise ValueError(
+                                    "external launch returned an unrequested task"
+                                )
+                            subject = result.firstInput.subject
+                            await self._actions.bind_managed_subject(
+                                stored.id, subject, source_conversation_id=self._scope
+                            )
+                            break
+                        if (
+                            birth.saved is not None
+                            and not prompted
+                            and birth.receipt.phase == "opened"
+                        ):
+                            saved = birth.saved
+                            break
+                    submit = False
+                    await _until_stopped(asyncio.sleep(2), cancellation)
+                else:
                     return
-                if result.code in {"JobConflict", "result_invalid"}:
-                    await finish(
-                        JobOutcome(state="unknown", reason="result_unverifiable")
-                    )
-                    return
-            elif result.actionId == stored.id and result.actualRoot == root:
-                if result.matches(result.answer):
-                    seal = ManagedResultSeal.model_validate(
-                        result.model_dump(exclude={"answer"})
-                    )
+            if subject is None:
+                if saved is None:
                     await finish(
                         JobOutcome(
-                            state=result.state,
-                            reason=result.reason,
-                            answer=result.answer or None,
-                        ),
-                        seal,
+                            state="failed", reason="saved_conversation_unavailable"
+                        )
                     )
-                    await self._ack_result(address, seal, result.answer, cancellation)
                     return
-            await _until_stopped(asyncio.sleep(delay), cancellation)
-            delay = min(delay * 2, 30.0)
+                key = LifecycleOperation(
+                    storeIncarnation=authority.storeIncarnation, id=str(stored.id)
+                )
+                subject = ManagedSubject.input(saved, key)
+                await self._actions.bind_managed_subject(
+                    stored.id, subject, source_conversation_id=self._scope
+                )
+                try:
+                    receipt = await _until_stopped(
+                        self._skid.submit_managed_input(
+                            subject,
+                            request.brief,
+                            request.attachments,
+                            request.thread_references,
+                        ),
+                        cancellation,
+                    )
+                    if receipt is None:
+                        return
+                    if isinstance(receipt, WireFailure):
+                        if receipt.dispatch == "not_sent":
+                            await finish(
+                                JobOutcome(state="failed", reason=receipt.code)
+                            )
+                            return
+                    elif receipt.subject != subject:
+                        raise ValueError("sender received another assignment")
+                except AgentOutcomeUnknown:
+                    pass  # The precommitted subject owns recovery.
+
+        ref = subject.ref()
+        while not cancellation.cancelled:
+            event = await _until_stopped(
+                self._skid.wait_for_managed_work(subject, 30, deadline_seconds=45),
+                cancellation,
+            )
+            if event is None:
+                return
+            if not isinstance(event, WireFailure):
+                observed = event.root
+                if observed.kind == "timed_out":
+                    continue
+                if observed.kind == "done":
+                    if observed.outcome.kind != "answered":
+                        await finish(
+                            JobOutcome(
+                                state="interrupted"
+                                if observed.outcome.kind == "interrupted"
+                                else "failed",
+                                reason=observed.outcome.reason,
+                            )
+                        )
+                        return
+                    result = await _until_stopped(
+                        self._skid.call(["result", ref], WireOrchestrationResult),
+                        cancellation,
+                    )
+                    if result is None:
+                        return
+                    if not isinstance(result, WireFailure):
+                        seal = result.manifest
+                        if (
+                            seal.subject != subject
+                            or seal.result.state != observed.outcome.kind
+                        ):
+                            raise ValueError(
+                                "result differs from the observed assignment"
+                            )
+                        await finish(result)
+                        return
+                elif observed.kind in ("retired", "disposed", "missing", "unresolved"):
+                    await finish(
+                        JobOutcome(
+                            state="unknown",
+                            reason=getattr(observed, "reason", observed.kind),
+                        )
+                    )
+                    return
+                elif observed.kind in ("needs_answer", "blocked"):
+                    if await self._actions.publish_managed_attention(
+                        stored.id, event, source_conversation_id=self._scope
+                    ):
+                        on_event()
+            await _until_stopped(asyncio.sleep(2), cancellation)
+
+    async def _acknowledge(
+        self,
+        stored: StoredAction,
+        state: DelegationState,
+        cancellation: CancellationToken,
+    ) -> None:
+        from jarvis.agent_control import AgentOutcomeUnknown
+
+        seal = state.native_result or state.managed.manifest
+        if seal is None:
+            # A legacy result must be drained under its original protocol.
+            await cancellation.wait()
+            return
+        native = isinstance(seal, NativeResultSeal)
+        if native:
+            assert state.outcome is not None
+            address = [
+                "--assignment-id",
+                str(stored.id),
+                "--machine-id",
+                stored.agent_placement.machine_id,
+            ]
+            text = json.dumps(
+                {
+                    **seal.model_dump(mode="json", exclude_none=True),
+                    "answer": state.outcome.answer or "",
+                },
+                ensure_ascii=False,
+            )
+            model, expected, delay, deadline = WireManagedAck, seal.actionId, 1.0, 305
+        else:
+            address = [seal.subject.ref()]
+            text = seal.model_dump_json(exclude_none=True)
+            model, expected, delay, deadline = (
+                WireOrchestrationAck,
+                seal.subject,
+                2.0,
+                AGENT_CALL_SECONDS,
+            )
+        while not cancellation.cancelled:
+            try:
+                ack = await _until_stopped(
+                    self._skid.call(
+                        ["ack", *address, "--stdin"],
+                        model,
+                        text=text,
+                        write=not native,
+                        deadline_seconds=deadline,
+                    ),
+                    cancellation,
+                )
+            except AgentOutcomeUnknown:
+                ack = None
+            match ack:
+                case (
+                    WireManagedAck(actionId=key) | WireOrchestrationAck(subject=key)
+                ) if key == expected:
+                    await self._actions.acknowledge_delegation(stored.id)
+                    return
+                case _:
+                    await _until_stopped(asyncio.sleep(delay), cancellation)
+                    if native:
+                        delay = min(delay * 2, 30.0)
 
     async def _observe_native(
         self,
@@ -447,6 +486,7 @@ class Delegations:
         cursor: int,
         cancellation: CancellationToken,
         on_event: Callable[[], None],
+        finish: Callable[[JobOutcome | WireNativeResult], Awaitable[None]],
     ) -> None:
         from jarvis.agent_control import AgentOutcomeUnknown
 
@@ -457,16 +497,6 @@ class Delegations:
                 ("skid workflow native assignment\0" + job_id).encode()
             ).digest()[:16]
         )
-
-        async def finish(outcome: JobOutcome) -> None:
-            await self._actions.finish_delegation(
-                stored.id,
-                outcome,
-                terminal=None,
-                acknowledge=False,
-                source_conversation_id=self._scope,
-            )
-            on_event()
 
         scoped_launch = placement.observe_operation(launch_id)
         if placement.lifecycle is None:
@@ -581,6 +611,7 @@ class Delegations:
                 self._skid.call(
                     [
                         "result",
+                        "--assignment-id",
                         job_id,
                         "--machine-id",
                         placement.machine_id,
@@ -683,172 +714,10 @@ class Delegations:
                             JobOutcome(state="unknown", reason="native_result_unbound")
                         )
                         return
-                    seal = NativeResultSeal.model_validate(
-                        value.model_dump(exclude={"answer"})
-                    )
-                    if await self._actions.finish_delegation(
-                        stored.id,
-                        JobOutcome(
-                            state=value.state,
-                            reason=value.reason,
-                            answer=value.answer or None,
-                        ),
-                        terminal=terminal,
-                        acknowledge=True,
-                        source_conversation_id=self._scope,
-                        native_result=seal,
-                        after_attention=cursor,
-                    ):
-                        on_event()
-                        await self._ack_result(
-                            [job_id, "--machine-id", placement.machine_id],
-                            seal,
-                            value.answer,
-                            cancellation,
-                        )
+                    await finish(value)
                     return
                 if observed.code == "native_protocol_invalid":
                     await finish(JobOutcome(state="unknown", reason=observed.code))
                     return
-            await _until_stopped(asyncio.sleep(delay), cancellation)
-            delay = min(delay * 2, 30.0)
-
-    async def _launch_terminal(
-        self,
-        placement: AgentPlacement,
-        launch_id: UUID,
-        flags: list[str],
-        submit: bool,
-        cancellation: CancellationToken,
-    ) -> JobTerminal | WireFailure | None:
-        from jarvis.agent_control import AgentOutcomeUnknown
-
-        scoped_launch = placement.observe_operation(launch_id)
-        if placement.lifecycle is None:
-            submit = False
-        launch = ["start", "--machine-id", placement.machine_id, "--id", scoped_launch]
-        delay = 1.0
-        while not cancellation.cancelled:
-            try:
-                receipt = await _until_stopped(
-                    self._skid.call(
-                        [*launch, "--interface", "managed", *flags]
-                        if submit
-                        else [*launch, "--observe"],
-                        WireManagedLaunch,
-                        write=submit,
-                    ),
-                    cancellation,
-                )
-            except AgentOutcomeUnknown:
-                receipt = WireFailure(code="unavailable", dispatch="unknown")
-            if receipt is None:
-                return None
-            if isinstance(receipt, WireFailure):
-                if submit and receipt.dispatch == "not_sent":
-                    return receipt
-                if (
-                    placement.lifecycle is None
-                    and receipt.code == "OperationUnobserved"
-                ):
-                    return WireFailure(
-                        code="original_launch_scope_unavailable", dispatch="unknown"
-                    )
-            elif receipt.interface != "managed" or not receipt.matches_launch(
-                scoped_launch, placement
-            ):
-                return WireFailure(code="protocol_error", dispatch="unknown")
-            else:
-                if receipt.state == "refused":
-                    code = (
-                        "additional_directory_trust_required"
-                        if receipt.reason == "additional_directory_trust_required"
-                        else "launch_refused"
-                    )
-                    return WireFailure(code=code, dispatch="not_sent")
-                if (
-                    receipt.ref is not None
-                    and receipt.handle is not None
-                    and receipt.admissionFailure is None
-                ):
-                    return JobTerminal(
-                        terminal=receipt.ref,
-                        handle=receipt.terminal_handle(),
-                        live=receipt.handle,
-                    )
-            submit = False
-            await _until_stopped(asyncio.sleep(delay), cancellation)
-            delay = min(delay * 2, 30.0)
-        return None
-
-    async def _managed_view(
-        self,
-        machine_id: AgentMachineId,
-        terminal: JobTerminal,
-        cancellation: CancellationToken,
-    ) -> WireManagedView | WireFailure | None:
-        delay = 1.0
-        while not cancellation.cancelled:
-            observed = await _until_stopped(
-                self._skid.call(
-                    ["info", "--ref", terminal.live or terminal.terminal],
-                    ObservedSession,
-                ),
-                cancellation,
-            )
-            if observed is None:
-                return None
-            if isinstance(observed, WireFailure) and observed.code in {
-                "SessionIdentityMismatch",
-                "SessionNotFound",
-            }:
-                return WireFailure(code="conversation_unavailable", dispatch="not_sent")
-            if (
-                not isinstance(observed, WireFailure)
-                and observed.machine == machine_id
-                and observed.session.ref == terminal.terminal
-                and observed.managed is not None
-            ):
-                if not observed.matches_managed_actor():
-                    return WireFailure(
-                        code="managed_actor_changed", dispatch="not_sent"
-                    )
-                if "managed-session/3" not in observed.managed.capabilities:
-                    return WireFailure(
-                        code="ManagedSessionProtocolMismatch", dispatch="not_sent"
-                    )
-                return observed.managed
-            await _until_stopped(asyncio.sleep(delay), cancellation)
-            delay = min(delay * 2, 30.0)
-        return None
-
-    async def _ack_result(
-        self,
-        address: list[str],
-        seal: ManagedResultSeal,
-        answer: str,
-        cancellation: CancellationToken,
-    ) -> None:
-        request = json.dumps(
-            {**seal.model_dump(mode="json", exclude_none=True), "answer": answer},
-            ensure_ascii=False,
-        )
-        delay = 1.0
-        while not cancellation.cancelled:
-            observed = await _until_stopped(
-                self._skid.call(
-                    ["ack", *address, "--stdin"],
-                    WireManagedAck,
-                    text=request,
-                    deadline_seconds=305,
-                ),
-                cancellation,
-            )
-            if (
-                isinstance(observed, WireManagedAck)
-                and observed.actionId == seal.actionId
-            ):
-                await self._actions.acknowledge_delegation(seal.actionId)
-                return
             await _until_stopped(asyncio.sleep(delay), cancellation)
             delay = min(delay * 2, 30.0)

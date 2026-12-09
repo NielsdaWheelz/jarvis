@@ -37,12 +37,18 @@ ACTION_MAX_ATTEMPTS = 2
 _MAX_CONTRACT_TEXT = 256
 RETIRED_WORKER_REVISIONS = MappingProxyType(
     {
-        "agent": tuple(f"jarvis-agent-control-v{n}" for n in range(1, 14)),
+        "agent": tuple(f"jarvis-agent-control-v{n}" for n in (*range(1, 14), 17)),
         "codex": ("jarvis-codex-control-v1", "jarvis-codex-control-v2"),
     }
 )
-RETIRED_DELEGATION_REVISIONS = ("jarvis-agent-control-v14", "jarvis-agent-control-v15")
-RETIRED_SEND_REVISION = "jarvis-agent-control-v14"
+RETIRED_DELEGATION_REVISIONS = (
+    "jarvis-agent-control-v14",
+    "jarvis-agent-control-v15",
+    "jarvis-agent-control-v16",
+)
+RETIRED_CONTROL_V14 = frozenset(
+    {"agent.send", "agent.start", "agent.stop", "agent.stop_assignment"}
+)
 _RETIRED_ATTACHMENT_WRITES = {"attachment.retain", "attachment.delete"}
 _RETIRED_WORKSPACE_REVISIONS = {
     tool: {f"jarvis-{tool.replace('.', '-')}-v{i}" for i in range(1, last + 1)}
@@ -242,7 +248,7 @@ type ActionContract = ExecutionContract | _ArchivedExecutionContract
 
 def retired_worker_revision(tool: str, revision: str) -> bool:
     if (tool == AGENT_DELEGATE_ID and revision in RETIRED_DELEGATION_REVISIONS) or (
-        tool == "agent.send" and revision == RETIRED_SEND_REVISION
+        tool in RETIRED_CONTROL_V14 and revision == "jarvis-agent-control-v14"
     ):
         return True
     family, separator, _ = tool.partition(".")

@@ -369,6 +369,7 @@ class WriteToolDispatcher:
                 placement = AgentPlacement(
                     machine=payload.target.machine,
                     machine_id=capture.managed_actor.session.machine,
+                    lifecycle=capture.lifecycle,
                 )
         elif isinstance(payload, AgentStopAssignmentInput):
             from jarvis.actions import delegation_state, is_registered_delegation
@@ -377,12 +378,17 @@ class WriteToolDispatcher:
             if (
                 prior is None
                 or not is_registered_delegation(prior)
-                or prior.agent_placement.native_account is None
                 or delegation_state(prior).outcome is not None
             ):
-                capture = AgentError(code="native_job_unavailable", dispatch="not_sent")
-            else:
+                capture = AgentError(code="assignment_unavailable", dispatch="not_sent")
+            elif prior.agent_placement.native_account is not None:
                 capture = prior.agent_placement
+            elif subject := delegation_state(prior).managed.subject:
+                capture = prior.agent_placement.model_copy(
+                    update={"stop_subject": subject.ref()}
+                )
+            else:
+                capture = AgentError(code="assignment_unbound", dispatch="not_sent")
         elif tool_id in AGENT_WRITE_IDS and isinstance(payload, AgentTargetInput):
             capture = await self._agents.locate(tool_id, payload)
         elif isinstance(

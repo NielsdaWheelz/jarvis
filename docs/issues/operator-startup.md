@@ -19,6 +19,10 @@ the uncompiled linux release took 978 ms on first use and 1,027 ms median therea
 
 four interleaved fresh installed-wheel runs per version used the same local postgres 0033 database and dependencies on the macbook, with bytecode writes disabled. `jarvis memory status` fell from a 3,058 ms median to 1,292 ms (1,185–1,338 ms). `jarvis memory retry-compression` fell from 3,088 ms to 1,250 ms (1,214–1,393 ms). the commands loaded 714 and 709 python modules respectively. neither loaded the assistant host. these timings include process startup through exit.
 
+a december 9 macbook comparison used the same 0043 fixture, immutable library pin, and release bytecode settings. removing native-agent imports lowered complete-result maxima for status, compression retry and capture retry from 882, 864 and 824 ms to 761, 651 and 665 ms. the same operations in an already-running process took at most 46, 31 and 38 ms. retries still respect both writer leases. receipts are in `~/.local/state/jarvis/qualification/conversation-memory-cutover-20261209/operator-compiled-comparison.json`.
+
+the owner kept the 400 ms completed-result rule, including cold start. a persistent operator transport would need to preserve which owner can repair capture or compaction and support repair when the normal writer is stopped. the current implementation keeps the existing command and authority.
+
 time both installed commands against a local migrated database with their normal settings. resolution requires the first result within 400 ms, including ordinary startup and database access.
 
 ## stock host cleanup

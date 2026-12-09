@@ -52,7 +52,7 @@ class ArchiveMoved(RuntimeError):
 class PairingBuild(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    format: Literal["jarvis-binary-pairing.v3"]
+    format: Literal["jarvis-binary-pairing.v4"]
     cutoff: int = Field(ge=0)
     declaration_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     policy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -198,7 +198,7 @@ async def export_build(
             with bundle.open(table.name, "w", force_zip64=True) as entry:
                 tables[table.name] = await copied_rows(conn, table, entry)
         manifest = PairingBuild(
-            format="jarvis-binary-pairing.v3",
+            format="jarvis-binary-pairing.v4",
             cutoff=cutoff,
             declaration_digest=observed_declaration,
             policy_digest=observed_policy,

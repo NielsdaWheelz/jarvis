@@ -19,6 +19,7 @@ cases = [
     ("wide", "wide", None, None),
     ("missing-binding", "race", "BadBinding", "OneChatInBriefing"),
     ("live-zoom", "wide", "BadZoom", "FrozenZoom"),
+    ("stale-upper", "race", "BadUpperCommit", "SingleUpperParent"),
     ("frozen-after-append", "wide", None, "NoFrozenWidePairAfterAppend"),
     ("four-chats", "race", None, "NoFourChats"),
 ]
@@ -49,4 +50,4 @@ with TemporaryDirectory() as scratch:
 PY
 ```
 
-the race explores append, competing model proposals for the same chat and higher binary joins. the wide case checks a five-part chat and a twenty-part chat. the two invalid variants must fail. the witnesses require the model to reach a frozen 25-part pair after append and an upper group covering four separate chats. the finite model assumes local material is ready and abstracts higher joins as atomic actions. the local partition assertion checks block arithmetic. local publication and isolation from semantic pairing are runtime acceptance tests. its uniqueness test covers upper roots. real postgres checks must exercise staged higher offers, the local suffix, grants, live inference and timing.
+the race explores append, competing model proposals for the same chat and higher binary joins. the wide case checks a five-part chat and a twenty-part chat. the three invalid variants must fail. the witnesses require the model to reach a frozen 25-part pair after append and an upper group covering four separate chats. the finite model assumes local material is ready. it stages upper proposals before atomic publication, including concurrent proposals with identical children. the local partition assertion checks block arithmetic. local publication and isolation from semantic pairing are runtime acceptance tests. its coverage check splits grouped prefixes and local suffixes before applying the briefing byte limit. real postgres checks must exercise work leases, local publication revisions, grants, live inference and timing.

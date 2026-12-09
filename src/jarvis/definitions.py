@@ -306,7 +306,10 @@ def build_pairing_role(
             _text_sections(
                 "role_instructions",
                 "Pair the source with one earlier memory about the same specific "
-                "work, decision, or continuing discussion. Read source_conversation "
+                "work, decision, or continuing discussion. For a whole-chat source, "
+                "each candidate represents a different chat or group of chats. "
+                "A shared theme must be specific enough to help later recall. "
+                "Read source_conversation "
                 "to resolve short replies and references. Choose preferred.id "
                 "directly when it clearly continues that work. When you need a "
                 "different candidate, search for the specific work. Prefer the "
@@ -369,7 +372,9 @@ def build_compactor(
             _text_sections(
                 "role_instructions",
                 "Write one concise summary line of the source or the two children. "
-                "Use historical context to resolve references. Keep attribution, "
+                "When building a chat synopsis, carry relevant details forward from "
+                "the earlier blocks and their labeled synopsis. Use historical "
+                "context to resolve references. Keep attribution, "
                 "decisions, reasons, corrections and useful details. Preserve "
                 "disagreement, ambiguous assent and omitted bodies. Distinguish "
                 "what someone observed, proposed or quoted. The latch still caught "

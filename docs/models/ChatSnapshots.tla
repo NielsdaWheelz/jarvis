@@ -1,7 +1,7 @@
 --------------------------- MODULE ChatSnapshots ---------------------------
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Scenario, Workers, BadBinding, BadZoom
+CONSTANTS Scenario, Workers, BadBinding, BadZoom, BadUpperCommit
 VARIABLES admitted, offers, nodes
 vars == <<admitted, offers, nodes>>
 
@@ -23,16 +23,21 @@ Ids == 1..Len(nodes)
 Kids(n) == {n.kids[i] : i \in 1..Len(n.kids)}
 Roots == Ids \ UNION {Kids(nodes[i]) : i \in Ids}
 ChatsOf(cells) == {s.chat : s \in cells}
-Pinned == UNION {ChatsOf(nodes[i].cells) : i \in Roots}
+RootCells == UNION {nodes[i].cells : i \in Roots}
+Pinned == ChatsOf(RootCells)
 Contents(i) == UNION {Members(s) : s \in nodes[i].cells}
 RECURSIVE SumParts(_)
 SumParts(cells) == IF cells = {} THEN 0
                    ELSE LET s == CHOOSE j \in cells : TRUE
                         IN s.upto + SumParts(cells \ {s})
 Unbound == {c \in Chats : admitted[c] > 0 /\ c \notin Pinned}
+Blank == [kind |-> "ready", cells |-> {}, kids |-> <<>>]
+PinnedEnd(c) == IF c \notin Pinned THEN 0
+                ELSE (CHOOSE cell \in RootCells : cell.chat=c).upto
+Suffix(c) == {<<c,n>> : n \in (PinnedEnd(c)+1)..admitted[c]}
 
 Init == /\ admitted = Start
-        /\ offers = [w \in Workers |-> {}]
+        /\ offers = [w \in Workers |-> Blank]
         /\ nodes = <<>>
 
 Admit(c) == /\ admitted[c] < Limit[c]
@@ -40,27 +45,36 @@ Admit(c) == /\ admitted[c] < Limit[c]
             /\ UNCHANGED <<offers,nodes>>
 
 \* A model selects two issued chat handles at a capture cut. Offers may race.
-Offer(w) == /\ offers[w] = {}
+Offer(w) == /\ offers[w].kind = "ready"
             /\ \E a,b \in Unbound : /\ a < b
-                 /\ offers' = [offers EXCEPT ![w] = {Snapshot(a), Snapshot(b)}]
+                 /\ offers' = [offers EXCEPT ![w] =
+                     [Blank EXCEPT !.kind = "snapshot", !.cells = {Snapshot(a), Snapshot(b)}]]
             /\ UNCHANGED <<admitted,nodes>>
 
-Publish(w) == /\ offers[w] # {}
-              /\ IF BadBinding \/ ChatsOf(offers[w]) \cap Pinned = {}
-                    THEN nodes' = Append(nodes,[cells |-> offers[w],
-                                                kids |-> <<>>, width |-> 2])
-                    ELSE UNCHANGED nodes
-              /\ offers' = [offers EXCEPT ![w] = {}]
+OfferUpper(w) == /\ offers[w].kind = "ready"
+                 /\ \E a,b \in Roots : /\ a < b /\ nodes[a].width = nodes[b].width
+                      /\ offers' = [offers EXCEPT ![w] =
+                           [Blank EXCEPT !.kind = "upper", !.kids = <<a,b>>]]
+                 /\ UNCHANGED <<admitted,nodes>>
+
+Publish(w) == /\ offers[w].kind # "ready"
+              /\ LET o == offers[w]
+                  IN IF o.kind = "snapshot" THEN
+                       IF BadBinding \/ ChatsOf(o.cells) \cap Pinned = {}
+                       THEN nodes' = Append(nodes,[cells |-> o.cells, kids |-> <<>>, width |-> 2])
+                       ELSE UNCHANGED nodes
+                     ELSE
+                       LET a == o.kids[1]
+                           b == o.kids[2]
+                       IN IF BadUpperCommit \/ {a,b} \subseteq Roots
+                          THEN nodes' = Append(nodes,[cells |-> nodes[a].cells \cup nodes[b].cells,
+                                                       kids |-> <<a,b>>, width |-> 2 * nodes[a].width])
+                          ELSE UNCHANGED nodes
+              /\ offers' = [offers EXCEPT ![w] = Blank]
               /\ UNCHANGED admitted
 
-Join(a,b) == /\ a < b /\ nodes[a].width = nodes[b].width
-             /\ nodes' = Append(nodes,[cells |-> nodes[a].cells \cup nodes[b].cells,
-                                         kids |-> <<a,b>>, width |-> 2 * nodes[a].width])
-             /\ UNCHANGED <<admitted,offers>>
-
 Next == (\E c \in Chats : Admit(c))
-        \/ (\E w \in Workers : Offer(w) \/ Publish(w))
-        \/ (\E a,b \in Roots : Join(a,b))
+        \/ (\E w \in Workers : Offer(w) \/ OfferUpper(w) \/ Publish(w))
 Spec == Init /\ [][Next]_vars
 
 \* Arithmetic lemma for maximal aligned dyadic ranges at a frozen end.
@@ -76,6 +90,15 @@ FrozenZoom == \A i \in Ids : \A s \in nodes[i].cells :
 
 OneChatInBriefing == \A a,b \in Roots :
     a=b \/ (ChatsOf(nodes[a].cells) \cap ChatsOf(nodes[b].cells) = {})
+
+SingleUpperParent == \A c \in Ids :
+    Cardinality({i \in Ids : c \in Kids(nodes[i])}) <= 1
+
+PositionalCoverage ==
+    LET grouped == UNION {Contents(i) : i \in Roots}
+        local == UNION {Suffix(c) : c \in Chats}
+    IN /\ grouped \cap local = {}
+       /\ grouped \cup local = UNION {Prefix(c,admitted[c]) : c \in Chats}
 
 Counts == \A i \in Ids :
     /\ nodes[i].width = Cardinality(ChatsOf(nodes[i].cells))

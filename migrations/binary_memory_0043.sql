@@ -40,17 +40,27 @@ CREATE TABLE memory_node (
     conversation_id UUID,
     first_sequence BIGINT,
     start_slot BIGINT,
+    chat_part_count BIGINT,
+    chat_end_sequence BIGINT,
+    chat_revision BIGINT,
     activity_at TIMESTAMP WITH TIME ZONE NOT NULL,
     activity_is_receipt BOOLEAN NOT NULL,
     embedding VECTOR(1536),
     embedding_model TEXT,
     CONSTRAINT pk_memory_node PRIMARY KEY (id),
-    CONSTRAINT ck_memory_node_shape CHECK (level BETWEEN 0 AND 62 AND first_position >= 0 AND first_position <= last_position AND ((level = 0 AND leaf_position IS NOT NULL AND leaf_position = first_position AND leaf_position = last_position) OR (level > 0 AND leaf_position IS NULL))),
+    CONSTRAINT ck_memory_node_shape CHECK (level BETWEEN 0 AND 62 AND first_position >= 0 AND first_position <= last_position AND ((level = 0 AND leaf_position IS NOT NULL AND leaf_position = first_position AND leaf_position = last_position) OR (leaf_position IS NULL AND (level > 0 OR chat_end_sequence IS NOT NULL)))),
     CONSTRAINT ck_memory_node_text CHECK (length(btrim(text)) > 0 AND octet_length(text) <= 2048 AND octet_length(match_text) <= 2048),
     CONSTRAINT ck_memory_node_origin CHECK (
         (conversation_id IS NULL AND first_sequence IS NULL AND start_slot IS NULL)
         OR (conversation_id IS NOT NULL AND first_sequence IS NOT NULL
             AND first_sequence >= 0 AND (start_slot IS NULL OR start_slot >= 0))
+    ),
+    CONSTRAINT ck_memory_node_chat_domain CHECK (
+        (chat_part_count IS NULL AND chat_end_sequence IS NULL AND chat_revision IS NULL)
+        OR (chat_part_count IS NOT NULL AND chat_part_count > 0 AND start_slot IS NULL
+            AND ((level = 0 AND conversation_id IS NOT NULL AND chat_end_sequence IS NOT NULL
+                  AND chat_end_sequence >= first_sequence AND chat_revision IS NOT NULL AND chat_revision > 0)
+                OR (level > 0 AND conversation_id IS NULL AND chat_end_sequence IS NULL AND chat_revision IS NULL)))
     ),
     CONSTRAINT fk_memory_node_conversation_id_source_conversation
         FOREIGN KEY (conversation_id) REFERENCES source_conversation (id),
@@ -63,15 +73,21 @@ CREATE INDEX ix_memory_node_level_id ON memory_node (level, id);
 CREATE UNIQUE INDEX ix_memory_node_block ON memory_node (conversation_id, level, start_slot)
     WHERE start_slot IS NOT NULL;
 
+CREATE UNIQUE INDEX uq_memory_node_chat_snapshot
+    ON memory_node (conversation_id, chat_end_sequence) WHERE chat_end_sequence IS NOT NULL;
+
 CREATE TABLE memory_node_child (
     child_id BIGINT NOT NULL,
     parent_id BIGINT NOT NULL,
     side INTEGER NOT NULL,
+    chat_id UUID,
     CONSTRAINT pk_memory_node_child PRIMARY KEY (child_id),
     CONSTRAINT uq_memory_node_child_parent_id UNIQUE (parent_id, side),
     CONSTRAINT ck_memory_node_child_order CHECK (side IN (0, 1) AND child_id < parent_id),
     CONSTRAINT fk_memory_node_child_child_id_memory_node FOREIGN KEY(child_id) REFERENCES memory_node (id),
-    CONSTRAINT fk_memory_node_child_parent_id_memory_node FOREIGN KEY(parent_id) REFERENCES memory_node (id)
+    CONSTRAINT fk_memory_node_child_parent_id_memory_node FOREIGN KEY(parent_id) REFERENCES memory_node (id),
+    CONSTRAINT uq_memory_node_child_chat_id UNIQUE (chat_id),
+    CONSTRAINT fk_memory_node_child_chat_id_source_conversation FOREIGN KEY(chat_id) REFERENCES source_conversation (id)
 );
 
 CREATE TABLE memory_compaction_work (
@@ -79,6 +95,7 @@ CREATE TABLE memory_compaction_work (
     kind TEXT NOT NULL,
     leaf_position BIGINT,
     node_id BIGINT,
+    snapshot_position BIGINT,
     state TEXT DEFAULT 'pending' NOT NULL,
     attempts INTEGER DEFAULT 0 NOT NULL,
     error TEXT,
@@ -92,9 +109,17 @@ CREATE TABLE memory_compaction_work (
     ),
     CONSTRAINT pk_memory_compaction_work PRIMARY KEY (id),
     CONSTRAINT uq_memory_compaction_work_kind UNIQUE (kind, node_id),
-    CONSTRAINT ck_memory_compaction_work_target CHECK ((kind = 'leaf' AND leaf_position IS NOT NULL AND node_id IS NULL) OR (kind IN ('embedding', 'pair') AND leaf_position IS NULL AND node_id IS NOT NULL)),
+    CONSTRAINT ck_memory_compaction_work_target CHECK (
+        ((kind = 'leaf') = (leaf_position IS NOT NULL))
+        AND ((kind = 'snapshot') = (snapshot_position IS NOT NULL))
+        AND ((kind IN ('embedding', 'pair')) = (node_id IS NOT NULL))
+        AND kind IN ('leaf', 'snapshot', 'embedding', 'pair')
+    ),
     CONSTRAINT ck_memory_compaction_work_state CHECK (state IN ('pending', 'done', 'failed') AND attempts >= 0),
     CONSTRAINT uq_memory_compaction_work_leaf_position UNIQUE (leaf_position),
+    CONSTRAINT uq_memory_compaction_work_snapshot_position UNIQUE (snapshot_position),
+    CONSTRAINT fk_memory_compaction_work_snapshot_position_memory_leaf
+        FOREIGN KEY(snapshot_position) REFERENCES memory_leaf (position),
     CONSTRAINT fk_memory_compaction_work_leaf_position_memory_leaf FOREIGN KEY(leaf_position) REFERENCES memory_leaf (position),
     CONSTRAINT fk_memory_compaction_work_node_id_memory_node FOREIGN KEY(node_id) REFERENCES memory_node (id),
     CONSTRAINT fk_memory_compaction_work_result_node_id_memory_node FOREIGN KEY(result_node_id) REFERENCES memory_node (id)

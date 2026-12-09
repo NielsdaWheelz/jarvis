@@ -37,8 +37,8 @@
   },
   "roles": {
     "compactor": {
-      "effort": "medium",
-      "model": "gpt-6.1-terra",
+      "effort": "xhigh",
+      "model": "gpt-6.2-sol",
       "revision": "jarvis-memory-compactor-v11"
     },
     "dreamer": {
@@ -52,8 +52,8 @@
       "revision": "jarvis-main-one-main-v42"
     },
     "pairing": {
-      "effort": "medium",
-      "model": "gpt-6.1-terra",
+      "effort": "xhigh",
+      "model": "gpt-6.2-sol",
       "revision": "jarvis-memory-pairing-v6"
     }
   },

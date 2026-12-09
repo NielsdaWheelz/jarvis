@@ -37,7 +37,12 @@ def memory_status(settings: MemoryStatusSettings) -> dict[str, object]:
     config = MemoryConfig.load(settings.memory_config_path)
     with _connect(settings) as connection:
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        connection.execute(f"SET LOCAL statement_timeout = '{READ_STATEMENT_SECONDS}s'")
+        # Compiling this interactive inventory costs more than executing it.
+        connection.execute(
+            "SELECT set_config('statement_timeout', %s, true), "
+            "set_config('jit', 'off', true)",
+            (f"{READ_STATEMENT_SECONDS}s",),
+        )
         declared = {(lane.machine, lane.account): lane for lane in config.lanes}
         registration = None
         if config.nexus_client is not None:

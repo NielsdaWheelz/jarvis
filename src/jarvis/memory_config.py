@@ -10,9 +10,9 @@ from typing import Literal, Self, get_args
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from llm_tools import canonical_json_bytes
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from universal_memory import MemoryError
+from universal_memory.policy import canonical_json
 from universal_memory.types import Account, Lane, Machine, supports_account
 
 from jarvis.config import ConfigurationError
@@ -104,12 +104,12 @@ class MemoryConfig(_Closed):
     @property
     def declaration_sha256(self) -> str:
         return hashlib.sha256(
-            canonical_json_bytes(
+            canonical_json(
                 {
                     "recipients": sorted(self.recipients),
                     "processors": self.processors.model_dump(mode="json"),
                 }
-            )
+            ).encode("utf-8")
         ).hexdigest()
 
     @property

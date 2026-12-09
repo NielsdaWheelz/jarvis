@@ -72,7 +72,7 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
 
   function enter(restore, reveal) {
     restoreOverview = restore;
-    revealTodo = reveal;
+    revealTodo = reveal ? { id: reveal, index: "pending" } : null;
   }
 
   async function show() {
@@ -99,7 +99,10 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
     if (Object.keys(open).length !== Object.keys(history.state.openTodos || {}).length)
       changeState({ openTodos: open });
     if (page.stale) failed(false, page.unavailable_reason);
-    else $("todo-error").hidden = true;
+    else {
+      if (revealTodo) revealTodo.index = "read";
+      $("todo-error").hidden = true;
+    }
     renderOverview();
     refreshOpen(false);
     for (const id of restored) {
@@ -128,6 +131,10 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
       );
     }
     node.hidden = false;
+    if (!login && revealTodo) {
+      revealTodo.index = "unavailable";
+      finishLayout(false);
+    }
   }
 
   async function submitGesture(id, command) {
@@ -325,7 +332,7 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
     const bodyVersion = showBody && JSON.stringify([missing, record, wake, timezone, row.error]);
     const paintBody = showBody && row.bodyVersion !== bodyVersion;
     if (row.summaryVersion === summaryVersion && !paintBody) {
-      if (preservePosition && restoreOverview) finishLayout(currentPosition());
+      if (preservePosition && (restoreOverview || revealTodo)) finishLayout(currentPosition());
       return;
     }
     const position = preservePosition && currentPosition();
@@ -459,8 +466,9 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
   function finishLayout(position) {
     const page = overviewPage;
     const open = history.state.openTodos || {};
-    const row = todoRows.get(revealTodo);
-    if (row && reading() && (page || row.record !== undefined || row.error)) {
+    const row = todoRows.get(revealTodo?.id);
+    if (row && reading() && (revealTodo.index === "read" ||
+      revealTodo.index === "unavailable" && !row.item && row.checked === generation() && !row.reading)) {
       const title = row.summary.hidden ? row.node : row.summary;
       title.scrollIntoView({ block: "nearest" });
       title.focus({ preventScroll: true });

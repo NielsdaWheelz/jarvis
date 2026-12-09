@@ -135,8 +135,16 @@ internal fun Hours(
     val (_, report) = LocalProblem.current
     val owed = LocalOwed.current
     val todo = (visit.lastOrNull() as? Route.Todo)?.id
+    val urls = visit.map { Routes.url(it).toString() }
+    val reachable = visit.mapIndexedNotNull { depth, route ->
+        if (route == Route.Todos || route is Route.Todo) urls.take(depth + 1).joinToString("\n") else null
+    }
+    val root = Routes.url(Route.Todos).toString()
+    val waitingVisit = reachable.lastOrNull() ?: root
     var open by rememberSaveable { mutableStateOf(ArrayList(listOfNotNull(todo))) }
-    var waitingOpen by rememberSaveable(todo) { mutableStateOf<Boolean?>(null) }
+    var waitingByVisit by rememberSaveable { mutableStateOf(hashMapOf<String, Boolean>()) }
+    val indexedVisit = remember(visit) { mutableStateOf(false) }
+    val priorIndex = remember(visit) { reads.index.checked to reads.index.failure }
     LaunchedEffect(visit) { if (todo != null && todo !in open) open = ArrayList(open + todo) }
 
     val revision = reads.revision
@@ -144,7 +152,11 @@ internal fun Hours(
     val submit: (HabitCheck) -> Unit = { command ->
         scope.launch { reads.submit(command, api, history) }
     }
-    reads.index.load(revision, reload, poll = settled) { WorkRead(api.workIndex(), revision) }
+    reads.index.load(revision to visit, reload, poll = settled) {
+        val index = api.workIndex()
+        if (!index.clock.stale) indexedVisit.value = true
+        WorkRead(index, revision)
+    }
     reads.home.load("/api/home", reload, poll = settled) { api.selectedHome() }
     for (id in open) key(id) {
         reads.records.getOrPut(id, ::ReadState).load(id to revision, reload, poll = settled) {
@@ -157,7 +169,7 @@ internal fun Hours(
     val indexReady = indexAvailable && indexRead?.revision == revision
     val today = index?.clock?.today ?: todo?.let { reads.records[it]?.data?.value?.clock?.today } ?: LocalDate.now()
     val summaries = remember(index) { index?.items.orEmpty().associateBy { it.id } }
-    val showWaiting = waitingOpen ?: (todo?.let(summaries::get)?.section == WorkSection.Waiting)
+    val showWaiting = waitingByVisit[waitingVisit] ?: (todo?.let(summaries::get)?.section == WorkSection.Waiting)
     val waiting = index?.waiting?.let { tally ->
         listOfNotNull(
             "${tally.backlog} in backlog".takeIf { tally.backlog > 0 },
@@ -220,7 +232,9 @@ internal fun Hours(
     }
     if (waiting.isNotEmpty()) {
         rows += "waiting" to @Composable {
-            Pressable(waiting, { waitingOpen = !showWaiting },
+            Pressable(waiting, {
+                waitingByVisit = HashMap(waitingByVisit).apply { put(waitingVisit, !showWaiting) }
+            },
                 Modifier.semantics { stateDescription = if (showWaiting) "expanded" else "collapsed" },
                 clickLabel = if (showWaiting) "hide waiting todos" else "show waiting todos") {
                 BasicText(waiting, Modifier.fillMaxWidth(), style = type.murmur)
@@ -248,16 +262,15 @@ internal fun Hours(
     val list = rememberLazyListState()
     // an exact link owns a scroll anchor at its trail depth. the rows and their reads belong to the leaf.
     val scrolls = rememberSaveableStateHolder()
-    val urls = visit.map { Routes.url(it).toString() }
-    val reachable = visit.mapIndexedNotNull { depth, route ->
-        if (route == Route.Todos || route is Route.Todo) urls.take(depth + 1).joinToString("\n") else null
-    }
-    val root = Routes.url(Route.Todos).toString()
     var retainedVisits by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     if (reachable.isNotEmpty()) {
         SideEffect {
             if (retainedVisits != reachable) {
-                for (dropped in retainedVisits) if (dropped != root && dropped !in reachable) scrolls.removeState(dropped)
+                val dropped = retainedVisits.filter { it != root && it !in reachable }
+                for (visitKey in dropped) scrolls.removeState(visitKey)
+                if (dropped.isNotEmpty()) {
+                    waitingByVisit = HashMap(waitingByVisit).apply { for (visitKey in dropped) remove(visitKey) }
+                }
                 retainedVisits = ArrayList(reachable)
             }
         }
@@ -268,14 +281,16 @@ internal fun Hours(
             var placed by rememberSaveable { mutableStateOf(todo == null) }
             var restored by remember { mutableStateOf(false) }
             val todoOf = { key: String -> key.takeUnless { it.startsWith("owed/") }?.substringBefore('/') }
-            val openingIndex = index == null && reads.index.error == null
+            val exactDetail = todo?.let(summaries::containsKey) == false &&
+                (reads.index.checked != priorIndex.first || reads.index.failure !== priorIndex.second)
+            val readyToPlace = indexedVisit.value || exactDetail
             val ranked by rememberUpdatedState(remember(index, showWaiting) {
                 (if (showWaiting) agenda + waitingItems else agenda).map { it.id }
             })
-            LaunchedEffect(keys, settled, openingIndex) {
+            LaunchedEffect(keys, settled, readyToPlace) {
                 if (!settled || restored) return@LaunchedEffect
                 if (!placed) {
-                    if (openingIndex) return@LaunchedEffect
+                    if (!readyToPlace) return@LaunchedEffect
                     val target = keys.indexOf(todo)
                     if (target < 0) return@LaunchedEffect
                     list.scrollToItem(target)

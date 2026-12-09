@@ -316,7 +316,7 @@ class MemoryWorker:
                         execute=Available(search),
                         replay_policy=ReplayPolicy.BilledOnce,
                         implementation_revision="jarvis-pair-search-v5",
-                        policy_epoch=PolicyEpoch(self.pairing_revision),
+                        policy_epoch=PolicyEpoch(f"pairing-{self.pairing_revision}"),
                         policy_inputs={"scope": "claimed-unpaired-same-level-roots"},
                     )
                     definition, plan = build_pairing_role(

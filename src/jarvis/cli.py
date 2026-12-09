@@ -1258,15 +1258,16 @@ async def rebuild_memory(
                     text("""
                     UPDATE memory_state SET rebuild_declaration_sha256=:declaration,
                         rebuild_policy_sha256=:policy
-                    WHERE id=1 AND ((rebuild_declaration_sha256=:declaration
-                        AND rebuild_policy_sha256=:policy) OR (
-                        rebuild_declaration_sha256 IS NULL AND view_through=0
-                        AND leaf_scheduled_through=0
-                        AND NOT EXISTS (SELECT FROM memory_node)
-                        AND NOT EXISTS (SELECT FROM memory_compaction_work)))
+                    WHERE id=1 AND (:fresh OR (
+                        rebuild_declaration_sha256=:declaration
+                        AND rebuild_policy_sha256=:policy))
                     RETURNING rebuild_declaration_sha256
                     """),
-                    {"declaration": declaration_digest, "policy": policy_digest},
+                    {
+                        "declaration": declaration_digest,
+                        "policy": policy_digest,
+                        "fresh": not resume,
+                    },
                 )
                 if bound is None:
                     raise ConfigurationError(

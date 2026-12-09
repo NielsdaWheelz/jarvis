@@ -15,6 +15,14 @@ the branch implements private fixed siblings, semantic grouping of frozen whole-
 
 the macbook evidence directory is `~/.local/state/jarvis/qualification/whole-chat-implementation-20261209/`. start with `complexity.json`, `tlc-historical-cutoff.log`, `amended-wide-live-01/receipt.json`, `amended-contested-cutoff-01/receipt.json` and `stopped-v4-02/receipt.json`.
 
+## continuation
+
+the owner retired the fivefold release cap and kept first refusal, up to three model searches, and safe retry. the review still counts the full replacement against 525 lines and 52 decisions. the refactored selector measured 602 lines and 50 decisions in the comparable boundary, down from 624 and 54. it reuses the issued candidate's immutable eligibility, checks publication ownership in its write transaction, and keeps the exact source-sequence anchor for context.
+
+the briefing now derives the full frontier only on the first deliberate browse, using the already frozen cutoff and revision. the postgres probe first browsed after a later append and reopened the old original. public search leaves ranking intact and batches the hit reads per store. an eight-hit fixture used one result query instead of eight and returned the same ordered identities. a separate mixed-store comparison preserved byte-identical output across three cutoffs. these remove measurable work from the read path. they do not establish a foreground latency pass.
+
+the owner approved qualifying the existing stopped commands through postgres. the command contract remains a completed inventory or repair, with the same writer fences and source roles. the trial that only deferred python validators preserved the wire schemas and missed 400 ms. the exact direct postgres fixture passed every measured command and preserved full populated status, writer roles and checkpoints. production remains held while real-archive response, sustained capacity, history rebuild and installed capture remain unqualified.
+
 ## prior fragment-pairing qualification
 
 cutover held by the owner. the direct replacement measures 604 nonblank, noncomment lines and 50 decision points against 525 and 52 at baseline. the targets remain 105 and 10. this comparison includes the moved candidate and graph helpers. the new scheduling, provenance checks and publication rules add work outside that count. an experimental consolidation saved three tracked lines and moved historical context assembly under the archive lock.

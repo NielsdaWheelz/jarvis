@@ -109,7 +109,6 @@ from jarvis.agent_tools import (
     AgentWriteResult,
     AgentWriteTarget,
     ConversationLifecycle,
-    LifecycleAuthority,
     ManagedStopEvidence,
     ManagedSubject,
     NativeResearchGrant,
@@ -128,6 +127,7 @@ from jarvis.agent_tools import (
     WireFleetStatus,
     WireInputHistory,
     WireInventory,
+    WireLifecycleAuthority,
     WireManagedLaunch,
     WireManagedReceipt,
     WireMessageAnswerReceipt,
@@ -647,6 +647,8 @@ def decode_agent_reply[T: BaseModel](raw: bytes, model: type[T]) -> T | WireFail
     value = cast(dict[str, object], decoded)
     if type(value.get("ok")) is not bool:
         raise ValueError("invalid skid envelope")
+    if model is WireCloseReport and "operation" in value:
+        return model.model_validate(value)
     if value["ok"] and set(value) == {"ok", "result"}:
         return model.model_validate(value["result"])
     if not value["ok"] and set(value) == {"ok", "error"}:
@@ -1046,13 +1048,26 @@ class AgentController:
                     native_request_id = interaction.requestId
         lifecycle = None
         if view is not None and tool_id in {"agent.send", "agent.answer", "agent.stop"}:
+            if view.savedRef is None:
+                return refused("saved_authority_unavailable")
+            if (
+                isinstance(value, AgentStopInput)
+                and value.scope
+                and value.scope.startswith("turn/")
+                and value.scope != view.runningTurnRef
+            ):
+                return refused("scope_changed")
             placement = await self.resolve_machine(
                 target.machine, profile=view.target.profile, interface="managed"
             )
             if isinstance(placement, AgentError):
                 return placement
             lifecycle = placement.lifecycle
-            if lifecycle is None or lifecycle.host != view.target.session.machine:
+            selected = observed.session.liveTargets[0].address
+            if lifecycle is None or (lifecycle.host, lifecycle.enrollment) != (
+                selected.host,
+                selected.enrollment,
+            ):
                 return refused("saved_authority_unavailable")
         managed_live = [
             t.ref()
@@ -1063,7 +1078,10 @@ class AgentController:
             and t.binding.value.conversation == view.target.session.conversationId
             and t.binding.value.epoch == str(view.epoch)
         ]
+        if tool_id == "agent.close" and observed.session.closeRef is None:
+            return refused("current_close_reference_unavailable")
         return AgentWriteTarget(
+            close_ref=observed.session.closeRef if tool_id == "agent.close" else None,
             live=managed_live[0] if len(managed_live) == 1 else None,
             lifecycle=lifecycle,
             target=target,
@@ -1122,7 +1140,8 @@ class AgentController:
                 return AgentError(
                     code="machine_unavailable", dispatch="not_sent", machine=machine
                 )
-            authority = peers[0].lifecycleAuthority
+            advertised = peers[0].lifecycleAuthority
+            authority = advertised.identity() if advertised is not None else None
             if authority is None:
                 return AgentError(
                     code="host_scope_unavailable", dispatch="not_sent", machine=machine
@@ -1972,7 +1991,7 @@ class AgentController:
     ) -> AgentPlacement | AgentError:
         authority = await self.call(
             ["capabilities", "--machine-id", placement.machine_id],
-            LifecycleAuthority,
+            WireLifecycleAuthority,
         )
         if isinstance(authority, WireFailure):
             return AgentError(code=authority.code, dispatch="not_sent")
@@ -1982,7 +2001,7 @@ class AgentController:
             or authority.enrollment != placement.lifecycle.enrollment
         ):
             return AgentError(code="host_scope_unavailable", dispatch="not_sent")
-        return placement.model_copy(update={"lifecycle": authority})
+        return placement.model_copy(update={"lifecycle": authority.identity()})
 
     async def trust_inspect(
         self, value: AgentTrustInspectInput, context: ExecutionContext | None = None
@@ -2723,11 +2742,18 @@ class AgentController:
         self, value: AgentCloseInput, context: ExecutionContext
     ) -> HandlerSuccess[AgentCloseResult]:
         captured = await self._target(value, context)
+        if captured.close_ref is None:
+            self._failure(
+                WireFailure(
+                    code="current_close_reference_unavailable", dispatch="not_sent"
+                ),
+                target=value.target,
+            )
         result = await self.call(
             [
                 "close",
                 "--ref",
-                captured.ref,
+                captured.close_ref,
                 *(["--terminal-only"] if value.terminal_only else []),
             ],
             WireCloseReport,

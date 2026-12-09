@@ -243,6 +243,16 @@ class LifecycleAuthority(_Wire):
     storeIncarnation: CanonicalUuid
 
 
+class WireLifecycleAuthority(LifecycleAuthority):
+    checkout: Literal["checkout/2"]
+    managedOrchestration: Literal["managed-orchestration/1"] | None = None
+
+    def identity(self) -> LifecycleAuthority:
+        return LifecycleAuthority.model_validate(
+            self.model_dump(include=set(LifecycleAuthority.model_fields))
+        )
+
+
 class LifecycleRevision(_Wire):
     epoch: CanonicalUuid
     revision: int = Field(ge=0, strict=True)
@@ -1295,7 +1305,28 @@ OpenKind = Literal[
 ]
 
 
+class _RecoverySlot(_Wire):
+    sessionId: CanonicalUuid
+    revision: int = Field(gt=0, le=2**63 - 1, strict=True)
+
+
+class _RecoveryScope(_Wire):
+    profile: AgentLabel
+    provider: AgentLabel
+    account: AccountScope
+
+
+type ScopedCloseReference = Annotated[
+    str, Field(pattern=r"^s2c\.[a-f0-9-]{36}\.s2\.[A-Za-z0-9_-]+$", max_length=4137)
+]
+
+
 class AgentTerminal(_Wire):
+    slot: _RecoverySlot
+    scope: _RecoveryScope | None = None
+    surface: Literal["shell", "chat", "terminal"]
+    readiness: Literal["ready", "choose", "blocked"]
+    closeRef: ScopedCloseReference | None = None
     terminalStatus: WireTerminalStatus
     activePaneId: str
     open: SessionOpen
@@ -1304,7 +1335,7 @@ class AgentTerminal(_Wire):
     nameMode: Literal["automatic", "manual"]
     terminalHandle: AgentHandle
     ref: AgentReference
-    liveTargets: tuple[LiveTarget, ...] = Field(default=(), exclude=True)
+    liveTargets: tuple[LiveTarget] = Field(exclude=True)
     attachedClients: int = Field(ge=0, strict=True)
     cwd: str | None = None
     activeCommand: str | None = None
@@ -1330,14 +1361,28 @@ class AgentTerminal(_Wire):
     @model_validator(mode="after")
     def opens_this_session(self) -> AgentTerminal:
         ref = self.address
-        if self.terminalHandle != ref.handle():
-            raise ValueError("session handle differs from its reference")
-        if any(
-            isinstance(target.binding, _ManagedLive)
-            and target.binding.value.conversation != str(ref.conversationId)
-            for target in self.liveTargets
+        live = self.liveTargets[0]
+        if self.terminalHandle != ref.handle() or live.address.host != ref.machine:
+            raise ValueError("session handle or host differs from current target")
+        binding = live.binding.value
+        if isinstance(binding, _ManagedBinding):
+            if binding.conversation != str(ref.conversationId):
+                raise ValueError("current target names another conversation")
+        elif (
+            binding.session != ref.identityToken
+            or binding.session != f"{binding.server}.{ref.tmuxId[1:]}"
+            or binding.pane != ref.paneId
+            or (
+                isinstance(binding, _OwnedBinding)
+                and binding.generation != str(ref.generation)
+            )
+            or (isinstance(binding, _ImportedBinding) and binding.birth != ref.root)
         ):
-            raise ValueError("inventory live reference names another conversation")
+            raise ValueError("current target names another terminal")
+        if self.closeRef is not None:
+            _, store, encoded = self.closeRef.split(".", 2)
+            if str(UUID(store)) != store or encoded != live.ref():
+                raise ValueError("close reference differs from current target")
         match self.open:
             case _ManagedOpen(target=target) | _DirectOpen(target=target):
                 if (
@@ -1520,7 +1565,6 @@ class RecoveryFailure(_Wire):
 
 class RecoveryResume(_Wire):
     requestedPanes: int = Field(ge=0, strict=True)
-    inferredPanes: int = Field(ge=0, strict=True)
     skippedAgentPanes: int = Field(ge=0, strict=True)
 
 
@@ -1536,15 +1580,71 @@ class Recovery(_Wire):
             raise ValueError("recovery state and failure disagree")
         if self.state == "recovered" and self.savedAt is None:
             raise ValueError("recovered state requires a saved checkpoint")
-        if self.resume is not None and (
-            self.state != "recovered"
-            or self.resume.inferredPanes > self.resume.requestedPanes
-        ):
+        if self.resume is not None and self.state != "recovered":
             raise ValueError("invalid recovered pane counts")
         return self
 
 
+class _PendingOperation(_Wire):
+    operation: LifecycleOperation
+
+
+class _PendingReason(_Wire):
+    reason: AgentLabel
+
+    @field_validator("reason")
+    @classmethod
+    def display_reason(cls, reason: str) -> str:
+        bidi_and_separators = (
+            "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+            "\u2066\u2067\u2068\u2069\u2028\u2029"
+        )
+        if any(c in bidi_and_separators for c in reason):
+            raise ValueError("invalid recovery reason")
+        return reason
+
+
+class _UnverifiedOperation(_PendingReason, _PendingOperation):
+    pass
+
+
+class _Opening(_Wire):
+    kind: Literal["opening"]
+    value: _PendingOperation
+
+
+class _PendingDecision(_Wire):
+    kind: Literal["choose", "blocked"]
+    value: _PendingReason
+
+
+class _Unverified(_Wire):
+    kind: Literal["unverified"]
+    value: _UnverifiedOperation
+
+
+class _PendingSlot(_Wire):
+    slot: _RecoverySlot
+    state: Annotated[
+        _Opening | _PendingDecision | _Unverified, Field(discriminator="kind")
+    ]
+    name: str
+    group: str | None = None
+    workspace: str | None = None
+    scope: _RecoveryScope | None = None
+    observed_at: AwareDatetime
+
+
+class _RecoveryCounts(_Wire):
+    chats: int = Field(ge=0, strict=True)
+    shells: int = Field(ge=0, strict=True)
+    terminals: int = Field(ge=0, strict=True)
+    outstanding: int = Field(ge=0, strict=True)
+
+
 class Peer(_Wire):
+    pending: tuple[_PendingSlot, ...] = ()
+    counts: _RecoveryCounts | None = None
     terminalUnavailable: bool = False
     label: AgentLabel
     machine: AgentMachineId
@@ -1554,7 +1654,7 @@ class Peer(_Wire):
     sessions: tuple[AgentTerminal, ...] | None = None
     recovery: Recovery | None = None
     current: LifecycleRevision | None = None
-    lifecycleAuthority: LifecycleAuthority | None = None
+    lifecycleAuthority: WireLifecycleAuthority | None = None
     error: WireFailure | None = None
 
     @model_validator(mode="after")
@@ -1568,15 +1668,44 @@ class Peer(_Wire):
             self.profiles
         ):
             raise ValueError("peer inventory repeats a profile")
-        if (self.current is None) != (self.lifecycleAuthority is None):
-            raise ValueError("incomplete lifecycle observation")
         authority = self.lifecycleAuthority
-        if authority is not None and (not self.ok or authority.host != self.machine):
+        if any(
+            (item is not None) != self.ok
+            for item in (self.current, authority, self.counts)
+        ):
+            raise ValueError("incomplete current observation")
+        if authority is None or self.counts is None:
+            if self.pending:
+                raise ValueError("failed peer advertises recovery slots")
+            return self
+        if authority.host != self.machine:
             raise ValueError("lifecycle authority belongs to another host")
+        rows = self.sessions or ()
+        slots = [s.slot.sessionId for s in rows] + [
+            p.slot.sessionId for p in self.pending
+        ]
+        if len(set(slots)) != len(slots):
+            raise ValueError("repeated current slot")
+        surfaces = [s.surface for s in rows]
+        if (
+            self.counts.chats,
+            self.counts.shells,
+            self.counts.terminals,
+            self.counts.outstanding,
+        ) != (
+            surfaces.count("chat"),
+            surfaces.count("shell"),
+            surfaces.count("terminal"),
+            len(self.pending),
+        ):
+            raise ValueError("current counts differ from observed slots")
         for session in self.sessions or ():
+            if session.closeRef is not None and (
+                session.closeRef.split(".", 2)[1] != authority.storeIncarnation
+            ):
+                raise ValueError("close reference belongs to another store")
             if session.address.machine != self.machine or any(
                 target.address.host != self.machine
-                or authority is None
                 or target.address.enrollment != authority.enrollment
                 for target in session.liveTargets
             ):
@@ -2655,6 +2784,9 @@ class AccountUsageLimits(ClosedModel):
 
 
 class AgentManagedView(ClosedModel):
+    savedRef: LiveReference | None = None
+    runningTurnRef: str | None = Field(default=None, max_length=8192)
+    orchestrationModes: tuple[Literal["independent", "steer"], ...] = ()
     usageLimits: AccountUsageLimits | None = None
     epoch: UUID
     proposedPlans: tuple[ProposedPlanSummary, ...] = ()
@@ -3050,6 +3182,40 @@ class ObservedSession(_Wire):
     managed: WireManagedView | None = None
     managedError: WireFailure | None = None
 
+    @model_validator(mode="after")
+    def observed_host(self) -> Self:
+        if self.machine != self.session.address.machine:
+            raise ValueError("inspection belongs to another host")
+        view = self.managed
+        if view is None:
+            return self
+        if view.savedRef is None:
+            if view.runningTurnRef is not None or view.orchestrationModes:
+                raise ValueError("managed control lacks its saved subject")
+            return self
+        saved = ManagedAddress.parse(view.savedRef)
+        live = self.session.liveTargets[0]
+        if (
+            not self.matches_managed_actor()
+            or saved.host != live.address.host
+            or saved.enrollment != live.address.enrollment
+            or saved.conversation.model_dump() != view.target.conversation.model_dump()
+            or not isinstance(live.binding, _ManagedLive)
+            or live.binding.value.epoch != str(view.epoch)
+        ):
+            raise ValueError("managed saved subject differs from its captured writer")
+        if view.runningTurnRef is not None and (
+            not view.currentRoot
+            or view.runningTurnRef
+            != ManagedTurn(
+                conversation=saved,
+                writerEpoch=str(view.epoch),
+                receivingTurn=view.currentRoot,
+            ).ref()
+        ):
+            raise ValueError("managed turn differs from its captured writer")
+        return self
+
     def matches_managed_actor(self) -> bool:
         view, agent = self.managed, self.session.agent
         if view is None or agent is None:
@@ -3137,6 +3303,9 @@ class AgentWriteResult(_Wire):
 
 
 class AgentCloseReceipt(_Wire):
+    operation: LifecycleOperation | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
     interrupt: Literal["written", "not_sent", "unknown"]
     terminal: Literal["closed", "not_closed", "unknown"]
     requestRef: AgentReference | None = None
@@ -3163,83 +3332,126 @@ class _CloseRef(SessionRef):
         return self
 
 
-class _CloseTarget(_Wire):
-    ref: _CloseRef
-    name: str
-    machine: AgentLabel
+class _CloseEffect(_Wire):
+    phase: Literal["closed", "refused", "unresolved"]
+    interrupt: Literal["written", "not_sent", "unknown"] | None = None
+    terminal: (
+        Literal["closed", "not_sent", "unknown", "outer_closed", "observed_ended"]
+        | None
+    ) = None
+    writer: Literal["provider_released", "retirement_refused", "unknown"] | None = None
+    reason: str | None = None
+    exitProof: str | None = None
 
 
-class _CloseOutcome(_CloseTarget):
-    interrupt: Literal["written", "not_sent", "unknown"]
-    terminal: Literal["closed", "remaining", "unknown"]
+class _ProposedMember(BaseModel):
+    # The signed CLI validates the plan digest and members. Jarvis can only decline it.
+    target: LiveTarget
+    incarnation: CanonicalUuid
 
 
-class _FenceFailure(_CloseTarget):
-    failure: WireFailure
+class _CloseProposal(_Wire):
+    id: CanonicalUuid
+    digest: AccountScope
+    members: tuple[_ProposedMember, ...] = Field(min_length=1)
+
+
+class _LeafClose(_Wire):
+    root: _LiveAddress
+    phase: Literal["closed", "needs_confirmation", "refused", "unresolved", "closing"]
+    reason: str | None = None
+    historical: StrictBool = False
+    parentCleanup: Literal["pending"] | None = None
+    effect: _CloseEffect | None = None
+    plan: _CloseProposal | None = None
 
 
 class WireCloseReport(_Wire):
-    terminalOnly: StrictBool
-    proposed: tuple[_CloseTarget, ...] = ()
-    targets: tuple[_CloseOutcome, ...] = ()
-    failure: WireFailure | None = None
-    cleanupFailure: WireFailure | None = None
-    fenceFailures: tuple[_FenceFailure, ...] = ()
+    ok: StrictBool
+    operation: str
+    result: _LeafClose
+    message: str | None = None
 
     def receipt(
         self, captured: AgentWriteTarget, terminal_only: bool
     ) -> WireFailure | AgentCloseReceipt:
-        if self.terminalOnly != terminal_only:
-            raise ValueError("close mode changed")
-        ref = _CloseRef.model_validate_json(urlsafe_b64decode(captured.ref + "==="))
-
-        def matches(target: _CloseTarget) -> bool:
-            # Explicit terminal-only binds the lifetime even if its active pane changed.
-            return (
-                target.machine == captured.target.machine
-                and target.ref.machine == ref.machine
-                and target.ref.conversationId == ref.conversationId
-                and target.ref.tmuxId == ref.tmuxId
-                and target.ref.identityToken == ref.identityToken
-                and (
-                    terminal_only
-                    or (target.ref.paneId, target.ref.generation, target.ref.root)
-                    == (ref.paneId, ref.generation, ref.root)
-                )
-            )
-
-        if self.proposed:
-            if not (
-                len(self.proposed) > 1
-                and matches(self.proposed[-1])
-                and self.failure is not None
-                and self.failure.code == "BranchConfirmationRequired"
-                and self.failure.dispatch == "not_sent"
-                and not (self.targets or self.cleanupFailure or self.fenceFailures)
+        if captured.close_ref is None:
+            raise ValueError("close lacks original store and instance")
+        _, store, live_ref = captured.close_ref.split(".", 2)
+        live = _LiveReferenceDocument.model_validate_json(
+            urlsafe_b64decode(live_ref[3:] + "===")
+        ).value
+        namespace, nonce = self.operation.split(".")
+        key = LifecycleOperation(storeIncarnation=namespace, id=nonce)
+        row, effect = self.result, self.result.effect
+        if store != key.storeIncarnation or row.root != live.address or row.historical:
+            raise ValueError("close receipt changed its captured target or store")
+        if self.ok != (row.phase == "closed" and row.parentCleanup is None):
+            raise ValueError("close status and receipt disagree")
+        if (row.phase == "needs_confirmation") != (row.plan is not None):
+            raise ValueError("unexpected close plan")
+        if row.plan:
+            root = row.plan.members[0]
+            if (
+                effect
+                or row.plan.id != key.id
+                or root.target != live
+                or root.incarnation != store
             ):
-                raise ValueError("invalid branch proposal")
-            return self.failure
-        if len(self.targets) != 1 or not matches(self.targets[0]):
-            raise ValueError("close changed its target")
-        target = self.targets[0]
-        if terminal_only and target.interrupt != "not_sent":
-            raise ValueError("terminal-only close contains interruption")
-        if any(not matches(fence) for fence in self.fenceFailures):
-            raise ValueError("close fence changed its target")
-        failure = self.failure or self.cleanupFailure
-        if failure is None and self.fenceFailures:
-            failure = self.fenceFailures[0].failure
+                raise ValueError("close proposal changed its original selection")
+            return WireFailure(code="BranchConfirmationRequired", dispatch="not_sent")
+        if effect is not None and effect.phase != row.phase:
+            raise ValueError("close phase and effect disagree")
+        interrupt = effect.interrupt or "not_sent" if effect is not None else "not_sent"
+        without_keys = terminal_only or live.binding.kind == "managed"
+        if without_keys and interrupt != "not_sent":
+            raise ValueError("selected close mode does not allow interruption")
+        if row.phase == "refused":
+            if effect and (
+                interrupt != "not_sent"
+                or effect.terminal not in {None, "not_sent"}
+                or effect.writer not in {None, "retirement_refused"}
+                or effect.exitProof
+            ):
+                raise ValueError("refusal contains a dispatched close")
+            return WireFailure(
+                code=(effect.reason if effect else None)
+                or row.reason
+                or "close_refused",
+                dispatch="not_sent",
+            )
+        if row.phase == "closed" and (
+            effect is None
+            or not effect.exitProof
+            or not (
+                effect.writer == "provider_released"
+                or (live.binding.kind != "managed" and effect.terminal == "closed")
+            )
+        ):
+            raise ValueError("close lacks evidence that the selected instance ended")
         return AgentCloseReceipt(
-            interrupt=target.interrupt,
             requestRef=captured.ref,
-            terminal="not_closed"
-            if target.terminal == "remaining"
-            else target.terminal,
-            **({"failure": failure} if failure is not None else {}),
+            operation=key,
+            terminal="closed" if row.phase == "closed" else "unknown",
+            interrupt=interrupt
+            if without_keys or row.phase == "closed" or effect is not None
+            else "unknown",
+            **(
+                {
+                    "failure": WireFailure(
+                        code="parent_cleanup_pending", dispatch="unknown"
+                    )
+                }
+                if row.parentCleanup
+                else {}
+            ),
         )
 
 
 class AgentWriteTarget(ClosedModel):
+    close_ref: ScopedCloseReference | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
     lifecycle: LifecycleAuthority | None = Field(
         default=None, exclude_if=lambda x: x is None
     )
@@ -3802,6 +4014,10 @@ class ManagedTurn(_Wire):
     writerEpoch: CanonicalUuid
     receivingTurn: str = Field(min_length=1)
 
+    def ref(self) -> str:
+        native = urlsafe_b64encode(self.receivingTurn.encode()).rstrip(b"=").decode()
+        return f"turn/{self.conversation.ref()}/{self.writerEpoch}/{native}"
+
 
 class ManagedInputBinding(ManagedTurn):
     acceptedItem: str = Field(min_length=1)
@@ -4290,11 +4506,7 @@ class ManagedStopScope(
                 raise ValueError("stop task changed kind")
             return item.task.ref()
         if isinstance(item, _AttentionTurn):
-            turn = item.turn
-            native = (
-                urlsafe_b64encode(turn.receivingTurn.encode()).rstrip(b"=").decode()
-            )
-            return f"turn/{turn.conversation.ref()}/{turn.writerEpoch}/{native}"
+            return item.turn.ref()
         return item.session.ref()
 
 

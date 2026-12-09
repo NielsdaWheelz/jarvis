@@ -173,7 +173,7 @@ class MemoryService:
             case ViewInput():
                 return await self.library.view(value.cursor, cutoff=cutoff, grant=grant)
             case ZoomInput():
-                return await self.library.zoom(value.node, cutoff=cutoff)
+                return await self.library.zoom(value.node, cutoff=cutoff, grant=grant)
             case DateInput():
                 return await self.library.date(
                     value.position, cutoff=cutoff, generation=value.generation

@@ -21,6 +21,8 @@ four interleaved fresh installed-wheel runs per version used the same local post
 
 a december 9 macbook comparison used the same 0043 fixture, immutable library pin, and release bytecode settings. removing native-agent imports lowered complete-result maxima for status, compression retry and capture retry from 882, 864 and 824 ms to 761, 651 and 665 ms. the same operations in an already-running process took at most 46, 31 and 38 ms. retries still respect both writer leases. receipts are in `~/.local/state/jarvis/qualification/conversation-memory-cutover-20261209/operator-compiled-comparison.json`.
 
+the v4 candidate at jarvis `ed49da43` and universal-memory `7ea19501` was installed into a fresh, bytecode-compiled macbook fixture. completed-result maxima were 604 ms for status, 591 ms for compression retry and 565 ms for capture retry. from an already-imported process with a fresh db connection the maxima were 113, 97 and 110 ms. the commands returned their expected results and respected both writer leases. the cutover remains held. see `~/.local/state/jarvis/qualification/whole-chat-implementation-20261209/operator-final-03/receipt.json`.
+
 the owner kept the 400 ms completed-result rule, including cold start. a persistent operator transport would need to preserve which owner can repair capture or compaction and support repair when the normal writer is stopped. the current implementation keeps the existing command and authority.
 
 time both installed commands against a local migrated database with their normal settings. resolution requires the first result within 400 ms, including ordinary startup and database access.

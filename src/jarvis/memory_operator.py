@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from psycopg import Connection, connect
 from psycopg.rows import dict_row
-from universal_memory.nexus_registration import REGISTRATION_ROW, registration_from_row
 from universal_memory.operator import (
     archive_status,
     resolve_capture,
@@ -44,6 +43,11 @@ def memory_status(settings: MemoryStatusSettings) -> dict[str, object]:
         declared = {(lane.machine, lane.account): lane for lane in config.lanes}
         registration = None
         if config.nexus_client is not None:
+            from universal_memory.nexus_registration import (
+                REGISTRATION_ROW,
+                registration_from_row,
+            )
+
             with connection.cursor(row_factory=dict_row) as cursor:
                 row = cursor.execute(
                     REGISTRATION_ROW, {"owner": str(config.nexus_client.owner_user_id)}

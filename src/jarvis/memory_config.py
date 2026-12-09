@@ -11,9 +11,8 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from universal_memory import MemoryError
-from universal_memory.policy import canonical_json
-from universal_memory.types import Account, Lane, Machine, supports_account
+from universal_memory.capture_identity import Account, Lane, Machine, supports_account
+from universal_memory.policy import MemoryError, canonical_json
 
 from jarvis.config import ConfigurationError
 

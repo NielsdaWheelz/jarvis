@@ -14,7 +14,6 @@ from zoneinfo import ZoneInfo
 from llm_agent_kernel import (
     AgentDefinition,
     CancellationToken,
-    ContextLimitExceeded,
     HostInput,
     InputId,
     OneShotCompleted,
@@ -23,7 +22,6 @@ from llm_agent_kernel import (
     ProviderSessionPort,
     RunId,
     TransientModelDecisions,
-    bootstrap_context,
     run_one_shot,
 )
 from llm_agent_kernel.events import EventKind, KernelEvent
@@ -371,67 +369,53 @@ class MemoryWorker:
                         ),
                     )
                 )
-                try:
-                    bootstrap_context(definition, inputs, instant, plan, sections)
-                except ContextLimitExceeded:
-                    answer = _RetryWork("context_too_large")
-                else:
-                    await self.owner.require_current(permit)
-                    if cancellation.cancelled:
-                        return False
-                    may_have_submitted = True
-                    outcome = await run_one_shot(
-                        decisions=TransientModelDecisions(),
-                        run_id=run_id,
-                        definition=definition,
-                        inputs=inputs,
-                        as_of=instant,
-                        plan=plan,
-                        source_sections=sections,
-                        owner=self.owner,
-                        permit=permit,
-                        provider=self.provider,
-                        dispatcher=dispatcher,
-                        budget_factory=ExactToolBudgetFactory(),
-                        cancellation=cancellation,
-                        field_diagnostics=True,
-                        event_sink=_MemoryFailureEvents(task),
-                    )
-                    LOGGER.info(
-                        "compaction work=%d kind=%s input=%d output=%d "
-                        "turns=%d outcome=%s",
-                        task.work_id,
-                        task.kind,
-                        outcome.metrics.usage.input_tokens,
-                        outcome.metrics.usage.output_tokens,
-                        outcome.metrics.provider_turns,
-                        outcome.type,
-                    )
-                    if (
-                        outcome.type is OneShotStopKind.cancelled
-                        and outcome.metrics.provider_turns == 0
-                    ):
-                        may_have_submitted = False
-                        preempted = True
-                    if (
-                        cancellation.cancelled
-                        or outcome.type is OneShotStopKind.cancelled
-                    ):
-                        return False
-                    if isinstance(outcome, OneShotCompleted):
-                        answer = (
-                            outcome
-                            if search_error is None
-                            else _RetryWork(
-                                f"pair_search_{search_error.code}",
-                                charge=search_error.code != "rate_limited",
-                            )
+                if cancellation.cancelled:
+                    return False
+                may_have_submitted = True
+                outcome = await run_one_shot(
+                    decisions=TransientModelDecisions(),
+                    run_id=run_id,
+                    definition=definition,
+                    inputs=inputs,
+                    as_of=instant,
+                    plan=plan,
+                    source_sections=sections,
+                    owner=self.owner,
+                    permit=permit,
+                    provider=self.provider,
+                    dispatcher=dispatcher,
+                    budget_factory=ExactToolBudgetFactory(),
+                    cancellation=cancellation,
+                    field_diagnostics=True,
+                    event_sink=_MemoryFailureEvents(task),
+                )
+                LOGGER.info(
+                    "compaction work=%d kind=%s input=%d output=%d turns=%d outcome=%s",
+                    task.work_id,
+                    task.kind,
+                    outcome.metrics.usage.input_tokens,
+                    outcome.metrics.usage.output_tokens,
+                    outcome.metrics.provider_turns,
+                    outcome.type,
+                )
+                may_have_submitted = outcome.metrics.provider_turns > 0
+                if cancellation.cancelled or outcome.type is OneShotStopKind.cancelled:
+                    preempted = True
+                    return False
+                if isinstance(outcome, OneShotCompleted):
+                    answer = (
+                        outcome
+                        if search_error is None
+                        else _RetryWork(
+                            f"pair_search_{search_error.code}",
+                            charge=search_error.code != "rate_limited",
                         )
-                    elif outcome.type is OneShotStopKind.quota_exhausted:
-                        self.routes.opening_failed(selected.route)
-                        answer = _RetryWork("quota_exhausted", charge=False)
-                    else:
-                        answer = _RetryWork(outcome.type.value)
+                    )
+                elif outcome.type is OneShotStopKind.quota_exhausted:
+                    self.routes.opening_failed(selected.route)
+                    answer = _RetryWork("quota_exhausted", charge=False)
+                else:
+                    answer = _RetryWork(outcome.type.value)
             self.owner.require_issuer(permit)
             async with self.owner.database.begin() as connection:
                 if (

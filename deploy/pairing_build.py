@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from psycopg import AsyncConnection as CopyConnection
     from sqlalchemy.ext.asyncio import AsyncConnection
 
-PAIRING_SCHEMA = "0043"
+PAIRING_SCHEMA = "0044"
 TABLES = (memory_node, memory_node_child, memory_compaction_work)
 ROOT = Path(__file__).resolve().parents[1]
 

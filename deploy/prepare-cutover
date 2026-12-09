@@ -305,11 +305,11 @@ def check_qualification(document, manifest):
             and re.fullmatch(r"[0-9a-f]{64}", pairing)
             and type(cutoff) is int
             and cutoff >= 0,
-            "0043 requires a verified pairing build from 0042",
+            "0044 requires a verified pairing build from 0042",
         )
     else:
         require(
-            pairing is None and cutoff is None, "pairing build applies to 0043 only"
+            pairing is None and cutoff is None, "pairing build applies to 0044 only"
         )
     return qualified_work(document, manifest)
 

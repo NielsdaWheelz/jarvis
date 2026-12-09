@@ -33,7 +33,13 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from universal_memory import MemoryError, NexusSubmission, Submission
 from universal_memory.archive import conversation_receipt
-from universal_memory.policy import BATCH_EVENTS, BODY_BYTES, NOTICE
+from universal_memory.policy import (
+    BATCH_EVENTS,
+    BODY_BYTES,
+    NOTICE,
+    PAIRING_PROJECTION,
+    PAIRING_PROJECTION_HEADER,
+)
 from universal_memory.schema import memory_lane, source_conversation
 from universal_memory.tools import (
     MEMORY_READ_SPECS,
@@ -108,6 +114,7 @@ class _MemoryBoundary:
         request = Request(scope, receive)
         request_id = str(uuid4())
         status = 500
+        projection_header: tuple[bytes, bytes] | None = None
 
         async def identified(message: Message) -> None:
             nonlocal status
@@ -117,6 +124,8 @@ class _MemoryBoundary:
                     *message.get("headers", []),
                     (b"x-request-id", request_id.encode()),
                 ]
+                if projection_header is not None:
+                    message["headers"].append(projection_header)
             await send(message)
 
         try:
@@ -137,6 +146,14 @@ class _MemoryBoundary:
             origin = request.headers.get("origin")
             if origin is not None and origin not in self.config.origins:
                 raise MemoryError("forbidden")
+            if isinstance(scope.get("memory_client"), NexusClient):
+                projection = str(PAIRING_PROJECTION)
+                if request.headers.get(PAIRING_PROJECTION_HEADER) != projection:
+                    raise MemoryError("unsupported")
+                projection_header = (
+                    PAIRING_PROJECTION_HEADER.encode(),
+                    projection.encode(),
+                )
             body = await read_body(
                 request.stream(), BODY_BYTES, MemoryError("event_too_large")
             )

@@ -43,6 +43,7 @@ def run(arguments: argparse.Namespace) -> int:
                     json.dumps(
                         memory_status(MemoryStatusSettings.from_env()),
                         sort_keys=True,
+                        separators=(",", ":"),
                     )
                 )
             else:

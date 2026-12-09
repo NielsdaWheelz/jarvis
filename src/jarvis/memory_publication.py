@@ -31,15 +31,15 @@ WITH candidates AS (
     CROSS JOIN (VALUES (1, 'call'), (2, 'reply')) AS part(phase, kind)
     WHERE a.memory_admitted AND a.conversation_id = %(scope)s
       AND (part.kind = 'call' OR i.reply_receipt IS NOT NULL)
+), archived AS MATERIALIZED (
+    SELECT native_event_id FROM source_record
+    WHERE conversation_id = (
+        SELECT id FROM source_conversation
+        WHERE provider = 'jarvis' AND native_id = %(archive_key)s
+    )
 ), pending AS (
     SELECT c.* FROM candidates c
-    WHERE NOT EXISTS (
-        SELECT FROM source_record r
-        WHERE r.conversation_id = (
-            SELECT id FROM source_conversation
-            WHERE provider = 'jarvis' AND native_id = %(archive_key)s
-        ) AND r.native_event_id = c.event_id
-    )
+    WHERE NOT EXISTS (SELECT FROM archived a WHERE a.native_event_id = c.event_id)
 )
 """
 

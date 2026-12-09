@@ -53,7 +53,8 @@ CREATE TABLE memory_node (
     CONSTRAINT ck_memory_node_origin CHECK (
         (conversation_id IS NULL AND first_sequence IS NULL AND start_slot IS NULL)
         OR (conversation_id IS NOT NULL AND first_sequence IS NOT NULL
-            AND first_sequence >= 0 AND (start_slot IS NULL OR start_slot >= 0))
+            AND first_sequence >= 0 AND (start_slot IS NULL
+                OR (start_slot >= 0 AND start_slot % (1::bigint << level) = 0)))
     ),
     CONSTRAINT ck_memory_node_chat_domain CHECK (
         (chat_part_count IS NULL AND chat_end_sequence IS NULL AND chat_revision IS NULL)
@@ -70,7 +71,7 @@ CREATE TABLE memory_node (
 );
 
 CREATE INDEX ix_memory_node_level_id ON memory_node (level, id);
-CREATE UNIQUE INDEX ix_memory_node_block ON memory_node (conversation_id, level, start_slot)
+CREATE UNIQUE INDEX uq_memory_node_ordinary_block ON memory_node (conversation_id, level, start_slot)
     WHERE start_slot IS NOT NULL;
 
 CREATE UNIQUE INDEX uq_memory_node_chat_snapshot

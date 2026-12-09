@@ -219,7 +219,10 @@ class MemoryWorker:
                         )
                         now = datetime.now(UTC)
                         if due is None:
-                            if work["leaf"]["failed"] or work["pair"]["failed"]:
+                            if any(
+                                work[kind]["failed"]
+                                for kind in ("leaf", "pair", "snapshot")
+                            ):
                                 raise MemoryError("compaction_parked")
                             raise MemoryError(reason)
                         delay = (due - now).total_seconds()

@@ -346,7 +346,7 @@ class MemoryWorker:
                         "target_bytes": NODE_TARGET_BYTES,
                         "hard_bytes": NODE_HARD_BYTES,
                     }
-                    if task.kind == "leaf":
+                    if task.kind in ("leaf", "snapshot"):
                         payload["source"] = task.source
                     else:
                         payload["children"] = [

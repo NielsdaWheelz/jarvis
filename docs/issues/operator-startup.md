@@ -35,7 +35,7 @@ the final candidate converts only uuid and timestamp fields and writes compact j
 
 the owner kept the 400 ms completed-result rule, including cold start. a persistent operator transport would need to preserve which owner can repair capture or compaction and support repair when the normal writer is stopped. the current implementation keeps the existing command and authority.
 
-time both installed commands against a local migrated database with their normal settings. resolution requires the first result within 400 ms, including ordinary startup and database access.
+the owner later accepted the [full cold status timing exception](memory-status-inventory-latency.md) and kept the complete output. the 400 ms completed-result requirement still applies to both installed retry commands under their normal settings.
 
 ## stock host cleanup
 

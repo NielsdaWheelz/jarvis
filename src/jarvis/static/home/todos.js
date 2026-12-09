@@ -1,8 +1,64 @@
 import { button, el, link } from "./home-dom.js";
 import { linkDestination, linkedText } from "./chat-reader.js";
 
-const civilDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+const shortWeekday = new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "UTC" });
+const shortMonth = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });
+const spokenDate = new Intl.DateTimeFormat("en-GB", {
+  weekday: "long", day: "numeric", month: "long", timeZone: "UTC",
+});
+const svgNamespace = "http://www.w3.org/2000/svg";
 const commandsKey = "jarvis-habit-checks";
+
+function svgNode(tag, attributes) {
+  const node = document.createElementNS(svgNamespace, tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  return node;
+}
+
+function workSign(item) {
+  const svg = svgNode("svg", {
+    class: "work-sign", viewBox: "0 0 24 24", "aria-hidden": "true",
+    fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round",
+  });
+  if (item.kind === "habit") {
+    const kept = item.date && item.checked;
+    if (!item.date) svg.classList.add("work-sign-unknown");
+    if (kept) svg.classList.add("work-sign-kept");
+    svg.append(svgNode("path", kept
+      ? { d: "M12 3.25 20.75 12 12 20.75 3.25 12Z", fill: "currentColor", stroke: "none" }
+      : { d: "M12 4.25 19.75 12 12 19.75 4.25 12Z" }));
+    return svg;
+  }
+  const state = item.state;
+  if (state === "done") {
+    svg.append(svgNode("circle", { cx: 12, cy: 12, r: 7.75, fill: "currentColor", stroke: "none" }),
+      svgNode("path", { d: "M8.75 12.25l2.25 2.25 4.25-4.25", class: "work-sign-tick" }));
+    return svg;
+  }
+  const ring = svgNode("circle", { cx: 12, cy: 12, r: 6.5, ...(state === "backlog" && {
+    "stroke-dasharray": "6.4 3.81", "stroke-dashoffset": 3.2, "stroke-linecap": "butt",
+  }) });
+  svg.append(ring);
+  if (state === "doing_now") svg.append(svgNode("path", {
+    d: "M12 5.5a6.5 6.5 0 0 0 0 13z", fill: "currentColor", stroke: "none",
+  }));
+  if (state === "blocked") svg.append(svgNode("path", { d: "M9 12h6" }));
+  if (state === "cancelled") svg.append(svgNode("path", { d: "M8.4 15.6l7.2-7.2" }));
+  return svg;
+}
+
+function deadline(date, today, state) {
+  if (!date || !today) return { text: "", tone: "", spoken: "" };
+  const time = new Date(date), days = (time - Date.parse(today)) / 86_400_000;
+  const year = date.slice(0, 4) === today.slice(0, 4) ? "" : " " + time.getUTCFullYear();
+  const spoken = "due " + spokenDate.format(time).toLowerCase() + year;
+  if (state === "done" || state === "cancelled") return { text: "", tone: "", spoken };
+  if (days < 0) return { text: `${-days}d late`, tone: "late", spoken };
+  if (days === 0) return { text: "today", tone: "today", spoken };
+  if (days === 1) return { text: "tomorrow", tone: "", spoken };
+  if (days <= 6) return { text: shortWeekday.format(time).toLowerCase(), tone: "", spoken };
+  return { text: time.getUTCDate() + " " + shortMonth.format(time).toLowerCase() + year, tone: "", spoken };
+}
 
 export function todoEntry(id) {
   return { canvasSelection: "/todos", todoTarget: id, openTodos: { [id]: [] } };
@@ -27,6 +83,7 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
     if (ver !== generation() || before !== settled) return;
     if (response.status === 503) {
       failed(false, page.detail);
+      refreshOpen(false);
       return;
     }
     if (!response.ok) throw new Error("couldn’t read work");
@@ -124,8 +181,10 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
   function checkHabit(row, item) {
     const saved = pending.get(row.id);
     if (saved) return submitGesture(row.id, saved);
+    const timezone = row.item ? overviewPage?.timezone : row.record?.timezone;
+    if (!timezone) return;
     const today = new Intl.DateTimeFormat("en-CA", {
-      timeZone: overviewPage.timezone, year: "numeric", month: "2-digit", day: "2-digit",
+      timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
     }).format(new Date());
     if (today !== item.date) {
       $("todo-action-status").textContent = "the nexus day changed. try again after refresh.";
@@ -216,7 +275,11 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
     summary.className = "todo-summary";
     summary.dataset.control = "title";
     summary.setAttribute("aria-controls", body.id);
-    summary.append(el("span"), el("small"));
+    const tail = el("small");
+    tail.setAttribute("aria-hidden", "true");
+    summary.append(el("span"), tail);
+    const sign = el("span", undefined, "todo-sign");
+    sign.setAttribute("aria-hidden", "true");
     const quick = button("", () => {
       const item = row.item || row.record?.record;
       if (item?.kind === "habit" && item.date) void checkHabit(row, item);
@@ -226,21 +289,15 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
     const nexus = link("", "#", "todo-nexus");
     nexus.target = "_blank";
     nexus.rel = "noopener noreferrer";
-    const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    mark.setAttribute("viewBox", "0 0 64 64");
-    mark.setAttribute("aria-hidden", "true");
+    const mark = svgNode("svg", { viewBox: "0 0 64 64", "aria-hidden": "true" });
     for (const [x, y] of [[32, 22], [22, 40], [42, 40]]) {
-      const dot = document.createElementNS(mark.namespaceURI, "circle");
-      dot.setAttribute("cx", x);
-      dot.setAttribute("cy", y);
-      dot.setAttribute("r", 8.5);
-      mark.append(dot);
+      mark.append(svgNode("circle", { cx: x, cy: y, r: 8.5 }));
     }
     nexus.append(mark);
     const head = el("div", undefined, "todo-head");
-    head.append(quick, summary, nexus);
+    head.append(sign, quick, summary, nexus);
     node.append(head, body);
-    const row = { id, node, head, summary, body, quick, nexus };
+    const row = { id, node, head, summary, tail, body, sign, quick, nexus };
     return row;
   }
 
@@ -253,16 +310,9 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
     const habit = kind === "habit";
     const busy = inFlight.has(row.id);
     const retry = pending.has(row.id);
-    const caption = [];
     const state = summary?.state;
-    if (summary?.due_date) {
-      const closed = state === "done" || state === "cancelled";
-      const when = closed ? "due" : summary.due_date < overviewPage?.today ? "overdue" :
-        summary.due_date === overviewPage?.today ? "due today" : "due";
-      caption.push(when + " · " + civilDate.format(new Date(summary.due_date + "T12:00:00Z")).toLowerCase());
-    }
-    if (state && state !== row.item?.section) caption.push(state.replaceAll("_", " "));
-    const text = caption.join(" · ");
+    const today = row.item ? overviewPage?.today : row.record?.today;
+    const { text, tone, spoken } = deadline(summary?.due_date, today, state);
     const missing = row.record === null;
     const showBody = expanded || missing;
     const timezone = row.record?.timezone || overviewPage?.timezone || "UTC";
@@ -270,8 +320,8 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
       (Date.parse(record.wake_at) <= Date.parse(row.record.as_of) ? "scheduled wake was due " : "next scheduled wake ") +
       time(record.wake_at, row.record.timezone).toLowerCase()
     );
-    const summaryVersion = JSON.stringify([title, text, expanded, missing, summary?.nexus_href, summary?.state,
-      habit, summary?.checked, summary?.date, busy, retry, overviewPage?.today]);
+    const summaryVersion = JSON.stringify([title, text, tone, spoken, expanded, missing, summary?.nexus_href,
+      state, habit, summary?.checked, summary?.date, busy, retry]);
     const bodyVersion = showBody && JSON.stringify([missing, record, wake, timezone, row.error]);
     const paintBody = showBody && row.bodyVersion !== bodyVersion;
     if (row.summaryVersion === summaryVersion && !paintBody) {
@@ -282,16 +332,20 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
     if (row.summaryVersion !== summaryVersion) {
       row.summaryVersion = summaryVersion;
       if (row.summary.firstChild.textContent !== title) row.summary.firstChild.textContent = title;
-      if (row.summary.lastChild.textContent !== text) row.summary.lastChild.textContent = text;
-      row.summary.lastChild.hidden = !text;
+      row.summary.dataset.state = state || "";
+      row.tail.textContent = text;
+      row.tail.hidden = !text;
+      row.tail.dataset.tone = tone;
       row.head.hidden = missing;
       row.summary.hidden = missing;
       row.summary.setAttribute("aria-expanded", String(expanded));
+      row.summary.setAttribute("aria-label", [title, state?.replaceAll("_", " "), spoken].filter(Boolean).join(", "));
       row.body.hidden = !expanded && !missing;
       row.quick.hidden = !(habit && summary.date);
-      if (habit) {
+      row.sign.hidden = !summary || !row.quick.hidden;
+      if (summary) (row.quick.hidden ? row.sign : row.quick).replaceChildren(workSign(summary));
+      if (!row.quick.hidden) {
         row.quick.setAttribute("aria-disabled", String(busy));
-        row.quick.textContent = summary.checked ? "✓" : "○";
         row.quick.setAttribute("aria-label", (retry ? "retry change to " : summary.checked ? "clear today's check for " : "check today for ") + title);
         row.quick.setAttribute("aria-pressed", String(Boolean(summary.checked)));
       }
@@ -355,8 +409,9 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
     const page = overviewPage;
     const target = history.state.todoTarget;
     const list = $("todo-list");
-    const version = JSON.stringify([generation(), page?.items, page?.today,
-      page?.timezone, page?.backlog_remaining]);
+    const items = page?.items || [];
+    const waitingOpen = history.state.waitingOpen ?? items.some(item => item.id === target && item.section === "waiting");
+    const version = JSON.stringify([generation(), target, page?.items, page?.today, page?.timezone, page?.waiting, waitingOpen]);
     if (overviewVersion === version && !restoreOverview && !revealTodo) return;
     overviewVersion = version;
     const position = currentPosition();
@@ -371,21 +426,24 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
       children.push(row.node);
       renderRow(row);
     };
-    const items = page?.items || [];
     if (target && !items.some(item => item.id === target)) addRow(target);
-    let group;
-    for (const item of items) {
-      if (item.section !== group) {
-        group = item.section;
-        const heading = existing.get(group) || el("h2");
-        heading.dataset.key = group;
-        const headingText = group === "backlog" && page.backlog_remaining
-          ? page.backlog_remaining === page.total ? page.total + " in backlog" : page.backlog_remaining + " remaining backlog"
-          : group.replaceAll("_", " ");
-        if (heading.textContent !== headingText) heading.textContent = headingText;
-        children.push(heading);
+    for (const item of items) if (item.section !== "waiting") addRow(item.id, item);
+    if (page && (page.waiting.backlog || page.waiting.blocked)) {
+      const waiting = existing.get("waiting") || button("", () => {
+        changeState({ waitingOpen: waiting.getAttribute("aria-expanded") !== "true" });
+        renderOverview();
+      });
+      waiting.className = "todo-waiting";
+      waiting.dataset.key = "waiting";
+      waiting.setAttribute("aria-expanded", String(waitingOpen));
+      const { backlog, blocked } = page.waiting;
+      waiting.textContent = [
+        backlog && backlog + " in backlog", blocked && blocked + " blocked",
+      ].filter(Boolean).join(" · ");
+      children.push(waiting);
+      if (waitingOpen) {
+        for (const item of items) if (item.section === "waiting") addRow(item.id, item);
       }
-      addRow(item.id, item);
     }
     for (const id of todoRows.keys()) if (!ids.has(id)) todoRows.delete(id);
     for (let i = 0; i < children.length; i++)
@@ -401,8 +459,8 @@ export function bindTodos({ $, read, request, changeState, time, refresh, genera
   function finishLayout(position) {
     const page = overviewPage;
     const open = history.state.openTodos || {};
-    if (revealTodo && todoRows.has(revealTodo) && reading()) {
-      const row = todoRows.get(revealTodo);
+    const row = todoRows.get(revealTodo);
+    if (row && reading() && (page || row.record !== undefined || row.error)) {
       const title = row.summary.hidden ? row.node : row.summary;
       title.scrollIntoView({ block: "nearest" });
       title.focus({ preventScroll: true });

@@ -3,6 +3,7 @@ package dev.niels.jarvis
 import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,14 +34,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.IOException
@@ -115,33 +122,7 @@ internal class TodoReads(context: Context) {
     }
 }
 
-private fun words(state: String) = state.replace('_', ' ')
-
-/** what a todo row says after its title, shown and spoken. a section already says part of it (good.md, rule 1). */
-private fun rowEnd(item: HomeWorkItem, today: LocalDate): Pair<String, String> {
-    val state = item.state ?: return "" to ""
-    val date = item.dueDate
-    val dueWords = date?.let { due(it, today) }
-    val dueSaid = date?.let { due(it, today, spoken = true) }
-    val lifecycle = words(state)
-    return when (item.section) {
-        "due" -> {
-            val overdue = date != null && date < today
-            val shown = listOfNotNull(if (overdue) "overdue · $dueWords" else dueWords, lifecycle).joinToString(" · ")
-            val spoken = listOfNotNull(dueSaid?.let { "due $it" }, "overdue".takeIf { overdue }, lifecycle)
-            shown to spoken.joinToString(", ")
-        }
-        "next_deadline" -> listOfNotNull(dueWords, lifecycle).joinToString(" · ") to
-            listOfNotNull(dueSaid?.let { "due $it" }, lifecycle).joinToString(", ")
-        // an exact link's row that left the active list: its state, then its date.
-        null -> listOfNotNull(words(state), dueWords?.let { "due $it" }).joinToString(" · ") to
-            listOfNotNull(words(state), dueSaid?.let { "due $it" }).joinToString(", ")
-        else -> (dueWords?.let { "due $it" } ?: "") to (dueSaid?.let { "due $it" } ?: "")
-    }
-}
-
 private typealias Rows = MutableList<Pair<String, @Composable () -> Unit>>
-private val workSections = listOf("due", "habits", "next_deadline", "doing_now", "blocked", "next_up", "backlog", "done", "cancelled")
 
 private fun WorkClock.lastRead(): String = "last read ${dayHead(today)} ${clock(asOf, zone)}"
 
@@ -155,6 +136,7 @@ internal fun Hours(
     val owed = LocalOwed.current
     val todo = (visit.lastOrNull() as? Route.Todo)?.id
     var open by rememberSaveable { mutableStateOf(ArrayList(listOfNotNull(todo))) }
+    var waitingOpen by rememberSaveable(todo) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(visit) { if (todo != null && todo !in open) open = ArrayList(open + todo) }
 
     val revision = reads.revision
@@ -175,7 +157,14 @@ internal fun Hours(
     val indexReady = indexAvailable && indexRead?.revision == revision
     val today = index?.clock?.today ?: todo?.let { reads.records[it]?.data?.value?.clock?.today } ?: LocalDate.now()
     val summaries = remember(index) { index?.items.orEmpty().associateBy { it.id } }
-    val sections = summaries.values.groupBy { checkNotNull(it.section) }
+    val showWaiting = waitingOpen ?: (todo?.let(summaries::get)?.section == WorkSection.Waiting)
+    val waiting = index?.waiting?.let { tally ->
+        listOfNotNull(
+            "${tally.backlog} in backlog".takeIf { tally.backlog > 0 },
+            "${tally.blocked} blocked".takeIf { tally.blocked > 0 },
+        ).joinToString(" · ")
+    }.orEmpty()
+    val (waitingItems, agenda) = remember(index) { summaries.values.partition { it.section == WorkSection.Waiting } }
     val loose = (listOfNotNull(todo) + reads.pending.keys
         + reads.notices.keys).distinct().filterNot { it in summaries }
     val setOpen: (ArrayList<String>) -> Unit = { open = it }
@@ -226,13 +215,19 @@ internal fun Hours(
         rows.todoRows(id, detail?.item, detail?.clock, available && detailRead?.revision == revision, available,
             open, reads, nav, setOpen, submit)
     }
-    for (section in sections.keys.sortedBy { workSections.indexOf(it).let { rank -> if (rank < 0) Int.MAX_VALUE else rank } }) {
-        rows += "section/$section" to @Composable {
-            BasicText(words(section), Modifier.padding(top = 20.dp).semantics { heading() }, type.caps)
+    for (item in agenda) {
+        rows.todoRows(item.id, item, index?.clock, indexReady, indexAvailable, open, reads, nav, setOpen, submit)
+    }
+    if (waiting.isNotEmpty()) {
+        rows += "waiting" to @Composable {
+            Pressable(waiting, { waitingOpen = !showWaiting },
+                Modifier.semantics { stateDescription = if (showWaiting) "expanded" else "collapsed" },
+                clickLabel = if (showWaiting) "hide waiting todos" else "show waiting todos") {
+                BasicText(waiting, Modifier.fillMaxWidth(), style = type.murmur)
+            }
         }
-        for (item in sections.getValue(section)) {
-            rows.todoRows(item.id, item, index?.clock, indexReady && item.id in summaries, indexAvailable,
-                open, reads, nav, setOpen, submit)
+        if (showWaiting) for (item in waitingItems) {
+            rows.todoRows(item.id, item, index?.clock, indexReady, indexAvailable, open, reads, nav, setOpen, submit)
         }
     }
     if (index != null) rows += "checked" to @Composable {
@@ -272,12 +267,15 @@ internal fun Hours(
             var rank by rememberSaveable { mutableIntStateOf(0) }
             var placed by rememberSaveable { mutableStateOf(todo == null) }
             var restored by remember { mutableStateOf(false) }
-            val todoOf = { key: String ->
-                key.takeUnless { it.startsWith("owed/") || it.startsWith("section/") }?.substringBefore('/')
-            }
-            LaunchedEffect(keys, settled) {
+            val todoOf = { key: String -> key.takeUnless { it.startsWith("owed/") }?.substringBefore('/') }
+            val openingIndex = index == null && reads.index.error == null
+            val ranked by rememberUpdatedState(remember(index, showWaiting) {
+                (if (showWaiting) agenda + waitingItems else agenda).map { it.id }
+            })
+            LaunchedEffect(keys, settled, openingIndex) {
                 if (!settled || restored) return@LaunchedEffect
                 if (!placed) {
+                    if (openingIndex) return@LaunchedEffect
                     val target = keys.indexOf(todo)
                     if (target < 0) return@LaunchedEffect
                     list.scrollToItem(target)
@@ -294,11 +292,10 @@ internal fun Hours(
                 val owner = todoOf(saved)
                 if (index == null) return@LaunchedEffect
                 val fallback = owner?.takeIf { it in keys }
-                    ?: summaries.keys.elementAtOrNull(rank.coerceAtMost(summaries.size - 1))
+                    ?: ranked.elementAtOrNull(rank.coerceAtMost(ranked.size - 1))
                 list.scrollToItem(fallback?.let(keys::indexOf) ?: 0)
                 restored = true
             }
-            val ranked by rememberUpdatedState(summaries.keys.toList())
             LaunchedEffect(list, settled) {
                 if (!settled) return@LaunchedEffect
                 snapshotFlow {
@@ -376,21 +373,41 @@ private fun Rows.todoRows(
         val context = LocalContext.current
         val (_, report) = LocalProblem.current
         val title = item.title
-        val (shown, spoken) = rowEnd(item, account?.today ?: item.date ?: LocalDate.now())
+        val state = (item.sign as? WorkSign.Todo)?.state
+        val day = account?.today
+        val deadline = item.dueDate
+        val baseStyle = if (expanded) type.unfolded else type.body
+        val titleStyle = when (state) {
+            WorkState.Done -> baseStyle.copy(color = inks.faded)
+            WorkState.Cancelled -> baseStyle.copy(color = inks.faded, textDecoration = TextDecoration.LineThrough)
+            else -> baseStyle
+        }
+        val spoken = listOfNotNull(title, state?.wire?.replace('_', ' '),
+            if (deadline != null && day != null) "due ${due(deadline, day, spoken = true)}" else null,
+        ).joinToString(", ")
         Column {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (item.kind == WorkKind.Habit && item.date != null)
-                    HabitButton(item, ready, available, command, sending, submit)
+                val habit = item.sign as? WorkSign.Habit
+                if (habit?.day != null) HabitButton(item, habit, ready, available, command, sending, submit)
+                else Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) { WorkInk(item.sign) }
                 Pressable(
-                    listOf(title, spoken).filter(String::isNotEmpty).joinToString(", "),
+                    spoken,
                     { setOpen(ArrayList(if (expanded) open - id else open + id)) },
                     Modifier.weight(1f).semantics { stateDescription = if (expanded) "expanded" else "collapsed" },
                     clickLabel = if (expanded) "collapse" else "expand",
                     copyLink = { copyLink(context, Route.Todo(id)) },
                 ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        BasicText(title, style = if (expanded) type.unfolded else type.body)
-                        if (shown.isNotEmpty()) BasicText(shown, style = type.row.copy(color = inks.faded))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BasicText(title, Modifier.weight(1f).alignByBaseline(), style = titleStyle)
+                        if (deadline != null && day != null && state != WorkState.Done && state != WorkState.Cancelled) {
+                            val color = when {
+                                deadline < day -> inks.rubric
+                                deadline == day -> inks.workAccent
+                                else -> inks.faded
+                            }
+                            BasicText(due(deadline, day), Modifier.alignByBaseline(),
+                                style = type.row.copy(color = color), maxLines = 1, softWrap = false)
+                        }
                     }
                 }
                 Pressable("open $title in nexus", { openOutside(context, item.nexus, "nexus", report) }) {
@@ -443,11 +460,12 @@ private fun WorkNotice(words: String) {
 
 @Composable
 private fun HabitButton(
-    item: HomeWorkItem, ready: Boolean, available: Boolean, pending: HabitCheck?,
+    item: HomeWorkItem, habit: WorkSign.Habit, ready: Boolean, available: Boolean, pending: HabitCheck?,
     sending: Boolean, submit: (HabitCheck) -> Unit,
 ) {
-    val checked = item.checked == true
-    val day = dayHead(pending?.date ?: checkNotNull(item.date))
+    val checked = habit.checked == true
+    val date = checkNotNull(habit.day)
+    val day = dayHead(pending?.date ?: date)
     val label = when {
         sending -> "saving habit check for ${item.title} on $day"
         pending != null -> "retry habit check for ${item.title} on $day"
@@ -455,31 +473,71 @@ private fun HabitButton(
     }
     val enabled = pending != null || available
     Pressable(label, {
-        if (pending != null) submit(pending) else if (ready) submit(HabitCheck.create(item))
+        if (pending != null) submit(pending) else if (ready) submit(HabitCheck.create(item.id, date, !checked))
     }, Modifier.semantics {
         stateDescription = when {
             sending -> "saving"
             pending != null -> "unconfirmed"
-            item.checked == null -> "no record"
+            habit.checked == null -> "no record"
             checked -> "checked"
             else -> "unchecked"
         }
     }, enabled = enabled) { pressed ->
         if (pending != null && !sending) SortGlyph(Sort.Again, inks.ink, size = SortSize.InRow, state = if (pressed) SortState.Pressed else SortState.Rest)
-        else CheckInk(checked, enabled, pressed)
+        else WorkInk(habit, enabled, pressed)
     }
 }
 
 @Composable
-private fun CheckInk(checked: Boolean, enabled: Boolean, pressed: Boolean) {
-    val ink = if (enabled) inks.ink else inks.faded
+private fun WorkInk(sign: WorkSign, enabled: Boolean = true, pressed: Boolean = false) {
+    val ink = when {
+        !enabled || sign is WorkSign.Habit && sign.day == null -> inks.faded
+        pressed || sign is WorkSign.Habit && sign.checked == true -> inks.workAccent
+        else -> inks.ink
+    }
+    val paper = inks.paper
     Canvas(Modifier.size(20.dp)) {
-        val stroke = (if (pressed) 2.dp else 1.4.dp).toPx()
-        drawCircle(ink, radius = 6.dp.toPx(), style = Stroke(stroke))
-        if (checked) {
-            val bend = center + Offset(-1.dp.toPx(), 2.dp.toPx())
-            drawLine(ink, center + Offset(-3.dp.toPx(), 0f), bend, stroke, StrokeCap.Round)
-            drawLine(ink, bend, center + Offset(3.dp.toPx(), -2.dp.toPx()), stroke, StrokeCap.Round)
+        val unit = size.width / 24f
+        val middle = Offset(12f, 12f)
+        val stroke = Stroke(1.5f, cap = StrokeCap.Round)
+        scale(unit, unit, Offset.Zero) {
+            when (sign) {
+                is WorkSign.Habit -> {
+                    val kept = sign.day != null && sign.checked == true
+                    val edge = if (kept) 3.25f else 4.25f
+                    val diamond = Path().apply {
+                        moveTo(12f, edge)
+                        lineTo(24f - edge, 12f)
+                        lineTo(12f, 24f - edge)
+                        lineTo(edge, 12f)
+                        close()
+                    }
+                    if (kept) drawPath(diamond, ink) else drawPath(diamond, ink, style = stroke)
+                }
+                is WorkSign.Todo -> {
+                    if (sign.state != WorkState.Done) {
+                        val ring = if (sign.state == WorkState.Backlog)
+                            Stroke(1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.4f, 3.81f), 3.2f))
+                        else stroke
+                        drawCircle(ink, radius = 6.5f, center = middle, style = ring)
+                    }
+                    when (sign.state) {
+                        WorkState.Done -> {
+                            drawCircle(ink, radius = 7.75f, center = middle)
+                            val tick = Path().apply {
+                                moveTo(8.75f, 12.25f)
+                                lineTo(11f, 14.5f)
+                                lineTo(15.25f, 10.25f)
+                            }
+                            drawPath(tick, paper, style = stroke)
+                        }
+                        WorkState.DoingNow -> drawArc(ink, 90f, 180f, true, Offset(5.5f, 5.5f), Size(13f, 13f))
+                        WorkState.Blocked -> drawLine(ink, Offset(9f, 12f), Offset(15f, 12f), 1.5f, StrokeCap.Round)
+                        WorkState.Cancelled -> drawLine(ink, Offset(8.4f, 15.6f), Offset(15.6f, 8.4f), 1.5f, StrokeCap.Round)
+                        WorkState.NextUp, WorkState.Backlog -> Unit
+                    }
+                }
+            }
         }
     }
 }

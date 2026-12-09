@@ -67,7 +67,9 @@ def run(arguments: argparse.Namespace) -> int:
     except MemoryError as error:
         logger.error("Jarvis command failed: code=%s", error.code)
         return 1
-    except (RuntimeError, OSError, ValueError, database_error) as error:
+    except Exception as error:
+        if not isinstance(error, RuntimeError | OSError | ValueError | database_error):
+            raise
         logger.error("Jarvis command failed: type=%s", type(error).__name__)
         return 1
     except KeyboardInterrupt:

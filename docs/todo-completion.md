@@ -4,6 +4,12 @@ adopted product direction · 2026-12-01 · paired installation verified 2026-12-
 
 you tell jarvis “i mailed the return yesterday. the refund is still pending.” jarvis can mark the mailing todo done on yesterday’s date and leave the refund todo open. the original message preserves what happened. nexus records the current state of each todo.
 
+## installed cutover
+
+jarvis `b6088a8c` and nexus `3c41aad57` crossed the todo cut on december 6. the current viewer read the original note and its three migrated links. the retired viewer received 426. on the samsung, an ordinary completion report and a dated habit check both reached the installed nexus account, and the disposable items were removed. the owner confirmed todos loaded in the retained desktop jarvis viewer after the browser restart.
+
+the macbook dev-server evidence pointer is `nexus-cards/latest-release-evidence`. the [cutover procedure](todo-cutover.md) records the active contracts.
+
 ## product contract
 
 **one turn.** every event starts the same ordinary jarvis turn with the same tools and authority. jarvis decides what it means, what to do, what to verify, and whether to reply. maintaining the list belongs to jarvis on any turn. the change requires no new event source, completion classifier, permission tier, routine polling of open todos, or mandatory confirmation. put responsibility for maintaining todos in the common role if it needs stating. put field semantics in the existing tool contract. [main role](../src/jarvis/definitions.py) · [work tools](../src/jarvis/work_tools.py)
@@ -69,7 +75,7 @@ the reference conversion is a real write to nexus. use a stopped or drained rehe
 - **failure and retry.** accept plain chat with nexus offline and verify the saved report can be read back. distinguish an unknown write from confirmed completion. lose a write reply and recover by the same id. repeat a report on a later day and queue a relative-date report across midnight. verify one intended state, the original day when known, valid idempotent submission recovery and the reminder's independent outcome.
 - **clients and wire.** check the actual web accessibility tree and android semantics on open, closed and deep-linked todos, habits, editions, folders, ordinary files, and pdf pages. verify no retired action or subject reaches the request, the title uses the recovered width, uploads and shared text still arrive, and links/back/focus still work. run a dated check, clear and retry. send a retired gesture and a descriptor containing a ref directly against the new contract and verify rejection before mutation or message creation. exercise old pending state and a held send on upgrade.
 - **related material.** attach an older owner report, a document at a specific page and an exact memory record to a todo by a normal model turn. give another todo one of the same sources. open each from the actual jarvis readers. check the same references as text in nexus. remove one relation, read the other, and verify the originals survived. start from a middle part of a multipart source and open the full retained event. verify an unavailable source, an omitted original, a note with a later page of links, and a concurrent edit to the body. migrate representative explicit history twice and compare id, target and body preservation. a failed or stale source never appears as fresh evidence.
-- **release evidence.** run large paired exercises on macbook, using dev-server's rehearsal runner for a detached worktree. keep the small protocol/domain regression tests that catch an actual failure. use disposable records for end-to-end scenarios. retain named evidence outside scratch, reopen and hash it, and report fixture teardown, checkout cleanup and installed checks separately. existing broader reminder/model qualification has its own record. [model qualification](issues/unified-work-live-model.md)
+- **paired release checks.** exercise jarvis and nexus together. keep the small protocol/domain regression tests that catch an actual failure. use disposable records for end-to-end scenarios. record which checks passed on the installed release. existing broader reminder/model qualification has its own record. [model qualification](issues/unified-work-live-model.md)
 
 ## costs accepted
 

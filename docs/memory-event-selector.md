@@ -51,7 +51,7 @@ for the owner record in this incident, the two new fields on the preview are
 
 ## acceptance
 
-run the end-to-end regression on macbook with disposable postgres, normal admission, and authenticated tool calls. retain and verify the evidence hashes before removing the temporary probes. the fixture contains two conversations sharing a native event id, distinct archive and provider uuids, distinguishable source text, and a target event large enough to paginate. seed a middle part that search can find, an explicit source omission, and old-format tree text.
+run the end-to-end regression with disposable postgres, normal admission, and authenticated tool calls. remove the temporary probes after verification. the fixture contains two conversations sharing a native event id, distinct archive and provider uuids, distinguishable source text, and a target event large enough to paginate. seed a middle part that search can find, an explicit source omission, and old-format tree text.
 
 1. on the predecessor, show that the search and window hits lack the advertised selector. on the candidate, open the exact middle part using the search hit’s reference. follow every event page starting from search, the window, a recent excerpt, and old and new tree previews, using the published routes above. compare ordered part ids, retained text and omissions with the fixture. a neighbor or the second conversation must open its own event.
 2. exercise the two observed mistakes. a uuid-shaped provider id with no archive match misses. a discord-style provider id fails validation. a retired source reports retirement. a simulated service interruption surfaces as unavailability or transport failure. verify each outcome through the client.

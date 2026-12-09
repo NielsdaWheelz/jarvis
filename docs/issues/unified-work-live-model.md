@@ -4,4 +4,4 @@ the enrolled macbook lab exercised ordinary owner chat through the jarvis native
 
 the earlier unified-work rehearsal supplied tool proposals. it leaves the broader reminder behavior open. verify an ordinary and a conditional reminder for a checked habit through the real scheduler and model. the ordinary wake must speak, the conditional wake must stay silent, and a delayed wake must use the scheduled account date. also verify model-generated title, body and deadline edits outside the todo completion journey.
 
-the candidate lab runs through the enrolled nexus native host on macbook. the [installed cutover](todo-completion-activation.md) has its own acceptance checks.
+the candidate lab runs through the enrolled nexus native host on macbook. the [installed cutover](../todo-completion.md#installed-cutover) records the installed checks.

@@ -94,6 +94,7 @@ def build_tool_composition(
     memory: MemoryService,
     actions: ActionStore,
     agents: AgentController,
+    attachments: AttachmentStore,
     work: WorkStore,
     events: EventStore,
     editor_stamp: DraftEditorStamp | None = None,
@@ -110,13 +111,6 @@ def build_tool_composition(
         if quota is None or current is None or current.grant_id != grant_id:
             raise WorkspaceError("grant_unavailable")
         await quota.debit(tool)
-
-    attachments = AttachmentStore(
-        owner.database,
-        settings.owner_scope,
-        spool_directory=settings.runtime_state_directory / "uploads",
-        scratch_directory=settings.file_scratch_directory,
-    )
 
     def current_grant() -> UUID | None:
         current = tokens.enrollment()

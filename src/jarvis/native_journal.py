@@ -65,7 +65,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from jarvis.actions import published_workspace_uncertainty, recorded_action_result
-from jarvis.agent_tools import AGENT_DELEGATE_ID
+from jarvis.agent_tools import (
+    AGENT_WRITE_IDS,
+    MCP_CALLBACK_OPERATIONS,
+    AgentActionInput,
+)
 from jarvis.codex_config import NATIVE_ROUTES
 from jarvis.db import (
     active_native_attempt,
@@ -679,8 +683,30 @@ class PostgresNativeJournal:
             and str(binding.spec.id) != "memory.save_note"
             else None
         )
+        retained = arguments
+        if proposal.tool_id == "agent.action":
+            body = (
+                cast(dict[str, object], arguments).get("arguments")
+                if isinstance(arguments, dict)
+                else None
+            )
+            operation = (
+                cast(dict[str, object], body).get("operation")
+                if isinstance(body, dict)
+                else None
+            )
+            if not isinstance(operation, str) or (
+                operation in MCP_CALLBACK_OPERATIONS
+                and (
+                    not accepted
+                    or AgentActionInput.model_validate(body).callback_ref is None
+                )
+            ):
+                # The digest still identifies an exact replay, even for a
+                # rejected legacy call that supplied the browser address.
+                retained = {"private_input_omitted": True}
         document = {
-            "arguments": arguments,
+            "arguments": retained,
             "input_ids": list(proposal.input_ids),
             "through_checkpoint": proposal.through_checkpoint,
         }
@@ -721,7 +747,7 @@ class PostgresNativeJournal:
             if old is not None:
                 if (
                     old["proposal_digest"] != proposal.proposal_digest
-                    or old["proposal"]["arguments"] != arguments
+                    or old["proposal"]["arguments"] not in (retained, arguments)
                     or old["frozen_contract"] != contract
                     or old["validation_error"]
                     != (
@@ -915,8 +941,9 @@ class PostgresNativeJournal:
                 and (
                     row["tool_id"] in WRITE_TOOL_IDS
                     or (
-                        row["tool_id"] in {"agent.start", AGENT_DELEGATE_ID}
+                        row["tool_id"] in AGENT_WRITE_IDS
                         and result.result["error"].get("type") == "AgentFailure"
+                        and result.result["error"].get("dispatch") == "not_sent"
                     )
                 )
             ):

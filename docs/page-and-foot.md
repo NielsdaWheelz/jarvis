@@ -530,7 +530,7 @@ session file with a far expiry (fixtures never answer 401; "signed out" is
 seeded as its absence); the test orchestrator clears package data between
 tests; notices are driven through `PhoneNotices.receive`; activities are
 launched by explicit component. a dedicated avd, or an existing one opened
-read-only. the macbook builds and runs. the deletion commit removes all of
+read-only. the original plan specified the macbook for this rig. the deletion commit removes all of
 it, the debug block included.
 
 ## 10. acceptance

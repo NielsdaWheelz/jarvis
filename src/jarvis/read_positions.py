@@ -64,7 +64,7 @@ if TYPE_CHECKING:
     from jarvis.memory_service import MemoryService
 
 
-# New callbacks observe current files/pages; exact native callbacks still replay.
+# New callbacks observe current state; exact native callbacks still replay.
 FRESH_READ_IDS = (
     WORK_READ_IDS
     | EVENT_READ_IDS
@@ -72,6 +72,16 @@ FRESH_READ_IDS = (
     | LIBRARY_READ_IDS
     | LIBRARY_CONTEXT_IDS
     | WORKSPACE_READ_IDS
+    | {
+        ToolId("agent.info"),
+        ToolId("agent.work_inspect"),
+        ToolId("agent.input_history"),
+        ToolId("agent.conversations"),
+        ToolId("agent.workspace_reference"),
+        ToolId("agent.observe"),
+        ToolId("agent.trust_inspect"),
+        ToolId("agent.trust_observe"),
+    }
     | {RECEIPT_READ_ID, ToolId("web.read")}
 )
 

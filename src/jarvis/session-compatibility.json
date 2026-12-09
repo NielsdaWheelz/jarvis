@@ -54,7 +54,7 @@
     "pairing": {
       "effort": "medium",
       "model": "gpt-6.1-terra",
-      "revision": "jarvis-memory-pairing-v4"
+      "revision": "jarvis-memory-pairing-v5"
     }
   },
   "schema_version": "jarvis-session-compatibility.v6"

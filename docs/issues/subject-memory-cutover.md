@@ -55,6 +55,8 @@ after the restart, several qualification files disappeared from their recorded p
 
 `~/.local/state/jarvis-active-cutover-20261209/recovered-qualification/` now holds three inputs matched to their original hashes, the complete authoring payloads for the other three, the exact mixed-http verification output, and the recovered rehearsal driver. all 21 files passed the recovery manifest check. the original wrapper and individual terra run receipts are still missing. this recovery made no provider calls.
 
+weekly included allowance exhausted at 21:43 utc on december 9. the maintenance run reached 9,294 locally ready parts. 22 provider jobs deferred with zero charged attempts or held claims. the owner used their banked reset and the same worker recovered automatically. by 21:50 it had 9,344 locally ready parts, 17,513 settled pairs, and no quota deferrals or parked jobs. the portable `checkpoint-0044-20261209T214800Z.dump` was traversed in full and its checksums reopened. the full archive and installed checks remain pending.
+
 ## prior fragment-pairing qualification
 
 cutover held by the owner. the direct replacement measures 604 nonblank, noncomment lines and 50 decision points against 525 and 52 at baseline. the targets remain 105 and 10. this comparison includes the moved candidate and graph helpers. the new scheduling, provenance checks and publication rules add work outside that count. an experimental consolidation saved three tracked lines and moved historical context assembly under the archive lock.

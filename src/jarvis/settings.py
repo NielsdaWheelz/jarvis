@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping
 from datetime import time
 from pathlib import Path
@@ -26,6 +25,7 @@ from jarvis.config import ConfigurationError
 from jarvis.database_config import (
     AbsolutePath,
     DatabaseSettings,
+    OwnerArchiveKey,
     OwnerScope,
     PausedSettings,
     environment_fields,
@@ -36,15 +36,6 @@ EMBEDDING_MODEL: Final[Literal["text-embedding-3-small"]] = "text-embedding-3-sm
 EMBEDDING_DIMENSION: Final[Literal[1536]] = EMBEDDING_DIMENSIONS
 
 
-def _owner_archive_key(value: str) -> str:
-    if not re.fullmatch(r"discord:[1-9][0-9]*:[1-9][0-9]*", value):
-        raise ValueError("owner archive key must be exactly discord:<guild>:<channel>")
-    return value
-
-
-# Immutable installation identities. Changing either would orphan stored owner
-# state or republish archived memory; the notice destination is separate.
-OwnerArchiveKey = Annotated[str, AfterValidator(_owner_archive_key)]
 MEMORY_SOCKET_PATH = Path("/run/jarvis-memory/internal.sock")
 HOME_SOCKET_PATH = Path("/run/jarvis-home/http.sock")
 OWNER_GMAIL_DIRECTORY = Path("/var/lib/jarvis-owner-gmail")
@@ -57,12 +48,6 @@ class SharedMemorySettings(DatabaseSettings):
 
 class MemoryServerSettings(SharedMemorySettings):
     memory_http_port: int = Field(default=8768, ge=1, le=65535)
-
-
-class MemoryStatusSettings(DatabaseSettings):
-    memory_config_path: AbsolutePath
-    owner_scope: OwnerScope
-    owner_archive_key: OwnerArchiveKey
 
 
 class NativeStateSettings(PausedSettings):

@@ -27,9 +27,8 @@ def run(arguments: argparse.Namespace) -> int:
                 serve_memory(MemoryServerSettings.from_env(), embedding_key_from_env())
             )
         elif arguments.command == "memory":
-            from jarvis.database_config import DatabaseSettings
+            from jarvis.database_config import DatabaseSettings, MemoryStatusSettings
             from jarvis.memory_operator import memory_status, retry_memory
-            from jarvis.settings import MemoryStatusSettings
 
             if arguments.memory_command == "status":
                 print(

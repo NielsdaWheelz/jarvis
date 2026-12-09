@@ -32,8 +32,16 @@ def _owner_scope(value: str) -> str:
     return value
 
 
+def _owner_archive_key(value: str) -> str:
+    if not re.fullmatch(r"discord:[1-9][0-9]*:[1-9][0-9]*", value):
+        raise ValueError("owner archive key must be exactly discord:<guild>:<channel>")
+    return value
+
+
+# Changing either identity would orphan owner state or republish archived memory.
 AbsolutePath = Annotated[Path, AfterValidator(_absolute)]
 OwnerScope = Annotated[str, AfterValidator(_owner_scope)]
+OwnerArchiveKey = Annotated[str, AfterValidator(_owner_archive_key)]
 
 
 def environment_fields(
@@ -77,6 +85,12 @@ class DatabaseSettings(BaseModel):
 class PausedSettings(DatabaseSettings):
     runtime_state_directory: AbsolutePath
     owner_scope: OwnerScope
+
+
+class MemoryStatusSettings(DatabaseSettings):
+    memory_config_path: AbsolutePath
+    owner_scope: OwnerScope
+    owner_archive_key: OwnerArchiveKey
 
 
 def normalize_database_url(database_url: str) -> str:

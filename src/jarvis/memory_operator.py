@@ -12,9 +12,8 @@ from universal_memory.schema import source_conversation
 from universal_memory.types import Provider
 
 from jarvis.config import StartupDefect
-from jarvis.database_config import DatabaseSettings
+from jarvis.database_config import DatabaseSettings, MemoryStatusSettings
 from jarvis.ownership import DEPLOYMENT_LOCK_KEY, MEMORY_LOCK_KEY, deployment_ownership
-from jarvis.settings import MemoryStatusSettings
 
 
 async def memory_status(settings: MemoryStatusSettings) -> dict[str, object]:

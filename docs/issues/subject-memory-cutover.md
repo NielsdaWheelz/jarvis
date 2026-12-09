@@ -35,7 +35,7 @@ the low-effort trial kept gpt-6.1-terra and the same prompts and tools. it passe
 
 the owner kept `gpt-6.1-terra/medium` for pairing and compaction after reviewing the shared subscription cost. the earlier blinded compactor tests found the same required facts with an estimated 4.6-fold credit cost for the incumbent sol/xhigh route. the estimate is not a percentage of this account’s allowance. personal replies and dreaming use `gpt-6.2-sol/xhigh`. explicit gemini modes retain their models. [model comparison](memory-model-refresh.md) · [published credit rates](https://learn.chatgpt.com/docs/pricing#token-rates)
 
-the 403-part reference was the 95th percentile across the 153 hours with arrivals in seven days, out of 18,676 original parts. a long original can contribute several parts. the owner retired both the hourly test and the planned busy-day replay. [live catch-up](memory-live-catch-up.md) remains unmeasured. the [spec](../subject-memory-pairing.md#acceptance) requires full historical coverage without a rebuild time target. the 400 ms foreground and retry rules still apply.
+the 403-part reference was the 95th percentile across the 153 hours with arrivals in seven days, out of 18,676 original parts. a long original can contribute several parts. the owner retired both the hourly test and the planned busy-day replay. [live catch-up](memory-live-catch-up.md) remains unmeasured. the [spec](../subject-memory-pairing.md#acceptance) requires full historical coverage without a rebuild time target. the 400 ms foreground and retry rules still apply to local work. report the [search provider wait](memory-search-provider-latency.md) separately.
 
 ## prior fragment-pairing qualification
 

@@ -59,6 +59,12 @@ weekly included allowance exhausted at 21:43 utc on december 9. the maintenance 
 
 `~/.local/state/jarvis-active-cutover-20261209/installed-acceptance/` stages the installed nexus read check against mounted configuration. fresh ordinary capture, matching, exact source opening, and the saved continuation after a chat resumes are covered by the sequence. syntax and recovered file hashes passed. run against the matched installed release after cutover, capture server-side timings separately, and remove the temporary probe after installed acceptance.
 
+## current installed predecessor
+
+on december 10, jarvis and jarvis-memory were confirmed active on `82bb206d` and schema 0042. the installed declaration still matched the macbook copy. the source admitted 74,154 parts at that observation, 4,183 beyond the original 69,971-part cutoff. the new maintenance candidate `c811d96d` merges the intervening production fixes and preserves the rebuild policy, dependency pins, memory implementation and deployment scripts from `8a909961`. six existing orchestration and inventory checks passed. continue the same rebuild and recheck the original data digest when copying the later records. the final stopped rehearsal must bind the then-installed release, the exact candidate and the sealed bundle.
+
+nexus api and both workers were confirmed on `25361d1e`. `0a9ea027` applies the three-file memory reader change directly to that source, with the matched universal-memory `c2e6e188`. it leaves the unrelated library migration out of this cutover. the earlier `f0e3d71d` receipts remain fixture evidence. qualify both directions of the version fence and the matched wire round trip on the scoped release pair, then rehearse the stopped source and run the exact installed check when the archive is ready.
+
 ## prior fragment-pairing qualification
 
 cutover held by the owner. the direct replacement measures 604 nonblank, noncomment lines and 50 decision points against 525 and 52 at baseline. the targets remain 105 and 10. this comparison includes the moved candidate and graph helpers. the new scheduling, provenance checks and publication rules add work outside that count. an experimental consolidation saved three tracked lines and moved historical context assembly under the archive lock.

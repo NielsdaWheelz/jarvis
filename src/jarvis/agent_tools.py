@@ -33,6 +33,7 @@ from pydantic import (
     Field,
     RootModel,
     StrictBool,
+    StrictStr,
     Tag,
     TypeAdapter,
     ValidationInfo,
@@ -40,7 +41,7 @@ from pydantic import (
     model_validator,
 )
 
-from jarvis._json import decode_json
+from jarvis._json import decode_json, exact_json
 from jarvis._model import ClosedModel
 from jarvis.action_requests import CanonicalUuid, request_binding, request_spec
 
@@ -215,6 +216,7 @@ SIDE_CHAT_OPERATION = "thread.side-chat"
 AGENT_IMPLEMENTATION_REVISION = "jarvis-agent-control-v14"
 AGENT_DELEGATION_REVISION = "jarvis-agent-control-v18"
 AGENT_MANAGED_REVISION = "jarvis-agent-control-v19"
+AGENT_ANSWER_REVISION = "jarvis-agent-answer-v1"
 AGENT_POLICY_EPOCH = "jarvis-agent-control-v5"
 
 
@@ -743,42 +745,167 @@ class MessageAnswerField(ClosedModel):
         return self
 
 
-class AgentAnswerInput(AgentTargetInput):
-    epoch: UUID
-    interactionId: UUID
-    workId: str | None = Field(default=None, min_length=1)
-    answer: str | None = None
+type RequestID = Annotated[StrictStr, Field(pattern=r"^[a-zA-Z0-9_.-]{1,64}$")]
+type RequestNumber = Annotated[
+    StrictStr,
+    Field(pattern=r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$", max_length=64),
+]
+
+
+class OptionReply(ClosedModel):
+    kind: Literal["option"]
+    id: RequestID
+    note: str = ""
+
+    @field_validator("note")
+    @classmethod
+    def bound_note(cls, value: str) -> str:
+        return _literal_text(value)
+
+
+class _ChosenValues(ClosedModel):
+    chosen: tuple[RequestID, ...] = ()
+    other: str = ""
     note: str = ""
     attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
-    # Recorded tool inputs are validated against the complete tool schema on entry.
-    responseMode: Literal["message"] | None = None
-    decision: Literal["answer", "dismiss"] | None = None
-    mode: Literal["direct", "queue"] | None = None
-    fields: tuple[MessageAnswerField, ...] = ()
 
     @model_validator(mode="after")
-    def bounded_answer(self) -> AgentAnswerInput:
-        if self.responseMode == "message":
-            if self.answer or self.note or self.attachments or not self.workId:
-                raise ValueError("use ordered fields and the message question's workId")
-            if self.decision == "dismiss":
-                if self.fields or self.mode:
-                    raise ValueError("dismiss takes no answer or mode")
-            elif self.decision == "answer" and self.mode and self.fields:
-                if sum(len(field.attachments) for field in self.fields) > 100:
-                    raise ValueError("too many question attachments")
-                _prompt_text("".join(v for field in self.fields for v in field.values))
-            else:
-                raise ValueError("supply a decision and complete answer")
-            return self
-        if self.decision or self.mode or self.fields or self.answer is None:
-            raise ValueError("supply the native callback answer")
-        if self.attachments and self.note:
-            raise ValueError("use files with a custom answer")
-        _literal_text(self.answer + self.note)
-        if (self.answer and not self.answer.strip()) or (self.note and not self.answer):
-            raise ValueError("use an explicit empty answer to skip, with no note")
+    def distinct(self) -> Self:
+        if list(self.chosen) != sorted(set(self.chosen)):
+            raise ValueError("choose distinct ids in sorted order")
+        _literal_text(self.other + self.note)
         return self
+
+
+class _TextValue(ClosedModel):
+    value: str
+    attachments: tuple[UUID, ...] = Field(default=(), max_length=100)
+
+    @field_validator("value")
+    @classmethod
+    def bound_text(cls, value: str) -> str:
+        return _literal_text(value)
+
+
+class _NumberValue(ClosedModel):
+    value: RequestNumber
+
+
+class _BooleanValue(ClosedModel):
+    value: StrictBool
+
+
+class _ChoiceReply(ClosedModel):
+    kind: Literal["choice"]
+    choice: _ChosenValues
+
+
+class _TextReply(ClosedModel):
+    kind: Literal["text"]
+    text: _TextValue
+
+
+class _NumberReply(ClosedModel):
+    kind: Literal["number"]
+    number: _NumberValue
+
+
+class _BooleanReply(ClosedModel):
+    kind: Literal["boolean"]
+    boolean: _BooleanValue
+
+
+type _FieldReply = Annotated[
+    _ChoiceReply | _TextReply | _NumberReply | _BooleanReply,
+    Field(discriminator="kind"),
+]
+
+
+class _FieldEntry(ClosedModel):
+    id: RequestID
+    answer: _FieldReply
+
+
+class FieldsReply(ClosedModel):
+    kind: Literal["fields"]
+    fields: tuple[_FieldEntry, ...]
+
+    def files(self) -> tuple[tuple[str, UUID], ...]:
+        return tuple(
+            (field.id, file)
+            for field in self.fields
+            for file in (
+                field.answer.choice.attachments
+                if isinstance(field.answer, _ChoiceReply)
+                else field.answer.text.attachments
+                if isinstance(field.answer, _TextReply)
+                else ()
+            )
+        )
+
+    def body(self) -> str:
+        values: dict[str, object] = {}
+        for entry in self.fields:
+            field = entry.answer
+            match field:
+                case _ChoiceReply(choice=choice):
+                    payload = choice.model_dump(
+                        exclude={"attachments"}, exclude_defaults=True
+                    )
+                case _TextReply(text=text):
+                    payload = {"value": text.value}
+                case _NumberReply(number=number):
+                    payload = {"value": number.value}
+                case _BooleanReply(boolean=boolean):
+                    payload = {"value": boolean.value}
+            values[entry.id] = {"kind": field.kind, field.kind: payload}
+        return json.dumps(values, ensure_ascii=False)
+
+    @model_validator(mode="after")
+    def bounded(self) -> Self:
+        if len({field.id for field in self.fields}) != len(self.fields):
+            raise ValueError("duplicate field reply")
+        if len(self.files()) > 100:
+            raise ValueError("too many question attachments")
+        _literal_text(self.body())
+        return self
+
+
+class MessageReply(ClosedModel):
+    kind: Literal["message_answer"]
+    mode: Literal["direct", "queue"]
+    fields: tuple[MessageAnswerField, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def ordered_fields(self) -> Self:
+        if any(index != field.ordinal for index, field in enumerate(self.fields)):
+            raise ValueError("supply every field in order")
+        if sum(len(field.attachments) for field in self.fields) > 100:
+            raise ValueError("too many question attachments")
+        _prompt_text("".join(v for field in self.fields for v in field.values))
+        return self
+
+
+class _DismissReply(ClosedModel):
+    kind: Literal["message_dismiss"]
+
+
+class AgentAnswerInput(AgentTargetInput):
+    epoch: CanonicalUuid
+    handle: CanonicalUuid
+    answer: Annotated[
+        OptionReply | FieldsReply | MessageReply | _DismissReply,
+        Field(discriminator="kind"),
+    ]
+
+    @property
+    def is_message(self) -> bool:
+        return isinstance(self.answer, MessageReply | _DismissReply)
+
+    def ref(self, saved: str) -> str:
+        if self.is_message:
+            return f"question/{saved}/{self.epoch}/{self.handle}"
+        return f"request/{saved}/{self.handle}"
 
 
 class AgentObserveInput(ClosedModel):
@@ -1021,12 +1148,12 @@ class WireAccountAttention(AccountAttention, _Wire):
     )
 
 
-class PendingDecision(ClosedModel):
-    account: str = Field(pattern=r"^[0-9a-f]{64}$")
-    thread: ScopedThreadId
-    epoch: UUID
-    id: str
-    requestId: str | None = None
+class RequestDecision(_Wire):
+    account: AccountScope
+    thread: ReviewWorkID
+    handle: CanonicalUuid
+    summary: RequestName
+    requester: RequestName
 
 
 class NativeStatus(ClosedModel):
@@ -1118,7 +1245,7 @@ class _TerminalStatus[T: AccountAttention, N: NativeStatus](ClosedModel):
         default=None, description="An observed terminal notice, not a work outcome."
     )
     attention: T | None = None
-    decision: PendingDecision | None = None
+    decision: RequestDecision | None = None
     native: N | None = Field(
         default=None,
         description="source native: the agent's own last report and when it was "
@@ -2296,6 +2423,14 @@ class QueuedAttachment(ClosedModel):
 
     @model_validator(mode="after")
     def animation_marker(self) -> Self:
+        if (
+            not self.name
+            or len(self.name.encode("utf-8")) > 255
+            or self.name in {".", ".."}
+            or any(c in "/\\" or unicodedata.category(c) == "Cc" for c in self.name)
+            or (self.window is not None and self.kind != "image")
+        ):
+            raise ValueError("invalid receipt attachment")
         if self.animated is not None and (
             not self.animated
             or self.kind != "image"
@@ -2408,43 +2543,6 @@ class ReviewActionForm(ClosedModel):
     requireAny: bool = False
     fields: tuple[ReviewActionField, ...] = ()
 
-    def accepts_answer(self, answer: str) -> bool:
-        try:
-            values = decode_json(answer)
-        except (ValueError, RecursionError):
-            return False
-        if not isinstance(values, dict):
-            return False
-        entries = cast("dict[str, object]", values)
-        if entries.keys() - {field.key for field in self.fields}:
-            return False
-        for field in self.fields:
-            if field.key not in entries:
-                if field.required:
-                    return False
-                continue
-            value = entries[field.key]
-            match field.kind:
-                case "text":
-                    if not isinstance(value, str) or (
-                        field.required and not value.strip()
-                    ):
-                        return False
-                case "choice":
-                    if value not in field.choices:
-                        return False
-                case "boolean":
-                    if not isinstance(value, bool):
-                        return False
-                case "integer":
-                    if type(value) is not int or (
-                        field.min is not None and value < field.min
-                    ):
-                        return False
-                case _:
-                    return False
-        return bool(entries) or not self.requireAny
-
 
 class ReviewAvailableAction(ClosedModel):
     operation: str
@@ -2470,22 +2568,503 @@ class ReviewQuestionField(ClosedModel):
     allowsAttachments: bool = False
 
 
-class ReviewInteraction(ClosedModel):
-    form: ReviewActionForm | None = None
-    responseMode: Literal["message"] | None = None
-    fields: tuple[ReviewQuestionField, ...] = ()
-    id: UUID
-    kind: str
-    message: str
-    instructions: str | None = None
-    requestId: str | None = None
-    workId: str | None = None
-    choices: tuple[str, ...] = ()
-    allowsText: bool = False
-    allowsAttachments: bool = False
-    allowsNote: bool = False
-    allowsSkip: bool = False
-    answerUnavailableReason: str | None = None
+type OptionKind = Literal[
+    "allow_once", "allow_always", "reject_once", "reject_always", "stop", "other"
+]
+
+
+def _within_int64(value: int) -> int:
+    if value > 2**63 - 1:
+        raise ValueError("request integer overflows int64")
+    return value
+
+
+_Integer = Annotated[int, Field(strict=True, ge=0), AfterValidator(_within_int64)]
+
+
+def _display_text(value: str, limit: int, *, multiline: bool = False) -> str:
+    if len(value.encode("utf-8")) > limit or any(
+        unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"}
+        and not (multiline and c in "\n\t")
+        for c in value
+    ):
+        raise ValueError("invalid request display text")
+    return value
+
+
+SKID_REQUEST_BYTES = 256 << 10
+
+
+type RequestLine = Annotated[
+    StrictStr, AfterValidator(partial(_display_text, limit=1024))
+]
+type RequestName = Annotated[
+    StrictStr, Field(min_length=1), AfterValidator(partial(_display_text, limit=256))
+]
+_RequestText = Annotated[
+    StrictStr,
+    AfterValidator(partial(_display_text, limit=SKID_REQUEST_BYTES, multiline=True)),
+]
+type _Nonempty = Annotated[StrictStr, Field(min_length=1)]
+
+
+type _RequiredLine = Annotated[
+    StrictStr, Field(min_length=1), AfterValidator(partial(_display_text, limit=1024))
+]
+type _RequestLabel = Annotated[
+    StrictStr,
+    Field(min_length=1),
+    AfterValidator(partial(_display_text, limit=4 << 10)),
+]
+type _PromptText = Annotated[
+    StrictStr,
+    Field(min_length=1),
+    AfterValidator(partial(_display_text, limit=SKID_REQUEST_BYTES, multiline=True)),
+]
+
+
+class _Requester(_Wire):
+    work: StrictStr
+    label: RequestName
+
+    @field_validator("work")
+    @classmethod
+    def work_line(cls, value: str) -> str:
+        return _display_text(_review_work_id(value) if value else value, 256)
+
+
+class _Display(_Wire):
+    summary: _RequiredLine
+    context: RequestLine
+    preview: tuple[_RequiredLine, ...] = Field(default=(), max_length=3)
+    details: _RequestText
+
+
+class _OptionLabel(_Wire):
+    id: RequestID
+    kind: OptionKind
+    label: _RequestLabel
+
+
+class _Option(_OptionLabel):
+    note: StrictBool
+
+
+class _PermissionPath(_Wire):
+    kind: Literal["path", "glob", "special"]
+    path: _Nonempty
+    access: Literal["read", "write", "deny"]
+
+
+class _Permissions(_Wire):
+    paths: tuple[_PermissionPath, ...] = ()
+    network: StrictBool
+
+    @model_validator(mode="after")
+    def nonempty(self) -> Self:
+        if not self.paths and not self.network:
+            raise ValueError("permission request is empty")
+        return self
+
+
+class _CommandOperation(_Wire):
+    text: _Nonempty
+    cwd: str = ""
+    reason: str = ""
+    permissions: _Permissions | None = None
+    omitted: _Integer = 0
+
+
+class _StdinOperation(_Wire):
+    target: _Nonempty
+    text: StrictStr
+    permissions: _Permissions | None = None
+    omitted: _Integer = 0
+
+
+class _NetworkOperation(_Wire):
+    host: _Nonempty
+    protocol: _Nonempty
+    command: str = ""
+
+
+class _PermissionsOperation(_Permissions):
+    cwd: str = ""
+    reason: str = ""
+
+
+class _FileChange(_Wire):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    path: _Nonempty
+    from_: str = Field(default="", alias="from", serialization_alias="from")
+    change: Literal["create", "edit", "delete"]
+    added: _Integer
+    removed: _Integer
+    diff: StrictStr
+    omitted: _Integer = 0
+
+    @model_validator(mode="after")
+    def source(self) -> Self:
+        if self.from_ and (self.change != "edit" or self.from_ == self.path):
+            raise ValueError("only a move has a separate source")
+        return self
+
+
+class _FilesOperation(_Wire):
+    changes: tuple[_FileChange, ...] = Field(min_length=1)
+    reason: str = ""
+    grantRoot: str = ""
+
+
+class _OperationInput(_Wire):
+    inputJson: str | None = None
+    omitted: _Integer = 0
+
+    @model_validator(mode="before")
+    @classmethod
+    def provider_object(cls, value: object, info: ValidationInfo) -> object:
+        if not isinstance(value, dict):
+            return value
+        fields = cast(dict[str, object], value)
+        if "inputJson" in fields and (info.context == "skid-wire" or "input" in fields):
+            raise ValueError("expected provider input as a JSON object")
+        if "input" not in fields:
+            return fields
+        projected = dict(fields)
+        data = projected.pop("input")
+        if not isinstance(data, dict):
+            raise ValueError("provider input must be a JSON object")
+        projected["inputJson"] = exact_json(cast(dict[str, object], data))
+        return projected
+
+    @model_validator(mode="after")
+    def elision(self) -> Self:
+        if self.inputJson is not None and self.omitted:
+            raise ValueError("operation input is either complete or omitted")
+        return self
+
+
+class _ToolOperation(_OperationInput):
+    name: _Nonempty
+
+
+class _MCPToolOperation(_OperationInput):
+    server: _Nonempty
+    tool: _Nonempty
+
+
+class _PlanOperation(_Wire):
+    markdown: _Nonempty
+    omitted: _Integer = 0
+
+
+class _URLOperation(_Wire):
+    server: _Nonempty
+    url: Annotated[StrictStr, Field(pattern=r"^[hH][tT][tT][pP][sS]?://[^/?#]+")]
+
+    @field_validator("url")
+    @classmethod
+    def display_url(cls, value: str) -> str:
+        return _display_text(value, SKID_REQUEST_BYTES)
+
+
+class _UnknownOperation(_Wire):
+    method: _Nonempty
+    text: StrictStr
+    omitted: _Integer = 0
+
+
+class _Command(_Wire):
+    kind: Literal["command"]
+    command: _CommandOperation
+
+
+class _Stdin(_Wire):
+    kind: Literal["stdin"]
+    stdin: _StdinOperation
+
+
+class _Network(_Wire):
+    kind: Literal["network"]
+    network: _NetworkOperation
+
+
+class _PermissionsRequest(_Wire):
+    kind: Literal["permissions"]
+    permissions: _PermissionsOperation
+
+
+class _Files(_Wire):
+    kind: Literal["files"]
+    files: _FilesOperation
+
+
+class _Tool(_Wire):
+    kind: Literal["tool"]
+    tool: _ToolOperation
+
+
+class _MCPTool(_Wire):
+    kind: Literal["mcp_tool"]
+    mcp_tool: _MCPToolOperation
+
+
+class _Plan(_Wire):
+    kind: Literal["plan"]
+    plan: _PlanOperation
+
+
+class _URL(_Wire):
+    kind: Literal["url"]
+    url: _URLOperation
+
+
+class _Unknown(_Wire):
+    kind: Literal["unknown"]
+    unknown: _UnknownOperation
+
+
+type _Operation = Annotated[
+    _Command
+    | _Stdin
+    | _Network
+    | _PermissionsRequest
+    | _Files
+    | _Tool
+    | _MCPTool
+    | _Plan
+    | _URL
+    | _Unknown,
+    Field(discriminator="kind"),
+]
+
+
+class _Approval(_Wire):
+    operation: _Operation
+    options: tuple[_Option, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def valid_options(self) -> Self:
+        if len({option.id for option in self.options}) != len(self.options):
+            raise ValueError("duplicate approval option")
+        leads = {"allow_once", "reject_once", "stop"}
+        if self.options[0].kind not in leads and any(
+            o.kind in leads for o in self.options
+        ):
+            raise ValueError("the first option cannot take effect beyond this request")
+        return self
+
+
+class _ChoiceOffer(_Wire):
+    id: RequestID
+    label: _RequestLabel
+    description: _RequestText = ""
+
+
+class _ChoiceField(_Wire):
+    choices: tuple[_ChoiceOffer, ...] = Field(min_length=1)
+    multi: StrictBool
+    other: StrictBool
+    secret: StrictBool
+    note: StrictBool
+    attachments: StrictBool
+
+    @model_validator(mode="after")
+    def distinct(self) -> Self:
+        if (self.secret and not self.other) or len({c.id for c in self.choices}) != len(
+            self.choices
+        ):
+            raise ValueError("invalid choice field")
+        return self
+
+
+class _TextField(_Wire):
+    secret: StrictBool
+    attachments: StrictBool
+
+
+class _NumberField(_Wire):
+    integer: StrictBool
+
+
+class _BooleanField(_Wire):
+    pass
+
+
+class _QuestionField(_Wire):
+    id: RequestID
+    prompt: _PromptText
+    required: StrictBool
+    default: _FieldReply | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    def accepts(self, value: _FieldReply, *, default: bool = False) -> bool:
+        match self, value:
+            case _ChoiceQuestion(choice=offer), _ChoiceReply(choice=answer):
+                return (
+                    (not answer.note or (offer.note and not default))
+                    and (not answer.attachments or (offer.attachments and not default))
+                    and (not answer.other or offer.other)
+                    and (offer.multi or len(answer.chosen) + bool(answer.other) == 1)
+                    and {c.id for c in offer.choices}.issuperset(answer.chosen)
+                )
+            case _TextQuestion(text=offer), _TextReply(text=answer):
+                return not answer.attachments or (offer.attachments and not default)
+            case _NumberQuestion(number=offer), _NumberReply(number=answer):
+                return not offer.integer or not any(c in answer.value for c in ".eE")
+            case _BooleanQuestion(), _BooleanReply():
+                return True
+            case _:
+                return False
+
+    @model_validator(mode="after")
+    def matching_default(self) -> Self:
+        if self.default is not None and not self.accepts(self.default, default=True):
+            raise ValueError("field default does not fit its offer")
+        return self
+
+
+class _ChoiceQuestion(_QuestionField):
+    kind: Literal["choice"]
+    choice: _ChoiceField
+
+
+class _TextQuestion(_QuestionField):
+    kind: Literal["text"]
+    text: _TextField
+
+
+class _NumberQuestion(_QuestionField):
+    kind: Literal["number"]
+    number: _NumberField
+
+
+class _BooleanQuestion(_QuestionField):
+    kind: Literal["boolean"]
+    boolean: _BooleanField
+
+
+type _NativeField = Annotated[
+    _ChoiceQuestion | _TextQuestion | _NumberQuestion | _BooleanQuestion,
+    Field(discriminator="kind"),
+]
+
+
+class _Question(_Wire):
+    fields: tuple[_NativeField, ...] = Field(min_length=1)
+    exits: tuple[_Option, ...] = ()
+
+    @model_validator(mode="after")
+    def valid_fields(self) -> Self:
+        if (
+            len({f.id for f in self.fields}) != len(self.fields)
+            or len({o.id for o in self.exits}) != len(self.exits)
+            or any(o.kind in {"allow_once", "allow_always"} for o in self.exits)
+        ):
+            raise ValueError("invalid question fields or exits")
+        return self
+
+
+class _Request(_Wire):
+    handle: CanonicalUuid
+    requester: _Requester
+    display: _Display
+
+    @model_validator(mode="before")
+    @classmethod
+    def bounded(cls, value: object, info: ValidationInfo) -> object:
+        if (
+            info.context == "skid-wire"
+            and len(exact_json(value).encode("utf-8")) > SKID_REQUEST_BYTES
+        ):
+            raise ValueError("request exceeds its wire limit")
+        return value
+
+
+class ApprovalRequest(_Request):
+    kind: Literal["approval"]
+    approval: _Approval
+
+
+class QuestionRequest(_Request):
+    kind: Literal["question"]
+    question: _Question
+
+    def accepts(self, answer: FieldsReply) -> bool:
+        offers = {field.id: field for field in self.question.fields}
+        supplied = {entry.id: entry.answer for entry in answer.fields}
+        return (
+            not (supplied.keys() - offers.keys())
+            and all(offers[id_].accepts(value) for id_, value in supplied.items())
+            and all(
+                not field.required or field.id in supplied for field in offers.values()
+            )
+        )
+
+
+type NativeRequest = Annotated[
+    ApprovalRequest | QuestionRequest, Field(discriminator="kind")
+]
+
+
+class _MessageQuestionAnswer(_Wire):
+    ordinal: _Integer
+    values: tuple[StrictStr, ...]
+    attachments: ReceiptAttachments = Field(default_factory=tuple)
+
+
+type MessageQuestionState = Literal[
+    "claimed",
+    "queued",
+    "sent",
+    "dismissed",
+    "superseded",
+    "removed",
+    "refused",
+    "unknown",
+]
+
+
+class MessageQuestion(_Wire):
+    id: CanonicalUuid
+    workId: ReviewWorkID
+    message: _Nonempty
+    fields: tuple[ReviewQuestionField, ...] = Field(min_length=1)
+    allowsAttachments: StrictBool = False
+    status: MessageQuestionState | None = None
+    answers: tuple[_MessageQuestionAnswer, ...] = ()
+    answerRoot: str = ""
+    reason: str = ""
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        if (
+            any(field.ordinal != i for i, field in enumerate(self.fields))
+            or any(answer.ordinal != i for i, answer in enumerate(self.answers))
+            or (self.answers and len(self.answers) != len(self.fields))
+            or (self.status is None and (self.answers or self.answerRoot))
+            or (self.reason and self.status != "refused")
+        ):
+            raise ValueError("invalid message question")
+        return self
+
+
+class Awaiting(_Wire):
+    requests: tuple[NativeRequest, ...] = ()
+    messageQuestions: tuple[MessageQuestion, ...] = ()
+    unshown: _Integer = 0
+
+    @model_validator(mode="after")
+    def open_and_distinct(self) -> Self:
+        if (
+            len({r.handle for r in self.requests}) != len(self.requests)
+            or len({q.id for q in self.messageQuestions}) != len(self.messageQuestions)
+            or any(q.status is not None for q in self.messageQuestions)
+        ):
+            raise ValueError("awaiting must contain distinct open requests")
+        return self
 
 
 class ReviewAttachmentTypes(ClosedModel):
@@ -2868,7 +3447,7 @@ class AgentManagedView(ClosedModel):
         BeforeValidator(partial(_map_rows, key="mode", field="reason")),
     ] = ()
     gaps: tuple[str, ...] = ()
-    pendingInteractions: tuple[ReviewInteraction, ...] = ()
+    awaiting: Awaiting = Field(default_factory=Awaiting)
     recalledInput: RecalledMainInput | None = None
 
 
@@ -3147,26 +3726,13 @@ class WireSideChatReceipt(_Wire):
         return self
 
 
-type MessageQuestionState = Literal[
-    "claimed",
-    "queued",
-    "sent",
-    "dismissed",
-    "superseded",
-    "removed",
-    "refused",
-    "unknown",
-]
-
-
 class WireMessageAnswerReceipt(_Wire):
-    responseMode: Literal["message"]
-    actionId: UUID
-    interactionId: UUID
-    epoch: UUID
+    actionId: CanonicalUuid
+    questionId: CanonicalUuid
+    epoch: CanonicalUuid
     state: MessageQuestionState
     attachments: ReceiptAttachments | None = None
-    winnerActionId: UUID | None = None
+    winnerActionId: CanonicalUuid | None = None
     actualRoot: str | None = None
     acceptedItem: str | None = None
     reason: str | None = None
@@ -3175,7 +3741,7 @@ class WireMessageAnswerReceipt(_Wire):
     def bound_delivery(self) -> Self:
         if self.state == "sent" and not (self.actualRoot and self.acceptedItem):
             raise ValueError("sent answer requires the receiving turn and input")
-        if self.state in {"superseded", "removed"} and (
+        if self.state != "sent" and (
             self.actualRoot is not None
             or self.acceptedItem is not None
             or self.attachments
@@ -3184,23 +3750,64 @@ class WireMessageAnswerReceipt(_Wire):
         return self
 
 
-class WireAnswerReceipt(_Wire):
-    actionId: UUID
-    interactionId: UUID
-    epoch: UUID
-    state: Literal["recorded", "submitted", "closed", "refused", "unknown"]
-    attachments: ReceiptAttachments | None = None
-    nativeId: str | None = None
-    reason: Literal["invalid", "unavailable", "changed"] | None = None
+class RequestActor(_Wire):
+    kind: Literal["owner", "author", "harness"]
+    device: Literal["phone", "desktop", "computer"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    name: RequestName | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
-    def disposition(self) -> WireAnswerReceipt:
-        if (self.state == "refused") != (self.reason is not None):
-            raise ValueError("a refused interaction must identify its reason")
-        if self.state in {"submitted", "closed"} and not self.nativeId:
-            raise ValueError("final answer disposition lacks its native request")
-        if self.state == "unknown" and self.nativeId is not None:
-            raise ValueError("unknown interaction receipt carries a native id")
+    def valid_origin(self) -> Self:
+        if self.kind == "harness":
+            if self.device is None and self.name == "skid standing grant":
+                return self
+            raise ValueError("invalid automatic request actor")
+        if (self.kind, self.device, self.name is not None) not in {
+            ("owner", "phone", False),
+            ("owner", "desktop", True),
+            ("author", "computer", True),
+        }:
+            raise ValueError("invalid request actor")
+        return self
+
+
+class _Winner(_Wire):
+    action: CanonicalUuid
+    actor: RequestActor
+    option: _OptionLabel | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class WireAnswerReceipt(_Wire):
+    action: CanonicalUuid
+    handle: CanonicalUuid
+    state: Literal[
+        "recorded", "writing", "responded", "closed", "unknown", "refused", "void"
+    ]
+    reason: Literal["settled", "withdrawn", "ended", "invalid"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    field: RequestID | None = Field(default=None, exclude_if=lambda v: v is None)
+    winner: _Winner | None = Field(default=None, exclude_if=lambda v: v is None)
+    actor: RequestActor
+
+    @model_validator(mode="after")
+    def disposition(self) -> Self:
+        if self.field is not None and self.reason != "invalid":
+            raise ValueError("only a field refusal identifies a field")
+        match self.state:
+            case "closed":
+                valid = self.reason in {"withdrawn", "ended"}
+            case "refused":
+                valid = self.reason is not None
+            case _:
+                valid = self.reason is None
+        if (
+            not valid
+            or (self.reason == "settled") != (self.winner is not None)
+            or (self.winner is not None and self.winner.action == self.action)
+        ):
+            raise ValueError("invalid request receipt")
         return self
 
 
@@ -3535,7 +4142,6 @@ class AgentWriteTarget(ClosedModel):
     managed: bool | None = None
     managed_epoch: UUID | None = None
     managed_actor: ManagedTarget | None = None
-    managed_request_id: str | None = None
     managed_environment_id: ScopedThreadId | None = None
     live: LiveReference | None = Field(default=None, exclude_if=lambda x: x is None)
 
@@ -3784,7 +4390,9 @@ class AgentManagedResult(ClosedModel):
         "queued",
         "applied",
         "recorded",
-        "submitted",
+        "writing",
+        "responded",
+        "void",
         "closed",
         "sent",
         "dismissed",
@@ -3799,13 +4407,14 @@ class AgentManagedResult(ClosedModel):
         "invalid",
         "conflict",
     ]
-    interactionId: UUID | None = None
+    requestHandle: CanonicalUuid | None = None
+    questionId: CanonicalUuid | None = None
+    requestReceipt: WireAnswerReceipt | None = None
     attachments: ReceiptAttachments | None = Field(
         default=None,
         description="Ordered parts confirmed by the receipt, when known. "
         "A photo with kind=file is file only.",
     )
-    responseMode: Literal["message"] | None = None
     winnerActionId: UUID | None = None
     actualRoot: str | None = None
     acceptedItem: str | None = None
@@ -3818,8 +4427,7 @@ class AgentManagedResult(ClosedModel):
     @model_validator(mode="after")
     def edited_question(self) -> Self:
         if self.state in {"superseded", "removed"} and (
-            self.responseMode != "message"
-            or self.interactionId is None
+            self.questionId is None
             or self.actualRoot is not None
             or self.acceptedItem is not None
             or self.nativeId is not None
@@ -4207,40 +4815,111 @@ class _AttentionTurn(_Wire):
     turn: ManagedTurn
 
 
-class ManagedQuestion(_Wire):
-    conversation: ManagedAddress
-    writerEpoch: CanonicalUuid
-    interactionId: CanonicalUuid
+def _answer_reference(ref: str) -> tuple[ManagedAddress, str | None, str]:
+    match ref.split("/"):
+        case ["request", saved, handle]:
+            return (
+                ManagedAddress.parse(saved),
+                None,
+                _CANONICAL_REQUEST_UUID.validate_python(handle),
+            )
+        case ["question", saved, epoch, handle]:
+            return (
+                ManagedAddress.parse(saved),
+                _CANONICAL_REQUEST_UUID.validate_python(epoch),
+                _CANONICAL_REQUEST_UUID.validate_python(handle),
+            )
+        case _:
+            raise ValueError("invalid answer reference")
+
+
+_CANONICAL_REQUEST_UUID: TypeAdapter[str] = TypeAdapter(CanonicalUuid)
+
+
+class _RequestOffer(_Wire):
+    ref: StrictStr
+    request: NativeRequest
+
+    @model_validator(mode="after")
+    def exact_handle(self) -> Self:
+        _, epoch, handle = _answer_reference(self.ref)
+        if epoch is not None or handle != self.request.handle:
+            raise ValueError("request differs from its reference")
+        return self
+
+
+class _MessageOffer(_Wire):
+    ref: StrictStr
+    question: MessageQuestion
+
+    @model_validator(mode="after")
+    def exact_handle(self) -> Self:
+        _, epoch, handle = _answer_reference(self.ref)
+        if (
+            epoch is None
+            or self.question.status is not None
+            or handle != self.question.id
+        ):
+            raise ValueError("message question differs from its reference")
+        return self
+
+
+class _OfferedRequest(_Wire):
+    kind: Literal["request"]
+    request: _RequestOffer
+
+
+class _OfferedMessageQuestion(_Wire):
+    kind: Literal["message_question"]
+    message_question: _MessageOffer
+
+
+type AnswerOffer = Annotated[
+    _OfferedRequest | _OfferedMessageQuestion, Field(discriminator="kind")
+]
 
 
 class _NeedsAnswer(_Wire):
     kind: Literal["needs_answer"]
     subject: ManagedSubject
     scope: Annotated[_AttentionInput | _AttentionTurn, Field(discriminator="kind")]
-    questionRef: ManagedQuestion
-    offer: ReviewInteraction
+    offer: AnswerOffer
 
     @model_validator(mode="after")
-    def exact_question(self) -> Self:
-        q = self.questionRef
-        if str(self.offer.id) != q.interactionId:
-            raise ValueError("interaction differs from the offered question")
-        if isinstance(self.scope, _AttentionTurn):
+    def exact_offer(self) -> Self:
+        offer = self.offer
+        native = isinstance(offer, _OfferedRequest)
+        address, epoch, _ = _answer_reference(
+            offer.request.ref if native else offer.message_question.ref
+        )
+        if isinstance(self.scope, _AttentionInput):
             if (
-                self.scope.turn.conversation != q.conversation
-                or self.scope.turn.writerEpoch != q.writerEpoch
+                not native
+                or self.scope.input.root.kind != "input"
+                or self.scope.input.address != address
                 or (
                     self.subject.root.kind == "input"
-                    and self.subject.address != q.conversation
+                    and self.subject != self.scope.input
                 )
             ):
-                raise ValueError("interaction belongs to another turn")
-        elif (
-            self.scope.input.root.kind != "input"
-            or self.scope.input.address != q.conversation
-            or (self.subject.root.kind == "input" and self.subject != self.scope.input)
-        ):
-            raise ValueError("interaction belongs to another input")
+                raise ValueError("request offer belongs to another input")
+        else:
+            turn = self.scope.turn
+            if (
+                turn.conversation != address
+                or (
+                    self.subject.root.kind == "input"
+                    and self.subject.address != address
+                )
+                or (
+                    not native
+                    and (
+                        epoch != turn.writerEpoch
+                        or offer.message_question.question.workId != turn.receivingTurn
+                    )
+                )
+            ):
+                raise ValueError("request offer differs from its turn scope")
         return self
 
 
@@ -4287,11 +4966,7 @@ class WireOrchestrationWait(
             else:
                 details["reason"] = event.outcome.reason
         elif isinstance(event, _NeedsAnswer):
-            q = event.questionRef
-            details.update(
-                question=f"question/{q.conversation.ref()}/{q.writerEpoch}/{q.interactionId}",
-                offer=event.offer,
-            )
+            details["offer"] = event.offer
         elif isinstance(event, _Lost | _Blocked):
             details["reason"] = event.reason
         return AgentWaitResult.model_validate(details)
@@ -4422,8 +5097,7 @@ class AgentWaitResult(ClosedModel):
     subject: str
     state: str
     reason: str | None = None
-    question: str | None = None
-    offer: ReviewInteraction | None = None
+    offer: AnswerOffer | None = None
     result: str | None = None
     progress: str | None = None
     binding: ManagedInputBinding | None = None
@@ -4848,6 +5522,7 @@ def agent_tool_limits(verb: str) -> ToolLimits:
         "answer": AGENT_REVIEW_LIMIT_BYTES,
         "action": AGENT_REVIEW_LIMIT_BYTES,
         "observe": AGENT_REVIEW_LIMIT_BYTES,
+        "wait": AGENT_REVIEW_LIMIT_BYTES,
         "work_inspect": AGENT_REVIEW_LIMIT_BYTES,
         "input_history": AGENT_REVIEW_LIMIT_BYTES,
         "conversations": AGENT_REVIEW_LIMIT_BYTES,
@@ -4868,6 +5543,8 @@ def agent_tool_limits(verb: str) -> ToolLimits:
 def agent_implementation(tool: ToolId) -> str:
     if tool == AGENT_DELEGATE_ID:
         return AGENT_DELEGATION_REVISION
+    if tool == "agent.answer":
+        return AGENT_ANSWER_REVISION
     if tool.removeprefix("agent.") in AGENT_MANAGED_WRITES | {
         "read",
         "wait",
@@ -4922,7 +5599,7 @@ def agent_family(controller: AgentController) -> ToolFamily:
         (
             "info",
             "inspect terminal status and the managed session's work, qualified "
-            "actions, commands, exact conversation and pending interactions. "
+            "actions, commands, exact conversation and pending requests. "
             "attachmentTypes and attachmentLimits describe each input operation. "
             "set usageLimits to read allowance windows for the selected account.",
             controller.info,
@@ -5073,21 +5750,12 @@ def agent_family(controller: AgentController) -> ToolFamily:
         ),
         (
             "answer",
-            "answer the named pending interaction from agent.info at its exact epoch. "
-            "copy the prompt's workId when present. use an offered choice or allowed "
-            "text, a note with an eligible choice, "
-            "or an empty answer when skip is offered. when allowsAttachments is true, "
-            "attachments takes accepted upload ids from this conversation. "
-            "files may be the whole answer. when form is present, answer with one JSON "
-            "object encoded as a string. defaultJson holds an authored JSON literal. "
-            "use the offered keys and JSON value types, "
-            "or send the exact offered decline or cancel string. "
-            "for responseMode=message copy workId "
-            "and every field ordinal in order. set decision=answer, mode=direct or "
-            "queue, and supply one choice or free text in values per field. "
-            "use values=[] for files alone where offered. put upload ids in each "
-            "field's attachments in order. decision=dismiss takes no mode or fields. "
-            "use agent.observe with the original actionId to check status.",
+            "answer the exact handle and epoch from agent.info. use the option id, "
+            "not its label, and a note only when offered. a native question takes "
+            "typed fields with choice ids or files, or an offered exit option. "
+            "for a message question, use message_answer with delivery mode and every "
+            "field in order, or message_dismiss. if a result is uncertain, observe "
+            "the original action id. do not send again.",
             controller.answer,
         ),
         (
@@ -5289,29 +5957,42 @@ def validate_agent_success(
                     raise ValueError("applied side chat lacks a child")
             elif receipt.child is not None or receipt.childEpoch is not None:
                 raise ValueError("foreign side chat child")
-            if receipt.responseMode == "message":
-                if (
-                    operation != "answer"
-                    or arguments.get("responseMode") != "message"
-                    or str(receipt.interactionId) != arguments.get("interactionId")
-                    or receipt.state
-                    not in {
-                        "claimed",
-                        "queued",
-                        "sent",
-                        "dismissed",
-                        "superseded",
-                        "removed",
-                        "refused",
-                        "unknown",
-                    }
-                    or (
-                        receipt.state == "sent"
-                        and not (receipt.actualRoot and receipt.acceptedItem)
+            if operation == "answer":
+                answer = AgentAnswerInput.model_validate(arguments)
+                if answer.is_message:
+                    valid = (
+                        receipt.questionId == answer.handle
+                        and receipt.requestReceipt is None
+                        and receipt.requestHandle is None
                     )
-                ):
-                    raise ValueError("message answer differs from its action")
-            elif require_confirmed and receipt.state in {"unknown", "claimed"}:
+                else:
+                    valid = (
+                        receipt.requestHandle == answer.handle
+                        and receipt.questionId is None
+                        and receipt.requestReceipt is not None
+                        and receipt.requestReceipt.handle == answer.handle
+                        and receipt.requestReceipt.action == str(receipt.actionId)
+                        and receipt.requestReceipt.state == receipt.state
+                    )
+                if not valid:
+                    raise ValueError("answer receipt differs from its action")
+            elif (
+                receipt.requestHandle is not None
+                or receipt.questionId is not None
+                or receipt.requestReceipt is not None
+            ):
+                raise ValueError("foreign answer receipt")
+            if (
+                require_confirmed
+                and receipt.questionId is None
+                and receipt.state
+                in {
+                    "unknown",
+                    "claimed",
+                    "recorded",
+                    "writing",
+                }
+            ):
                 raise ValueError("unconfirmed managed write cannot succeed")
         elif require_confirmed and (
             receipt.terminal != "closed"

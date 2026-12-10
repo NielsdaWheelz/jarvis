@@ -2592,6 +2592,9 @@ def _display_text(value: str, limit: int, *, multiline: bool = False) -> str:
     return value
 
 
+SKID_REQUEST_BYTES = 256 << 10
+
+
 type RequestLine = Annotated[
     StrictStr, AfterValidator(partial(_display_text, limit=1024))
 ]
@@ -2599,7 +2602,8 @@ type RequestName = Annotated[
     StrictStr, Field(min_length=1), AfterValidator(partial(_display_text, limit=256))
 ]
 _RequestText = Annotated[
-    StrictStr, AfterValidator(partial(_display_text, limit=65536, multiline=True))
+    StrictStr,
+    AfterValidator(partial(_display_text, limit=SKID_REQUEST_BYTES, multiline=True)),
 ]
 type _Nonempty = Annotated[StrictStr, Field(min_length=1)]
 
@@ -2607,10 +2611,15 @@ type _Nonempty = Annotated[StrictStr, Field(min_length=1)]
 type _RequiredLine = Annotated[
     StrictStr, Field(min_length=1), AfterValidator(partial(_display_text, limit=1024))
 ]
+type _RequestLabel = Annotated[
+    StrictStr,
+    Field(min_length=1),
+    AfterValidator(partial(_display_text, limit=4 << 10)),
+]
 type _PromptText = Annotated[
     StrictStr,
     Field(min_length=1),
-    AfterValidator(partial(_display_text, limit=65536, multiline=True)),
+    AfterValidator(partial(_display_text, limit=SKID_REQUEST_BYTES, multiline=True)),
 ]
 
 
@@ -2634,7 +2643,7 @@ class _Display(_Wire):
 class _OptionLabel(_Wire):
     id: RequestID
     kind: OptionKind
-    label: _RequiredLine
+    label: _RequestLabel
 
 
 class _Option(_OptionLabel):
@@ -2757,7 +2766,7 @@ class _URLOperation(_Wire):
     @field_validator("url")
     @classmethod
     def display_url(cls, value: str) -> str:
-        return _display_text(value, 65536)
+        return _display_text(value, SKID_REQUEST_BYTES)
 
 
 class _UnknownOperation(_Wire):
@@ -2849,7 +2858,7 @@ class _Approval(_Wire):
 
 class _ChoiceOffer(_Wire):
     id: RequestID
-    label: _RequiredLine
+    label: _RequestLabel
     description: _RequestText = ""
 
 
@@ -2968,7 +2977,7 @@ class _Request(_Wire):
     def bounded(cls, value: object, info: ValidationInfo) -> object:
         if (
             info.context == "skid-wire"
-            and len(exact_json(value).encode("utf-8")) > 65536
+            and len(exact_json(value).encode("utf-8")) > SKID_REQUEST_BYTES
         ):
             raise ValueError("request exceeds its wire limit")
         return value
@@ -5513,6 +5522,7 @@ def agent_tool_limits(verb: str) -> ToolLimits:
         "answer": AGENT_REVIEW_LIMIT_BYTES,
         "action": AGENT_REVIEW_LIMIT_BYTES,
         "observe": AGENT_REVIEW_LIMIT_BYTES,
+        "wait": AGENT_REVIEW_LIMIT_BYTES,
         "work_inspect": AGENT_REVIEW_LIMIT_BYTES,
         "input_history": AGENT_REVIEW_LIMIT_BYTES,
         "conversations": AGENT_REVIEW_LIMIT_BYTES,

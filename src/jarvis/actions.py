@@ -3109,7 +3109,9 @@ def _compact_agent_observation(
             "interrupt",
             "terminal",
             "actionId",
-            "interactionId",
+            "action",
+            "handle",
+            "questionId",
             "state",
             "nativeId",
         )

@@ -247,6 +247,8 @@ type ActionContract = ExecutionContract | _ArchivedExecutionContract
 
 
 def retired_worker_revision(tool: str, revision: str) -> bool:
+    if tool == "agent.answer" and revision == "jarvis-agent-control-v19":
+        return True
     if (tool == AGENT_DELEGATE_ID and revision in RETIRED_DELEGATION_REVISIONS) or (
         tool in RETIRED_CONTROL_V14 and revision == "jarvis-agent-control-v14"
     ):

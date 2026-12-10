@@ -1084,12 +1084,27 @@ class WireNativeStatus(NativeStatus, _Wire):
     )
 
 
+type _TerminalNotice = Literal["error", "interrupted"]
+
+
 class _TerminalStatus[T: AccountAttention, N: NativeStatus](ClosedModel):
-    activity: Literal["working", "idle", "unknown"]
-    interaction: Literal["none", "permission", "question", "unknown"]
-    source: Literal["native", "terminal", "unavailable"]
+    activity: Literal["starting", "working", "idle", "unknown"]
+    interaction: Literal[
+        "none",
+        "permission",
+        "question",
+        "confirmation",
+        "input",
+        "setup",
+        "menu",
+        "unknown",
+    ]
+    source: Literal["native", "screen", "codex_pane", "terminal", "unavailable"]
     reason: Literal[
         "recognized",
+        "partial",
+        "evidence_clipped",
+        "evidence_conflict",
         "native_unobserved",
         "layout_unknown",
         "provider_unrecognized",
@@ -1099,6 +1114,9 @@ class _TerminalStatus[T: AccountAttention, N: NativeStatus](ClosedModel):
         "worker_status_failed",
         "worker_unavailable",
     ]
+    notice: _TerminalNotice | None = Field(
+        default=None, description="An observed terminal notice, not a work outcome."
+    )
     attention: T | None = None
     decision: PendingDecision | None = None
     native: N | None = Field(
@@ -1109,6 +1127,30 @@ class _TerminalStatus[T: AccountAttention, N: NativeStatus](ClosedModel):
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
+        if self.source in {"screen", "codex_pane"}:
+            known = int(self.activity != "unknown") + int(self.interaction != "unknown")
+            match self.reason:
+                case "recognized":
+                    valid = known == 2
+                case "partial":
+                    valid = known == 1
+                case "layout_unknown":
+                    valid = known == 0
+                case "evidence_clipped" | "evidence_conflict":
+                    valid = known < 2
+                case _:
+                    valid = False
+            if (
+                not valid
+                or (self.source == "codex_pane" and self.activity == "starting")
+                or any(
+                    v is not None for v in (self.native, self.attention, self.decision)
+                )
+            ):
+                raise ValueError("screen status evidence is inconsistent")
+            return self
+        if self.notice is not None:
+            raise ValueError("terminal notices require a screen observation")
         if self.source == "native":
             native = self.native
             if self.reason == "native_unobserved":
@@ -1135,22 +1177,33 @@ class _TerminalStatus[T: AccountAttention, N: NativeStatus](ClosedModel):
         if self.reason == "recognized":
             valid = (
                 self.source == "terminal"
-                and self.activity != "unknown"
-                and self.interaction != "unknown"
+                and self.activity in {"idle", "working"}
+                and self.interaction in {"none", "permission", "question"}
             )
-        else:
-            source = (
-                "terminal"
-                if self.reason
-                in {"provider_unrecognized", "remote_context", "layout_unknown"}
-                else "unavailable"
-            )
+        elif self.reason in {
+            "provider_unrecognized",
+            "remote_context",
+            "layout_unknown",
+        }:
             valid = (
-                self.source == source
+                self.source == "terminal"
+                and self.activity == self.interaction == "unknown"
+                and self.attention is None
+            )
+        elif self.reason in {
+            "observation_timeout",
+            "process_failed",
+            "worker_status_failed",
+            "worker_unavailable",
+        }:
+            valid = (
+                self.source == "unavailable"
                 and self.activity == self.interaction == "unknown"
                 and (self.attention is not None)
                 == (self.reason == "worker_unavailable")
             )
+        else:
+            valid = False
         if not valid:
             raise ValueError("terminal status evidence is inconsistent")
         return self
@@ -1163,6 +1216,9 @@ class TerminalStatus(_TerminalStatus[AccountAttention, NativeStatus]):
 class WireTerminalStatus(
     _TerminalStatus[WireAccountAttention, WireNativeStatus], _Wire
 ):
+    notice: _TerminalNotice | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     attention: WireAccountAttention | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

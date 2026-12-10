@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
@@ -26,7 +26,6 @@ from jarvis.work_delivery import WorkDelivery, discard_pending
 from jarvis.work_schedule import Occurrence, ScheduleError, due_window, first_occurrence
 from jarvis.work_tools import (
     ACTIVE_WORK_STATES,
-    WORK_STATES,
     AppliedChange,
     CardAnswer,
     DueDateChange,
@@ -252,49 +251,44 @@ class WorkStore:
             }
         clock = _clock(data)
         today = clock["today"]
-        sections: dict[str, list[dict[str, Any]]] = {
-            name: [] for name in ("due", "habits", "next_deadline", *WORK_STATES)
-        }
-        ties: dict[str, tuple[bool, float, str]] = {}
-        records: list[WorkSummary] = []
-        for row in data["items"]:
-            item = self._summary(row)
-            records.append(item)
-            updated_at = row["updated_at"] or row["created_at"]
-            ties[item.id] = (
-                updated_at is None,
-                -datetime.fromisoformat(updated_at).timestamp() if updated_at else 0.0,
-                item.id,
-            )
+        through = today + timedelta(days=6)
+        records = [self._summary(row) for row in data["items"]]
+        # Python's stable sort keeps Nexus capture order within an equal pair.
         todos = sorted(
-            (item for item in records if item.kind == "todo"),
-            key=lambda item: (
-                item.due_date is None,
-                item.due_date or date.max,
-                WORK_STATES.index(item.state or "backlog"),
-                ties[item.id],
+            (
+                item
+                for item in records
+                if item.kind == "todo" and item.state in ACTIVE_WORK_STATES
             ),
+            key=lambda item: (item.state != "doing_now", item.due_date or date.max),
         )
+        agenda: list[WorkSummary] = []
+        waiting: list[WorkSummary] = []
         for item in todos:
-            section = item.state or "backlog"
-            if item.due_date is not None:
-                if item.due_date <= today:
-                    section = "due"
-                elif not sections["next_deadline"]:
-                    section = "next_deadline"
-            sections[section].append({**item.model_dump(), "section": section})
-        sections["habits"] = [
-            {**item.model_dump(), "section": "habits"}
-            for item in records
-            if item.kind == "habit"
+            if item.state in ("doing_now", "next_up") or (
+                item.due_date is not None and item.due_date <= through
+            ):
+                agenda.append(item)
+            else:
+                waiting.append(item)
+        items = [
+            {**item.model_dump(), "section": section}
+            for section, group in (
+                ("agenda", agenda),
+                ("habits", [item for item in records if item.kind == "habit"]),
+                ("waiting", waiting),
+            )
+            for item in group
         ]
-        items = [item for group in sections.values() for item in group]
         result = {
             **clock,
             "stale": False,
             "offset": 0,
             "total": len(items),
-            "backlog_remaining": len(sections["backlog"]),
+            "waiting": {
+                state: sum(item.state == state for item in waiting)
+                for state in ("backlog", "blocked")
+            },
             "items": items,
         }
         self._last_index = result

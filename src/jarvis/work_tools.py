@@ -388,7 +388,8 @@ WORK_UPDATE_SPEC = request_spec(
         "done can have an unknown day (completed_on=null). use the source event's "
         "timestamp in the Nexus account timezone for relative days, including a "
         "delayed report. preserve an existing completion date unless correcting it. "
-        "reopen to backlog or the intended active state with completed_on=null. "
+        "reopen to next up unless the owner names another active state. "
+        "set completed_on=null. "
         "omitted fields stay unchanged. null clears due_date or the wake. item "
         "and scheduling receipts can succeed separately."
     ),

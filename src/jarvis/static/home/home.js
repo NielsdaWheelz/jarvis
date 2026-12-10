@@ -1200,15 +1200,15 @@ function navigate(path, { origin, canvasSelection = path, filesSelector, replace
     startRoute(undefined, origin?.hasAttribute("data-file-page"));
     return;
   }
+  const destination = address(path);
   if (
-    !filesSelector && !history.state.filesSelector && path !== "/" &&
+    !filesSelector && !history.state.filesSelector && path !== "/" && destination?.kind !== "todo" &&
     path === location.pathname + location.search && !history.state.panel
   ) return;
   todos.remember(origin);
   artifacts.remember(origin);
   files.remember(origin || document.activeElement);
   rememberReading();
-  const destination = address(path);
   const fromRevision = address(location.href)?.kind === "mail";
   const fromRevisionMessage = Boolean(
     destination?.kind === "mail" && origin?.classList.contains("draft-revision-link") && !fromRevision,

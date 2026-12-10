@@ -238,14 +238,16 @@ internal fun stamp(at: Instant, spoken: Boolean = false, zone: ZoneId = ZoneId.s
     return if (date == today) clock(at, zone) else day(date, spoken, date.year != today.year)
 }
 
-/** a todo's civil date: today, tomorrow, a weekday two to six days ahead, else its date. */
-internal fun due(date: LocalDate, today: LocalDate = today(), spoken: Boolean = false): String {
+/** a todo's visible deadline or its full civil date when spoken. */
+internal fun due(date: LocalDate, today: LocalDate, spoken: Boolean = false): String {
+    val weekday = date.dayOfWeek.name.lowercase()
+    if (spoken) return "$weekday ${day(date, true, date.year != today.year)}"
     val ahead = ChronoUnit.DAYS.between(today, date)
     return when (ahead) {
         0L -> "today"
         1L -> "tomorrow"
-        in 2L..6L -> date.dayOfWeek.name.lowercase()
-        else -> day(date, spoken, date.year != today.year)
+        in 2L..6L -> weekday.take(3)
+        else -> if (ahead < 0) "${-ahead}d late" else day(date, false, date.year != today.year)
     }
 }
 

@@ -8,37 +8,48 @@ import java.time.ZoneId
 import java.util.UUID
 import org.json.JSONObject
 
-internal enum class WorkKind { Todo, Habit }
+internal enum class WorkSection(val wire: String) { Agenda("agenda"), Habits("habits"), Waiting("waiting") }
+
+internal enum class WorkState(val wire: String) {
+    DoingNow("doing_now"), Blocked("blocked"), NextUp("next_up"), Backlog("backlog"),
+    Done("done"), Cancelled("cancelled"),
+}
+
+internal sealed interface WorkSign {
+    data class Todo(val state: WorkState) : WorkSign
+    data class Habit(val day: LocalDate?, val checked: Boolean?) : WorkSign
+}
 
 internal data class HomeWorkItem(
     val id: String,
     val title: String,
-    val kind: WorkKind,
-    val state: String?,
+    val sign: WorkSign,
     val dueDate: LocalDate?,
-    val section: String?,
-    val date: LocalDate?,
-    val checked: Boolean?,
+    val section: WorkSection?,
     val nexus: Uri,
 ) {
     companion object {
         fun decode(row: JSONObject): HomeWorkItem {
             val id = row.getString("id")
             if (!canonicalUuid(id)) throw IOException("invalid work id")
-            val kind = when (row.getString("kind")) {
-                "todo" -> WorkKind.Todo
-                "habit" -> WorkKind.Habit
+            val sign = when (row.getString("kind")) {
+                "todo" -> {
+                    val wire = row.string("state")
+                    WorkSign.Todo(WorkState.entries.firstOrNull { it.wire == wire }
+                        ?: throw IOException("invalid todo state"))
+                }
+                "habit" -> WorkSign.Habit(row.string("date")?.let(LocalDate::parse), row.opt("checked") as? Boolean)
                 else -> throw IOException("invalid work kind")
+            }
+            val section = row.string("section")?.let { wire ->
+                WorkSection.entries.firstOrNull { it.wire == wire } ?: throw IOException("invalid work section")
             }
             val nexus = webUri(row.getString("nexus_href"))
             if (nexus.encodedPath != "/notes/$id" || nexus.encodedQuery != null || nexus.encodedFragment != null) {
                 throw IOException("invalid nexus note address")
             }
             return HomeWorkItem(
-                id, row.getString("title"), kind, row.string("state") ?: "backlog".takeIf { kind == WorkKind.Todo },
-                row.string("due_date")?.let(LocalDate::parse),
-                row.string("section"), row.string("date")?.let(LocalDate::parse), row.opt("checked") as? Boolean,
-                nexus,
+                id, row.getString("title"), sign, row.string("due_date")?.let(LocalDate::parse), section, nexus,
             )
         }
     }
@@ -62,14 +73,17 @@ internal data class WorkClock(val asOf: Instant, val zone: ZoneId, val today: Lo
     }
 }
 
-internal data class HomeWorkIndex(val items: List<HomeWorkItem>, val clock: WorkClock) {
+internal data class WorkWaiting(val backlog: Int, val blocked: Int)
+
+internal data class HomeWorkIndex(val items: List<HomeWorkItem>, val clock: WorkClock, val waiting: WorkWaiting) {
     companion object {
         fun decode(page: JSONObject): HomeWorkIndex {
             val items = page.getJSONArray("items").objects().map(HomeWorkItem::decode)
             if (page.get("offset") != 0 || page.get("total") != items.size ||
                 items.map { it.id }.toSet().size != items.size || items.any { it.section == null }
             ) throw IOException("incomplete todo list")
-            return HomeWorkIndex(items, WorkClock.decode(page))
+            val waiting = page.getJSONObject("waiting")
+            return HomeWorkIndex(items, WorkClock.decode(page), WorkWaiting(waiting.getInt("backlog"), waiting.getInt("blocked")))
         }
     }
 }
@@ -106,10 +120,10 @@ internal class HabitCheck(val itemId: String, val body: String) {
     val date: LocalDate = LocalDate.parse(payload.getString("date"))
 
     companion object {
-        fun create(item: HomeWorkItem): HabitCheck {
+        fun create(itemId: String, day: LocalDate, checked: Boolean): HabitCheck {
             val body = JSONObject().put("command_id", UUID.randomUUID().toString()).put("operation", "set_check")
-                .put("date", checkNotNull(item.date).toString()).put("checked", item.checked != true)
-            return HabitCheck(item.id, body.toString())
+                .put("date", day.toString()).put("checked", checked)
+            return HabitCheck(itemId, body.toString())
         }
     }
 }

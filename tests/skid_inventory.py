@@ -4,6 +4,7 @@ import unittest
 from base64 import urlsafe_b64encode
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import UUID
 
 from jarvis.agent_control import AgentController, decode_agent_reply
 from jarvis.agent_tools import AgentListInput, SessionRef, WireInventory, agent_family
@@ -50,6 +51,9 @@ def inventory() -> dict:
             "interfaces": [],
         },
     ]
+    store = str(UUID(int=1))
+    enrolled = "d-" + "a" * 32
+    server = "v1-" + "a" * 32 + ".12.34"
     sessions = []
     for name, opened, provider in (
         ("shell", {"kind": "external"}, None),
@@ -70,22 +74,64 @@ def inventory() -> dict:
                 "paneId": "",
             }
             opened["target"] = target
+            binding = {
+                "kind": "managed",
+                "value": {
+                    "conversation": target["conversationId"],
+                    "account": {"kind": "subscriber", "value": {"scope": "b" * 64}},
+                    "epoch": str(UUID(int=4)),
+                },
+            }
         else:
             target = {
                 "tmuxId": f"${index}",
-                "identityToken": f"lifetime-{index}",
+                "identityToken": f"{server}.{index}",
+                "generation": str(UUID(int=index + 20)),
                 "paneId": f"%{index}",
             }
-        ref = {"machine": HOST, **target}
+            binding = {
+                "kind": "owned",
+                "value": {
+                    "server": server,
+                    "session": target["identityToken"],
+                    "pane": target["paneId"],
+                    "generation": target["generation"],
+                },
+            }
+        ref = {
+            **{k: target[k] for k in ("generation", "conversationId") if k in target},
+            "machine": HOST,
+            **{k: target[k] for k in ("tmuxId", "identityToken", "paneId")},
+        }
+        live = {
+            "address": {
+                "enrollment": enrolled,
+                "host": HOST,
+                "instance": str(UUID(int=index + 30)),
+            },
+            "binding": binding,
+        }
+        encoded = json.dumps(
+            {"kind": "live", "value": live}, separators=(",", ":")
+        ).encode()
         lifetime = SessionRef.model_validate(
-            {k: v for k, v in ref.items() if k != "paneId"}
+            {k: v for k, v in ref.items() if k not in {"paneId", "generation"}}
         )
         row = {
+            "slot": {"sessionId": str(UUID(int=index + 40)), "revision": 8},
+            "scope": {"profile": "codex", "provider": "Codex", "account": "b" * 64},
+            "surface": "chat" if binding["kind"] == "managed" else "terminal",
+            "readiness": "ready",
+            "liveTargets": [live],
+            "closeRef": f"s2c.{store}.s2."
+            + urlsafe_b64encode(encoded).decode().rstrip("="),
             "name": name,
             "nameMode": "automatic",
             "open": opened,
             "activePaneId": target["paneId"],
-            "ref": urlsafe_b64encode(json.dumps(ref).encode()).decode().rstrip("="),
+            "ref": urlsafe_b64encode(json.dumps(ref, separators=(",", ":")).encode())
+            .decode()
+            .rstrip("="),
             "terminalHandle": lifetime.handle(),
             "attachedClients": 0,
             "terminalStatus": {
@@ -111,6 +157,31 @@ def inventory() -> dict:
                 {
                     "label": "fixture",
                     "machine": HOST,
+                    "lifecycleAuthority": {
+                        "host": HOST,
+                        "enrollment": enrolled,
+                        "storeIncarnation": store,
+                        "protocol": "lifecycle/4",
+                        "checkout": "checkout/2",
+                    },
+                    "current": {"epoch": str(UUID(int=2)), "revision": 7},
+                    "counts": {
+                        "chats": 2,
+                        "shells": 0,
+                        "terminals": 2,
+                        "outstanding": 1,
+                    },
+                    "pending": [
+                        {
+                            "name": "not open",
+                            "observed_at": "2026-12-07T20:00:00Z",
+                            "slot": {"sessionId": str(UUID(int=10)), "revision": 1},
+                            "state": {
+                                "kind": "choose",
+                                "value": {"reason": "select_exact_chat"},
+                            },
+                        }
+                    ],
                     "ok": True,
                     "observedAt": "2026-12-07T20:00:00Z",
                     "recovery": {"state": "tracking"},

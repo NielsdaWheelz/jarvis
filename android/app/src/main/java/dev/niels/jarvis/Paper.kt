@@ -80,6 +80,7 @@ internal class Inks(
     val rule: Color,
     /** owed, and nothing else. */
     val rubric: Color,
+    val workAccent: Color,
     /** the owner, and nothing else: his words, the field while he writes, his decision on an act. */
     val hand: Color,
     /** the ground of everything that is not said: notices, things, code blocks, tables. */
@@ -91,14 +92,14 @@ internal class Inks(
 
 private val LightInks = Inks(
     paper = Color(0xFFF6F3EA), ink = Color(0xFF1B1C19), faded = Color(0xFF63655C), rule = Color(0xFFD9D6C8),
-    rubric = Color(0xFFA33B25), hand = Color(0xFF2B4FB0), stock = Color(0xFFE8E3D6),
+    rubric = Color(0xFFA33B25), workAccent = Color(0xFF43564A), hand = Color(0xFF2B4FB0), stock = Color(0xFFE8E3D6),
     leaf = Color(0xFFFCFAF4), wash = Color(0xFFEAE2C8),
     scrim = Color(0xFFDDDBCE).copy(alpha = .58f),
 )
 
 private val DarkInks = Inks(
     paper = Color(0xFF141512), ink = Color(0xFFECE9DD), faded = Color(0xFFA0A297), rule = Color(0xFF32342E),
-    rubric = Color(0xFFEE9A83), hand = Color(0xFFADC0FA), stock = Color(0xFF000000),
+    rubric = Color(0xFFEE9A83), workAccent = Color(0xFFB5CBB7), hand = Color(0xFFADC0FA), stock = Color(0xFF000000),
     leaf = Color(0xFF1C1D19), wash = Color(0xFF23241C),
     scrim = Color(0xFF0A0B09).copy(alpha = .58f),
 )

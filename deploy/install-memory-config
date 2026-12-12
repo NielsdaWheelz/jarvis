@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf 'usage: deploy/install-memory-config --change UUID [--repair-of UUID] MEMORY_JSON_FILE\n' >&2
+  exit 64
+}
+
+uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+[[ ( $# == 3 || $# == 5 ) && "$1" == --change && "$2" =~ $uuid ]] || usage
+change=$2
+shift 2
+repair=()
+if (( $# == 3 )); then
+  [[ "$1" == --repair-of && "$2" =~ $uuid ]] || usage
+  repair=(--repair-of "$2")
+  shift 2
+fi
+[[ -f "$1" && ! -L "$1" ]] || {
+  printf 'select a regular memory declaration file\n' >&2
+  exit 1
+}
+
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+exec uv run --project "$repo_dir" --frozen --no-dev python - "$1" "$change" "${repair[@]}" <<'PY'
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from jarvis.memory_config import MemoryConfig
+
+source, change, *repair = sys.argv[1:]
+try:
+    declaration = Path(source).read_bytes().decode("utf-8")
+    MemoryConfig.model_validate_json(declaration)
+except (OSError, ValueError):
+    raise SystemExit("memory declaration is invalid") from None
+
+ssh = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "dev-server-deploy"]
+selected = subprocess.run(
+    [*ssh, "readlink", "-e", "/opt/jarvis/current"], capture_output=True, text=True
+)
+release = selected.stdout.rstrip("\n")
+if selected.returncode or not re.fullmatch(r"/opt/jarvis/releases/[0-9a-f]{40}", release):
+    raise SystemExit("cannot identify selected release on dev-server-deploy")
+
+result = subprocess.run(
+    [
+        *ssh, "sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        "--property=Type=exec", "/usr/bin/flock", "--exclusive", "/opt/jarvis/.deploy.lock",
+        f"{release}/.venv/bin/python", f"{release}/deploy/provision-change",
+        "memory-config", change, release.rsplit("/", 1)[1], *repair,
+    ],
+    input=json.dumps({"memory.json": declaration}).encode(),
+)
+raise SystemExit(result.returncode)
+PY

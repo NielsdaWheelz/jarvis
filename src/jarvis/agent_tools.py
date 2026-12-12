@@ -4254,8 +4254,8 @@ class AgentSessionResult(ClosedModel):
 
 
 class AgentProfileUnavailable(ClosedModel):
-    native: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    managed: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    native: str | None = None
+    managed: str | None = None
 
 
 class AgentProfileResult(ClosedModel):
@@ -4264,16 +4264,13 @@ class AgentProfileResult(ClosedModel):
     provider: str | None = None
     interfaces: tuple[str, ...]
     unavailable: AgentProfileUnavailable = Field(
-        default_factory=AgentProfileUnavailable,
-        exclude_if=lambda value: value.native is None and value.managed is None,
+        default_factory=AgentProfileUnavailable
     )
     native_research_cwd: str | None = None
 
 
 class AgentPeerResult(ClosedModel):
-    terminal_unavailable: bool = Field(
-        default=False, exclude_if=lambda value: not value
-    )
+    terminal_unavailable: bool = False
     machine: AgentLabel
     ok: bool
     observedAt: str | None = None

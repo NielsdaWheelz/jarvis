@@ -6,8 +6,16 @@ from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
 
+from llm_tools.schema import compile_schema, strict_encode
+
 from jarvis.agent_control import AgentController, decode_agent_reply
-from jarvis.agent_tools import AgentListInput, SessionRef, WireInventory, agent_family
+from jarvis.agent_tools import (
+    AgentListInput,
+    AgentListResult,
+    SessionRef,
+    WireInventory,
+    agent_family,
+)
 
 HOST = "mh-0123456789abcdef0123456789abcdef"
 
@@ -251,6 +259,7 @@ class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
             family = agent_family(controller)
             self.assertIn("agent.list", {spec.id for spec in family.declarations})
             result = (await controller.list(AgentListInput())).value
+        strict_encode(AgentListResult, compile_schema(AgentListResult), result)
         (peer,) = result.peers
         self.assertEqual(
             {p.key: p.interfaces for p in peer.profiles},
@@ -265,9 +274,13 @@ class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             peer.profiles[3].model_dump()["unavailable"],
-            {"managed": "settings_missing"},
+            {"native": None, "managed": "settings_missing"},
         )
-        self.assertNotIn("unavailable", peer.profiles[0].model_dump())
+        self.assertEqual(
+            peer.profiles[0].model_dump()["unavailable"],
+            {"native": None, "managed": None},
+        )
+        self.assertIs(peer.terminal_unavailable, False)
         self.assertEqual(peer.profiles[4].label, "Future agent")
         self.assertEqual(
             {s.name: s.open for s in peer.sessions},

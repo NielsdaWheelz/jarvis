@@ -1302,6 +1302,8 @@ class _RawPane(_Wire):
     paneIndex: int
     cwd: str
     command: str
+    foreground: str | None = None
+    foregroundUnknown: bool = Field(default=False, strict=True)
 
 
 class _ManagedOpen(_Wire):
@@ -1394,7 +1396,8 @@ class AgentTerminal(_Wire):
     liveTargets: tuple[LiveTarget] = Field(exclude=True)
     attachedClients: int = Field(ge=0, strict=True)
     cwd: str | None = None
-    activeCommand: str | None = None
+    foreground: str | None = None
+    foregroundUnknown: bool = Field(default=False, strict=True)
     launchProfile: str | None = None
     agent: Agent | None = None
     connection: Connection | None = None

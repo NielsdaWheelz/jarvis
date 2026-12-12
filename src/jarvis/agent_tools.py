@@ -3168,6 +3168,8 @@ class SavedConversationRow(ClosedModel):
     name: str | None = None
     project: str | None = None
     tag: str | None = None
+    group: StrictStr | None = None
+    nativePrior: LifecycleOperation | None = None
     nativeArchived: StrictBool = False
     appOnly: StrictBool = False
     lifecycle: ConversationLifecycle | None = None
@@ -3186,6 +3188,16 @@ class SavedOrderAssignment(ClosedModel):
 
 class SavedConversationsPage(ClosedModel):
     conversations: tuple[SavedConversationRow, ...]
+    partialReasons: tuple[
+        Literal[
+            "writer_state_unknown",
+            "thread_metadata_unresolved",
+            "catalog_read_incomplete",
+        ],
+        ...,
+    ] = Field(max_length=3)
+    canObserveChanges: StrictBool = False
+    nextCursor: StrictStr | None = None
     orderPlan: tuple[SavedOrderAssignment, ...] = ()
     truncated: StrictBool = False
 

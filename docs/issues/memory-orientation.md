@@ -36,5 +36,12 @@ owner’s request, recorded in source `c6977254-57c9-4a22-9948-7862d4edfda0`.
 the dev-server working tree still deletes `assets/memory/instruction.md` and
 the installer that appends it to connected profiles. the committed source
 retains both. if those deletions ship, a fresh installation will need another
-source for the profile text. verify the chosen source by generating a fresh
-connected profile and inspecting its instructions.
+source for the profile text.
+
+## server guidance and cold-start qualification
+
+jarvis serves the compact guidance through mcp `initialize` and
+`server/discover`, covered by `tests/test_memory_http.py`. before retiring the
+installed guidance, verify that fresh native clients with only the startup cue
+complete a multipage view before task work, reuse inherited orientation, and
+disclose a memory outage while continuing independent work.

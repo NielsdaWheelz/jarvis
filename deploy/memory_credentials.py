@@ -113,11 +113,14 @@ def split_environment(raw):
     return b"".join(assistant), b"".join(embedding), b"".join(memory)
 
 
-def publish_assistant(assistant, declaration):
-    group = memory_identity()
+def publish_memory_config(declaration, group):
     publish(ETC / "memory.json", declaration, 0o640, 0, group)
     os.chown(ETC, 0, group)
     ETC.chmod(0o710)
+
+
+def publish_assistant(assistant, declaration):
+    publish_memory_config(declaration, memory_identity())
     publish(ETC / "jarvis.env", assistant)
 
 
@@ -187,7 +190,7 @@ def bootstrap_schema(connection, admit):
         raise RuntimeError("bootstrap memory declaration differs")
 
 
-async def install_staged(stage, bootstrap):
+async def install_staged(stage, operation):
     from jarvis.db import create_engine
     from jarvis.memory_config import MemoryConfig
     from jarvis.ownership import maintenance_ownership
@@ -195,6 +198,14 @@ async def install_staged(stage, bootstrap):
     engine = create_engine(os.environ["JARVIS_MIGRATION_DATABASE_URL"])
     try:
         async with maintenance_ownership(engine) as db:
+            if operation == "--memory-only":
+                await require_initialized_schema(db)
+                publish_memory_config(
+                    (stage / "memory.json").read_bytes(),
+                    grp.getgrnam(MEMORY_USER).gr_gid,
+                )
+                return
+            bootstrap = operation == "--bootstrap"
             if bootstrap:
                 admit = MemoryConfig.load(stage / "memory.json").jarvis_admitted
                 async with db.begin() as conn:
@@ -213,17 +224,18 @@ async def install_staged(stage, bootstrap):
                 await require_initialized_schema(db)
                 if any(entries.get(k.encode()) != v for k, v in old.items()):
                     raise RuntimeError("need original owner identities")
-            config = json.loads((stage / "agent.json").read_bytes())
-            helper = Path(__file__).with_name("install-agent-client")
-            await asyncio.to_thread(
-                subprocess.run,
-                [
-                    helper,
-                    "--bootstrap" if bootstrap else config["change"],
-                    *config["agent"],
-                ],
-                check=True,
-            )
+            if bootstrap or operation == "--install-worker":
+                config = json.loads((stage / "agent.json").read_bytes())
+                helper = Path(__file__).with_name("install-agent-client")
+                await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        helper,
+                        "--bootstrap" if bootstrap else config["change"],
+                        *config["agent"],
+                    ],
+                    check=True,
+                )
             for path, mode, group in (
                 ("/var/lib/jarvis/connectors", "0700", "jarvis"),
                 ("/var/cache/jarvis", "0750", "codex-clients"),
@@ -251,10 +263,15 @@ async def install_staged(stage, bootstrap):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) in (2, 3) and sys.argv[2:] in ([], ["--bootstrap"]):
-            asyncio.run(install_staged(Path(sys.argv[1]), bool(sys.argv[2:])))
-        else:
+        if len(sys.argv) not in (2, 3) or sys.argv[2:] not in (
+            [],
+            ["--bootstrap"],
+            ["--memory-only"],
+            ["--install-worker"],
+        ):
             raise RuntimeError("invalid private state operation")
+        stage, *options = sys.argv[1:]
+        asyncio.run(install_staged(Path(stage), options[0] if options else ""))
     except Exception as error:
         # Database exceptions and environment contents are private.
         print(

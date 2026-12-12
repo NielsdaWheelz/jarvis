@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply private-state or backup provisioning under the operator's release flock."""
+"""Apply private provisioning under the operator's release flock."""
 
 import argparse
 import grp
@@ -203,17 +203,18 @@ def changed_authority(stage, agent, assistant, embedding):
     return {**document, "authority_changes": sorted(domains)}
 
 
-def activation(stage, document, private):
+def activation(stage, document, private, *, memory_config=False):
     source = stage / "authority.json"
     report = stage / "compatibility.json"
     publish(source, json.dumps(document).encode())
     env = dict(os.environ)
+    env.pop("MAINTENANCE_MEMORY_CONFIG", None)
+    env.pop("MAINTENANCE_GOOGLE_STATE", None)
     extra = []
+    if private or memory_config:
+        env["MAINTENANCE_MEMORY_CONFIG"] = str(stage / "memory.json")
     if private:
-        env.update(
-            MAINTENANCE_MEMORY_CONFIG=str(stage / "memory.json"),
-            MAINTENANCE_GOOGLE_STATE=str(stage / "google-oauth-state.json"),
-        )
+        env["MAINTENANCE_GOOGLE_STATE"] = str(stage / "google-oauth-state.json")
         extra = [stage / "assistant.env"]
     succeeded = (
         release_check(
@@ -237,14 +238,18 @@ def activation(stage, document, private):
     return True
 
 
-def apply_private(stage, agent, expected, change, bootstrap):
-    publish(
-        stage / "agent.json", json.dumps({"change": change, "agent": agent}).encode()
-    )
+def apply_private(stage, agent, expected, change, *, bootstrap, authority_changes):
+    options = []
+    if bootstrap or "worker" in authority_changes:
+        publish(
+            stage / "agent.json",
+            json.dumps({"change": change, "agent": agent}).encode(),
+        )
+        options.append("--bootstrap" if bootstrap else "--install-worker")
     root_command(
         "memory_credentials.py",
         stage,
-        *(["--bootstrap"] if bootstrap else []),
+        *options,
         source_env=not bootstrap,
     )
     for name, contents in zip(
@@ -286,7 +291,14 @@ def apply_backup(payload):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "operation", choices=["bootstrap", "private-state", "backup", "backup-reader"]
+        "operation",
+        choices=[
+            "bootstrap",
+            "private-state",
+            "memory-config",
+            "backup",
+            "backup-reader",
+        ],
     )
     parser.add_argument("change")
     parser.add_argument("commit")
@@ -323,6 +335,7 @@ def main():
     payload = json.loads(raw)
     bound = dict(payload)
     private = bootstrap or operation == "private-state"
+    memory_config = operation == "memory-config"
     reader = operation == "backup-reader"
     with tempfile.TemporaryDirectory(prefix="provision-", dir=STATE) as work:
         stage = Path(work)
@@ -330,6 +343,20 @@ def main():
             agent, expected = materialize(stage, payload, bootstrap)
             origin = Path(agent[1]).stat()
             bound["agent"] = [*agent, origin.st_dev, origin.st_ino]
+        elif memory_config:
+            require(
+                isinstance(payload, dict)
+                and set(payload) == {"memory.json"}
+                and isinstance(payload["memory.json"], str),
+                "unexpected memory configuration input",
+            )
+            publish(
+                stage / "memory.json",
+                payload["memory.json"].encode(),
+                mode=0o640,
+                group=grp.getgrnam("jarvis-memory").gr_gid,
+            )
+            proposed_memory = MemoryConfig.load(stage / "memory.json")
         else:
             proof = payload if reader else payload["reader"]
             reader_check = [sys.executable, RELEASE / "deploy/qualified-reader"]
@@ -349,7 +376,9 @@ def main():
                 )
         if bootstrap:
             preserve_local_workspace(stage, bootstrap=True)
-            apply_private(stage, agent, expected, change, True)
+            apply_private(
+                stage, agent, expected, change, bootstrap=True, authority_changes=[]
+            )
             print("bootstrap declarations installed. awaiting first owner enablement.")
             return
         digest_input = hashlib.sha256(
@@ -407,13 +436,22 @@ def main():
         if phase == "held" or previous.get("change") != change:
             if private:
                 preserve_local_workspace(stage, bootstrap=False)
-            domains = (
-                changed_authority(stage, agent, *expected[:2])
-                if private
-                else {"authority_changes": []}
-            )
+                domains = changed_authority(stage, agent, *expected[:2])
+            elif memory_config:
+                old = env_values((ETC / "jarvis.env").read_bytes())
+                domains = {
+                    "source_scope": old[b"JARVIS_OWNER_SCOPE"].decode(),
+                    "authority_changes": (
+                        []
+                        if proposed_memory == installed_memory_declaration()
+                        else ["memory"]
+                    ),
+                }
+            else:
+                domains = {"authority_changes": []}
             if phase == "applying" and args.repair_of:
                 # Earlier mutation can make the source settings insufficient proof.
+                # Worker installation follows a recorded or current worker change.
                 prior = previous.get("authority_changes", [])
                 if private:
                     prior = [
@@ -421,7 +459,6 @@ def main():
                         "gmail",
                         "calendar",
                         "events",
-                        "worker",
                         "attachments",
                         "notice",
                         "memory",
@@ -431,7 +468,9 @@ def main():
                 domains["authority_changes"] = sorted(
                     set(domains["authority_changes"]) | set(prior)
                 )
-            if not reader and not activation(stage, domains, private):
+            if not reader and not activation(
+                stage, domains, private, memory_config=memory_config
+            ):
                 if (
                     phase == "held"
                     and not args.repair_of
@@ -480,11 +519,30 @@ def main():
             phase in {"held", "applying"} and evidence.is_file(),
             "missing stopped preflight",
         )
+        details = json.loads(evidence.read_bytes())
         if private:
+            subprocess.run([HOLD, "check", change], check=True)
             publish(stage / "google-oauth-state.json", credential.read_bytes())
             service = pwd.getpwnam("jarvis")
             os.chown(stage / "google-oauth-state.json", service.pw_uid, service.pw_gid)
-            apply_private(stage, agent, expected, change, False)
+            apply_private(
+                stage,
+                agent,
+                expected,
+                change,
+                bootstrap=False,
+                authority_changes=details["authority_changes"],
+            )
+        elif memory_config:
+            subprocess.run([HOLD, "check", change], check=True)
+            root_command(
+                "memory_credentials.py", stage, "--memory-only", source_env=True
+            )
+            require(
+                (ETC / "memory.json").read_bytes()
+                == (stage / "memory.json").read_bytes(),
+                "memory configuration publication differs",
+            )
         elif reader:
             subprocess.run(
                 [*reader_check, "publish", RELEASE, reader_input], check=True
@@ -506,7 +564,6 @@ def main():
             subprocess.run(
                 [*reader_check, "publish", RELEASE, reader_input], check=True
             )
-        details = json.loads(evidence.read_bytes())
         if not reader:
             require(
                 activation(stage, details["authority"], False),

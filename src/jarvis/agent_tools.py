@@ -3176,7 +3176,7 @@ class SavedConversationRow(ClosedModel):
     pinned: StrictBool | None = None
     read: StrictBool | None = None
     pinOperation: str | None = None
-    deleteArchivedTree: StrictBool = False
+    archivedDeleteRoot: Annotated[CanonicalUuid, Field(strict=True)] | None = None
     readRevision: str | None = None
 
 

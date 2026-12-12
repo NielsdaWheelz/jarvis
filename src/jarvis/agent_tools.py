@@ -3174,7 +3174,7 @@ class SavedConversationRow(ClosedModel):
     pinned: StrictBool | None = None
     read: StrictBool | None = None
     pinOperation: str | None = None
-    deleteArchived: StrictBool = False
+    deleteArchivedTree: StrictBool = False
     readRevision: str | None = None
 
 

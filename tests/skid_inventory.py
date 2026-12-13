@@ -6,13 +6,21 @@ from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
 
+from llm_tools.schema import compile_schema, strict_encode
+
 from jarvis.agent_control import AgentController, decode_agent_reply
-from jarvis.agent_tools import AgentListInput, SessionRef, WireInventory, agent_family
+from jarvis.agent_tools import (
+    AgentListInput,
+    AgentListResult,
+    SessionRef,
+    WireInventory,
+    agent_family,
+)
 
 HOST = "mh-0123456789abcdef0123456789abcdef"
 
 
-def inventory() -> dict:
+def inventory(*, foreground: bool | None = None) -> dict:
     profiles = [
         {"key": "shell", "label": "Shell", "interfaces": ["native"]},
         {
@@ -98,10 +106,47 @@ def inventory() -> dict:
                     "generation": target["generation"],
                 },
             }
+        raw_panes = []
+        foreground_fields = {}
+        if foreground is not None and name == "shell":
+            opened = {
+                "kind": "terminal",
+                "paneId": target["paneId"],
+                "generation": target["generation"],
+            }
+            foreground_fields = (
+                {"foreground": "vim"} if foreground else {"foregroundUnknown": True}
+            )
+            raw_panes = [
+                {
+                    "paneId": target["paneId"],
+                    "generation": target["generation"],
+                    "windowId": "@1",
+                    "windowIndex": 0,
+                    "paneIndex": 0,
+                    "cwd": "/home/niels/project",
+                    "command": "bash",
+                    **foreground_fields,
+                }
+            ]
+        elif foreground is not None and name == "future surface":
+            del target["generation"]
+            target["root"] = "1234.5678"
+            opened = {"kind": "direct", "target": target}
+            binding["kind"] = "imported"
+            del binding["value"]["generation"]
+            binding["value"]["birth"] = target["root"]
+            foreground_fields = (
+                {"foreground": "codex"} if foreground else {"foregroundUnknown": True}
+            )
         ref = {
             **{k: target[k] for k in ("generation", "conversationId") if k in target},
             "machine": HOST,
-            **{k: target[k] for k in ("tmuxId", "identityToken", "paneId")},
+            **{
+                k: target[k]
+                for k in ("tmuxId", "identityToken", "paneId", "root")
+                if k in target
+            },
         }
         live = {
             "address": {
@@ -115,7 +160,7 @@ def inventory() -> dict:
             {"kind": "live", "value": live}, separators=(",", ":")
         ).encode()
         lifetime = SessionRef.model_validate(
-            {k: v for k, v in ref.items() if k not in {"paneId", "generation"}}
+            {k: v for k, v in ref.items() if k not in {"paneId", "generation", "root"}}
         )
         row = {
             "slot": {"sessionId": str(UUID(int=index + 40)), "revision": 8},
@@ -134,6 +179,7 @@ def inventory() -> dict:
             .rstrip("="),
             "terminalHandle": lifetime.handle(),
             "attachedClients": 0,
+            **foreground_fields,
             "terminalStatus": {
                 "source": "terminal",
                 "reason": "recognized",
@@ -141,6 +187,8 @@ def inventory() -> dict:
                 "interaction": "none",
             },
         }
+        if raw_panes:
+            row["rawPanes"] = raw_panes
         if provider is not None:
             row["agent"] = {
                 "provider": provider,
@@ -211,6 +259,7 @@ class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
             family = agent_family(controller)
             self.assertIn("agent.list", {spec.id for spec in family.declarations})
             result = (await controller.list(AgentListInput())).value
+        strict_encode(AgentListResult, compile_schema(AgentListResult), result)
         (peer,) = result.peers
         self.assertEqual(
             {p.key: p.interfaces for p in peer.profiles},
@@ -225,9 +274,13 @@ class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             peer.profiles[3].model_dump()["unavailable"],
-            {"managed": "settings_missing"},
+            {"native": None, "managed": "settings_missing"},
         )
-        self.assertNotIn("unavailable", peer.profiles[0].model_dump())
+        self.assertEqual(
+            peer.profiles[0].model_dump()["unavailable"],
+            {"native": None, "managed": None},
+        )
+        self.assertIs(peer.terminal_unavailable, False)
         self.assertEqual(peer.profiles[4].label, "Future agent")
         self.assertEqual(
             {s.name: s.open for s in peer.sessions},
@@ -244,3 +297,22 @@ class SkidInventoryTest(unittest.IsolatedAsyncioTestCase):
         payload["result"]["peers"][0]["sessions"][2]["open"]["target"]["paneId"] = "%9"
         with self.assertRaisesRegex(ValueError, "session open names another pane"):
             decode_agent_reply(json.dumps(payload).encode(), WireInventory)
+
+    def test_v0415_inventory_reports_owned_and_direct_foreground(self) -> None:
+        for known in (True, False):
+            with self.subTest(known=known):
+                result = decode_agent_reply(
+                    json.dumps(inventory(foreground=known)).encode(), WireInventory
+                )
+                assert isinstance(result, WireInventory)
+                terminal, _, _, direct = result.peers[0].sessions or ()
+                self.assertEqual(terminal.open_kind, "terminal")
+                self.assertEqual(direct.open_kind, "direct")
+                (pane,) = terminal.rawPanes
+                for view, command in (
+                    (terminal, "vim"),
+                    (pane, "vim"),
+                    (direct, "codex"),
+                ):
+                    self.assertEqual(view.foreground, command if known else None)
+                    self.assertEqual(view.foregroundUnknown, not known)

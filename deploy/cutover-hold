@@ -34,7 +34,7 @@ NATIVE_HOSTS = tuple(
 NATIVE = NATIVE_HOSTS[0]
 BACKUP = "jarvis-backup.service"
 UNITS = (ASSISTANT, MEMORY, NATIVE, BACKUP)
-OPERATIONS = ("release", "private-state", "backup", "backup-reader")
+OPERATIONS = ("release", "private-state", "memory-config", "backup", "backup-reader")
 
 
 def require(condition, message):
@@ -420,6 +420,11 @@ def begin(binding, *, idle_check=None):
             parent == previous_binding["id"],
             f"deployment hold exists for {previous_binding['id']}",
         )
+        if binding["operation"] == "memory-config":
+            require(
+                previous_binding["operation"] == "memory-config",
+                "memory configuration can only repair a memory configuration hold",
+            )
         require(
             set(previous_binding["units"]) <= set(units),
             "repair must cover all units in the existing deployment hold",

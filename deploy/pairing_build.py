@@ -34,6 +34,7 @@ from universal_memory.tree import verify_pairing
 
 from jarvis.db import APPLICATION_SCHEMA_REVISION, create_engine, normalize_database_url
 from jarvis.definitions import session_policy_digest
+from jarvis.memory_config import MemoryConfig
 from jarvis.ownership import maintenance_ownership
 
 if TYPE_CHECKING:
@@ -54,7 +55,8 @@ class PairingBuild(BaseModel):
 
     format: Literal["jarvis-binary-pairing.v4"]
     cutoff: int = Field(ge=0)
-    declaration_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    rebuild_declaration_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    deployment_declaration_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     policy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     archive_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     tables: dict[str, str]
@@ -99,7 +101,7 @@ async def archive_digest(conn: AsyncConnection, cutoff: int) -> str:
 
 
 async def verify_graph(
-    conn: AsyncConnection, cutoff: int, declaration_digest: str
+    conn: AsyncConnection, cutoff: int, rebuild_declaration_digest: str
 ) -> tuple[str, str]:
     state = (
         await conn.execute(
@@ -112,7 +114,7 @@ async def verify_graph(
     ).one()
     if tuple(state[:3]) != (cutoff, cutoff, cutoff):
         raise RuntimeError("pairing build has not reached its declared cutoff")
-    if state.rebuild_declaration_sha256 != declaration_digest:
+    if state.rebuild_declaration_sha256 != rebuild_declaration_digest:
         raise RuntimeError("offline rebuild used a different or unrecorded declaration")
     if state.rebuild_policy_sha256 != session_policy_digest():
         raise RuntimeError("offline rebuild used a different or unrecorded policy")
@@ -142,11 +144,11 @@ def manifest_at(path: Path) -> PairingBuild:
 
 
 async def check_fence(
-    conn: AsyncConnection, path: Path, declaration_digest: str
+    conn: AsyncConnection, path: Path, deployment_declaration_digest: str
 ) -> PairingBuild:
     manifest = manifest_at(path)
-    if manifest.declaration_digest != declaration_digest:
-        raise RuntimeError("memory declaration differs from the pairing build")
+    if manifest.deployment_declaration_digest != deployment_declaration_digest:
+        raise RuntimeError("deployment declaration differs from the pairing build")
     if manifest.policy_digest != session_policy_digest():
         raise RuntimeError("pairing build uses a different runtime policy")
     if manifest.archive_digest != await archive_digest(conn, manifest.cutoff):
@@ -171,10 +173,10 @@ async def copied_rows(conn: AsyncConnection, table, output=None) -> str:
 
 
 async def verify_rehearsed_build(
-    conn: AsyncConnection, path: Path, declaration_digest: str
+    conn: AsyncConnection, path: Path, deployment_declaration_digest: str
 ) -> PairingBuild:
-    manifest = await check_fence(conn, path, declaration_digest)
-    await verify_graph(conn, manifest.cutoff, manifest.declaration_digest)
+    manifest = await check_fence(conn, path, deployment_declaration_digest)
+    await verify_graph(conn, manifest.cutoff, manifest.rebuild_declaration_digest)
     if {
         table.name: await copied_rows(conn, table) for table in TABLES
     } != manifest.tables:
@@ -183,14 +185,23 @@ async def verify_rehearsed_build(
 
 
 async def export_build(
-    conn: AsyncConnection, path: Path, declaration_digest: str
+    conn: AsyncConnection,
+    path: Path,
+    rebuild_declaration: Path,
+    deployment_declaration: Path,
 ) -> PairingBuild:
+    rebuild, rebuild_digest = MemoryConfig.load_effective(rebuild_declaration)
+    deployment, deployment_digest = MemoryConfig.load_effective(deployment_declaration)
+    if (
+        rebuild.processors != deployment.processors
+        or rebuild.admitted_lanes != deployment.admitted_lanes
+        or rebuild.nexus_admitted_owner != deployment.nexus_admitted_owner
+    ):
+        raise RuntimeError("memory processing authority differs between declarations")
     cutoff = await conn.scalar(select(memory_state.c.leaf_count))
     if cutoff is None:
         raise RuntimeError("missing memory state")
-    observed_declaration, observed_policy = await verify_graph(
-        conn, cutoff, declaration_digest
-    )
+    observed_rebuild, observed_policy = await verify_graph(conn, cutoff, rebuild_digest)
     source = await archive_digest(conn, cutoff)
     tables: dict[str, str] = {}
     with path.open("xb") as file, ZipFile(file, "w", ZIP_DEFLATED) as bundle:
@@ -200,7 +211,8 @@ async def export_build(
         manifest = PairingBuild(
             format="jarvis-binary-pairing.v4",
             cutoff=cutoff,
-            declaration_digest=observed_declaration,
+            rebuild_declaration_digest=observed_rebuild,
+            deployment_declaration_digest=deployment_digest,
             policy_digest=observed_policy,
             archive_digest=source,
             tables=tables,
@@ -210,9 +222,9 @@ async def export_build(
 
 
 async def install_build(
-    conn: AsyncConnection, path: Path, declaration_digest: str
+    conn: AsyncConnection, path: Path, deployment_declaration_digest: str
 ) -> PairingBuild:
-    manifest = await check_fence(conn, path, declaration_digest)
+    manifest = await check_fence(conn, path, deployment_declaration_digest)
     if any([await conn.scalar(select(table).limit(1)) is not None for table in TABLES]):
         raise RuntimeError("pairing import requires an empty target projection")
     driver: CopyConnection = (await conn.get_raw_connection()).driver_connection
@@ -233,11 +245,11 @@ async def install_build(
         .values(
             view_through=manifest.cutoff,
             leaf_scheduled_through=manifest.cutoff,
-            rebuild_declaration_sha256=manifest.declaration_digest,
+            rebuild_declaration_sha256=manifest.rebuild_declaration_digest,
             rebuild_policy_sha256=manifest.policy_digest,
         )
     )
-    await verify_graph(conn, manifest.cutoff, manifest.declaration_digest)
+    await verify_graph(conn, manifest.cutoff, manifest.rebuild_declaration_digest)
     for table in (memory_node, memory_compaction_work):
         next_id = await conn.scalar(
             text(f"SELECT COALESCE(max(id),0)+1 FROM {table.name}")
@@ -366,7 +378,10 @@ async def run(args: argparse.Namespace) -> None:
                     return
                 if args.operation == "export-build":
                     result = await export_build(
-                        conn, args.path, args.declaration_digest
+                        conn,
+                        args.path,
+                        args.rebuild_declaration,
+                        args.deployment_declaration,
                     )
                 else:
                     result = await install_build(
@@ -383,7 +398,11 @@ if __name__ == "__main__":
     operations = parser.add_subparsers(dest="operation", required=True)
     operations.add_parser("stage-copy")
     operations.add_parser("append-archive-delta")
-    for operation in ("export-build", "import-for-rehearsal", "check-fence"):
+    export = operations.add_parser("export-build")
+    export.add_argument("path", type=Path)
+    export.add_argument("--rebuild-declaration", type=Path, required=True)
+    export.add_argument("--deployment-declaration", type=Path, required=True)
+    for operation in ("import-for-rehearsal", "check-fence"):
         request = operations.add_parser(operation)
         request.add_argument("path", type=Path)
         request.add_argument("--declaration-digest", required=True)

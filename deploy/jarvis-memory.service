@@ -1,15 +1,17 @@
 [Unit]
 Description=Jarvis shared memory
-After=network-online.target postgresql.service
-Wants=network-online.target
+After=network-online.target postgresql.service tailscaled.service tailscale-cert-sync.service
+Wants=network-online.target tailscaled.service
 
 [Service]
 Type=exec
 User=jarvis-memory
 Group=jarvis-memory
+SupplementaryGroups=tailscale-certs
 WorkingDirectory=/opt/jarvis/current
 EnvironmentFile=/etc/jarvis/database-memory.env
 EnvironmentFile=/etc/jarvis/memory.env
+EnvironmentFile=-/etc/jarvis/memory-tailscale.env
 EnvironmentFile=/etc/jarvis/embedding.env
 Environment=TZ=UTC
 Environment=PYTHONUNBUFFERED=1

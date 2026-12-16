@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
-from datetime import time
 from pathlib import Path
 from typing import Annotated, Final, Literal, Self
 from uuid import UUID
@@ -57,6 +56,15 @@ class SharedMemorySettings(DatabaseSettings):
 
 class MemoryServerSettings(SharedMemorySettings):
     memory_http_port: int = Field(default=8768, ge=1, le=65535)
+    memory_tailscale_pem_path: AbsolutePath | None = None
+    memory_tailscale_ipv4: str = "100.109.88.95"
+    memory_tailscale_ipv6: str = "fd7a:115c:a1e0::9e38:585f"
+    memory_tailscale_port: int = Field(default=8445, ge=1, le=65535)
+    memory_tailscale_host: str = "dev-server.tail6340bd.ts.net"
+    memory_tailscale_socket_path: AbsolutePath = Path(
+        "/var/run/tailscale/tailscaled.sock"
+    )
+    memory_tailscale_allowed_login: str = "NielsdaWheelz@github"
 
 
 class MemoryStatusSettings(DatabaseSettings):
@@ -73,54 +81,6 @@ class CutoverSettings(NativeStateSettings):
     file_scratch_directory: AbsolutePath
 
 
-class IsolatedRoleSettings(SharedMemorySettings):
-    owner_timezone: str = Field(min_length=1, max_length=255)
-    memory_nightly_time: time = time(3)
-    codex_host_config_path: AbsolutePath
-    runtime_state_directory: AbsolutePath
-    file_scratch_directory: AbsolutePath
-
-    @staticmethod
-    def _check_retired_profile(source: Mapping[str, str]) -> None:
-        if "JARVIS_CODEX_PROFILE_KEY" in source:
-            raise ConfigurationError(
-                "remove JARVIS_CODEX_PROFILE_KEY; the release owns route selection"
-            )
-
-    @classmethod
-    def from_env(cls, environ: Mapping[str, str] | None = None) -> Self:
-        source = os.environ if environ is None else environ
-        cls._check_retired_profile(source)
-        return super().from_env(source)
-
-    @property
-    def codex_host_config(self) -> CodexHostConfig:
-        return CodexHostConfig.load(self.codex_host_config_path)
-
-    @field_validator("memory_nightly_time")
-    @classmethod
-    def _nightly_time(cls, value: time) -> time:
-        if value.tzinfo is not None or value.second or value.microsecond:
-            raise ValueError("nightly time must be a local hour and minute")
-        return value
-
-    @field_validator("owner_timezone")
-    @classmethod
-    def _valid_timezone(cls, value: str) -> str:
-        try:
-            ZoneInfo(value)
-        except ZoneInfoNotFoundError as exc:
-            raise ValueError(
-                "owner timezone must be an installed IANA timezone"
-            ) from exc
-        return value
-
-
-class MemoryJobSettings(IsolatedRoleSettings):
-    owner_scope: OwnerScope
-    owner_archive_key: OwnerArchiveKey
-
-
 def embedding_key_from_env(environ: Mapping[str, str] | None = None) -> SecretStr:
     source = os.environ if environ is None else environ
     if source.get("JARVIS_EMBEDDING_MODEL") != EMBEDDING_MODEL or source.get(
@@ -135,8 +95,15 @@ def embedding_key_from_env(environ: Mapping[str, str] | None = None) -> SecretSt
     return SecretStr(key)
 
 
-class Settings(MemoryJobSettings):
+class Settings(SharedMemorySettings):
     """Assistant runtime configuration."""
+
+    owner_scope: OwnerScope
+    owner_archive_key: OwnerArchiveKey
+    owner_timezone: str = Field(min_length=1, max_length=255)
+    codex_host_config_path: AbsolutePath
+    runtime_state_directory: AbsolutePath
+    file_scratch_directory: AbsolutePath
 
     fcm_project: str | None = Field(
         default=None, pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
@@ -167,6 +134,21 @@ class Settings(MemoryJobSettings):
     maps_api_key: SecretStr = Field(repr=False)
     brave_api_key: SecretStr = Field(repr=False)
     delivery_batch_size: int = Field(default=20, ge=1, le=100)
+
+    @property
+    def codex_host_config(self) -> CodexHostConfig:
+        return CodexHostConfig.load(self.codex_host_config_path)
+
+    @field_validator("owner_timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(
+                "owner timezone must be an installed IANA timezone"
+            ) from exc
+        return value
 
     @field_validator(
         "maps_api_key",
@@ -216,10 +198,9 @@ class Settings(MemoryJobSettings):
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Self:
         source = os.environ if environ is None else environ
-        cls._check_retired_profile(source)
-        if "JARVIS_DREAM_INTERVAL_SECONDS" in source:
+        if "JARVIS_CODEX_PROFILE_KEY" in source:
             raise ConfigurationError(
-                "dream intervals are retired; configure JARVIS_MEMORY_NIGHTLY_TIME"
+                "remove JARVIS_CODEX_PROFILE_KEY; the release owns route selection"
             )
         if "JARVIS_CODEX_MODEL" in source:
             raise ConfigurationError(
@@ -255,10 +236,6 @@ class Settings(MemoryJobSettings):
         try:
             if project and not all(values.get(field) for field in workspace):
                 raise ValueError("enabled workspace requires its connector settings")
-            if "JARVIS_MEMORY_NIGHTLY_TIME" in source:
-                values["memory_nightly_time"] = time.fromisoformat(
-                    source["JARVIS_MEMORY_NIGHTLY_TIME"]
-                )
             if "JARVIS_DELIVERY_BATCH_SIZE" in source:
                 values["delivery_batch_size"] = int(
                     source["JARVIS_DELIVERY_BATCH_SIZE"]

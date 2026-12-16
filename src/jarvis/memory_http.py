@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, Request
+import httpx
+from fastapi import FastAPI, HTTPException, Request
 from llm_tools import canonical_json_bytes
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
@@ -30,8 +33,14 @@ from sqlalchemy import ColumnElement, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.responses import JSONResponse
+from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
-from universal_memory import MemoryError, NexusSubmission, Submission
+from universal_memory import (
+    MemoryError,
+    NexusSubmission,
+    Submission,
+    TailscaleSubmission,
+)
 from universal_memory.archive import conversation_receipt
 from universal_memory.policy import BATCH_EVENTS, BODY_BYTES, NOTICE
 from universal_memory.schema import memory_lane, source_conversation
@@ -61,8 +70,10 @@ from jarvis.memory_config import MemoryClient, MemoryConfig, NexusClient
 from jarvis.memory_nexus import add_nexus_routes
 from jarvis.memory_service import MemoryService
 from jarvis.ownership import DeploymentOwnershipDefect
+from jarvis.settings import MemoryServerSettings
 
 _LOG = logging.getLogger(__name__)
+LABEL_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,63}\Z")
 
 _MCP_INSTRUCTIONS = (
     "before task work or delegation, read every page of one frozen memory_view "
@@ -179,7 +190,7 @@ class _MemoryBoundary:
             _LOG.info("memory request %s %s %s", request_id, request.method, status)
 
 
-def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
+def _mcp_server(memory: MemoryService) -> Server[dict[str, object]]:
     tools = [
         Tool(
             name=str(spec.id).replace(".", "_"),
@@ -231,13 +242,24 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
         try:
             if context.request is None:
                 raise MemoryError("unauthorized")
-            client = cast(MemoryClient, context.request.scope["memory_client"])
             arguments = canonical_json_bytes(params.arguments or {})
             if params.name == "memory_save_note":
-                if not client.admit or not client.connect:
+                client = cast(
+                    MemoryClient | tuple[str, str],
+                    context.request.scope["memory_client"],
+                )
+                if not isinstance(client, tuple) and not client.admit:
                     raise MemoryError("forbidden")
                 value = ExternalSaveInput.model_validate_json(arguments)
-                if isinstance(client, NexusClient):
+                if isinstance(client, tuple):
+                    principal, label = client
+                    submission = TailscaleSubmission(
+                        principal=principal,
+                        label=label,
+                        submission_id=value.submission_id,
+                        native_conversation_id=value.native_conversation_id,
+                    )
+                elif isinstance(client, NexusClient):
                     submission = NexusSubmission(
                         kind="nexus",
                         client=client.client,
@@ -283,43 +305,110 @@ def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
                     )
                 ]
             )
-        except (
-            MemoryError,
-            ValidationError,
-            TimeoutError,
-            SQLAlchemyError,
-            DeploymentOwnershipDefect,
-        ) as error:
-            code = (
-                error.code
-                if isinstance(error, MemoryError)
-                else (
-                    "invalid_input"
-                    if isinstance(error, ValidationError)
-                    else "unavailable"
+        except MemoryError as error:
+            code = error.code
+        except ValueError:
+            code = "invalid_input"
+        except (TimeoutError, SQLAlchemyError, DeploymentOwnershipDefect):
+            code = "unavailable"
+        failure = MemoryToolFailure.model_validate({"code": code})
+        return CallToolResult(
+            is_error=True,
+            content=[
+                TextContent(
+                    type="text",
+                    text=canonical_json_bytes(failure.model_dump(mode="json")).decode(),
                 )
-            )
-            failure = MemoryToolFailure.model_validate({"code": code})
-            return CallToolResult(
-                is_error=True,
-                content=[
-                    TextContent(
-                        type="text",
-                        text=canonical_json_bytes(
-                            failure.model_dump(mode="json")
-                        ).decode(),
-                    )
-                ],
-            )
+            ],
+        )
 
-    mcp = Server[dict[str, object]](
+    return Server[dict[str, object]](
         "jarvis-memory",
         version="1",
         instructions=_MCP_INSTRUCTIONS,
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )
-    mcp_app = mcp.streamable_http_app(
+
+
+class _TailscaleMCP:
+    def __init__(self, memory: MemoryService, settings: MemoryServerSettings) -> None:
+        self.allowed_login = settings.memory_tailscale_allowed_login
+        self.whois = httpx.AsyncClient(
+            transport=httpx.AsyncHTTPTransport(
+                uds=str(settings.memory_tailscale_socket_path)
+            ),
+            base_url="http://local-tailscaled.sock",
+            trust_env=False,
+            follow_redirects=False,
+        )
+        self.manager = StreamableHTTPSessionManager(
+            _mcp_server(memory),
+            stateless=True,
+            json_response=True,
+            security_settings=TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=[
+                    f"{settings.memory_tailscale_host}:{settings.memory_tailscale_port}"
+                ],
+            ),
+        )
+
+    @asynccontextmanager
+    async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
+        del app
+        async with self.whois, self.manager.run():
+            yield
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        request = Request(scope)
+        if "origin" in request.headers or "sec-fetch-site" in request.headers:
+            raise HTTPException(403)
+        ip, port = scope["client"]
+        addr = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+        try:
+            response = await self.whois.get("/localapi/v0/whois", params={"addr": addr})
+        except httpx.RequestError:
+            raise HTTPException(503) from None
+        if response.is_server_error:
+            raise HTTPException(503)
+        if response.status_code != 200:
+            raise HTTPException(403)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise HTTPException(503) from None
+        match payload:
+            case {
+                "Node": {"StableID": str(stable_id)} as node,
+                "UserProfile": {"LoginName": login},
+            } if stable_id and not node.get("Tags") and login == self.allowed_login:
+                principal = f"ts-node:{stable_id}"
+            case _:
+                raise HTTPException(403)
+        label = request.path_params["label"]
+        if not LABEL_RE.fullmatch(label):
+            raise HTTPException(400)
+        scope["memory_client"] = (principal, label)
+        await self.manager.handle_request(scope, receive, send)
+
+
+def create_tailscale_app(
+    memory: MemoryService, settings: MemoryServerSettings
+) -> FastAPI:
+    endpoint = _TailscaleMCP(memory, settings)
+    return FastAPI(
+        routes=[Route("/v1/mcp/{label}", endpoint)],
+        redirect_slashes=False,
+        lifespan=endpoint.lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+
+def create_memory_app(memory: MemoryService, config: MemoryConfig) -> FastAPI:
+    mcp_app = _mcp_server(memory).streamable_http_app(
         streamable_http_path="/",
         json_response=True,
         stateless_http=True,

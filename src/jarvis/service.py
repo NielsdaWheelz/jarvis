@@ -71,7 +71,6 @@ class JarvisService:
         phone: PhoneSlot,
         runner: NativeRunnerPort,
         background: BackgroundWork,
-        dreamer: BackgroundWork,
         action_plan: FrozenToolPlan,
         action_recovery: ActionRecoveryPort,
         delegations: Delegations,
@@ -84,7 +83,6 @@ class JarvisService:
         workspace: WorkspaceHost,
         workspace_approvals: WorkspaceApprovals | None = None,
         dispatch_workspace_approval: Callable[[], Awaitable[bool]] | None = None,
-        dream_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
         self._attachments = attachments
@@ -105,11 +103,9 @@ class JarvisService:
         self._phone = phone
         self._runner = runner
         self._background = background
-        self._dreamer = dreamer
         self._action_plan = action_plan
         self._action_recovery = action_recovery
         self._delegations = delegations
-        self._dream_sleep = dream_sleep
         self._work = asyncio.Event()
         self._native_wake: asyncio.TimerHandle | None = None
         self._shutdown = asyncio.Event()
@@ -121,7 +117,6 @@ class JarvisService:
         self._active_cancellation: CancellationToken | None = None
         self._background_cancellation: CancellationToken | None = None
         self._delegation_cancellation = CancellationToken()
-        self._dream_due = False
         self._startup_ready = False
 
     async def startup(self) -> None:
@@ -180,7 +175,7 @@ class JarvisService:
         )
         delivery = asyncio.create_task(self._deliver(), name="jarvis-delivery")
         self.request_delivery()
-        dream = asyncio.create_task(self._dream_timer(), name="jarvis-dream-timer")
+        wake = asyncio.create_task(self._memory_timer(), name="jarvis-memory-timer")
         delegation = asyncio.create_task(
             self._delegations.run(
                 self._delegation_cancellation,
@@ -190,7 +185,7 @@ class JarvisService:
             ),
             name="jarvis-delegations",
         )
-        tasks = (poller, timer, delegation, delivery, dream)
+        tasks = (poller, timer, delegation, delivery, wake)
         stopped: asyncio.Task[None] | None = None
 
         def child_stopped(task: asyncio.Task[None]) -> None:
@@ -211,7 +206,7 @@ class JarvisService:
                 await self._drain()
         finally:
             self.request_shutdown()
-            self._database.cancel_between_transactions(timer, delivery, dream)
+            self._database.cancel_between_transactions(timer, delivery, wake)
             results = await asyncio.gather(*tasks, return_exceptions=True)
             try:
                 await self._runner.close()
@@ -346,11 +341,7 @@ class JarvisService:
                     default=None,
                 )
             )
-            dreamed = False
-            if self._dream_due:
-                dreamed = await self._run_background_once(self._dreamer)
-                self._dream_due = False
-            progressed = dreamed or await self._run_background_once(self._background)
+            progressed = await self._run_background_once()
             if not progressed or outcome.status == "blocked":
                 return
 
@@ -374,7 +365,7 @@ class JarvisService:
             self.request_delivery()
         return recovered_actions + int(approval_ran)
 
-    async def _run_background_once(self, worker: BackgroundWork) -> bool:
+    async def _run_background_once(self) -> bool:
         if self._work.is_set() or self._shutdown.is_set():
             return False
         cancellation = CancellationToken()
@@ -383,24 +374,13 @@ class JarvisService:
             if self._work.is_set():
                 cancellation.cancel()
         try:
-            started = perf_counter()
-            progressed = await worker(cancellation)
-            LOGGER.info(
-                "memory idle opportunity: worker=%s elapsed_ms=%.3f "
-                "progressed=%s interrupted=%s",
-                "dreamer" if worker is self._dreamer else "compactor",
-                (perf_counter() - started) * 1000,
-                progressed,
-                cancellation.cancelled,
-            )
-            return progressed
+            return await self._background(cancellation)
         finally:
             async with self._active_lock:
                 if self._background_cancellation is cancellation:
                     self._background_cancellation = None
 
-    async def _dream_timer(self) -> None:
+    async def _memory_timer(self) -> None:
         while not self._shutdown.is_set():
-            self._dream_due = True
             self._work.set()
-            await self._dream_sleep(60)
+            await asyncio.sleep(60)

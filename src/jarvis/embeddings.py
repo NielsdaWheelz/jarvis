@@ -18,12 +18,7 @@ from provider_runtime.errors import NonGenerationCallFailed, RuntimeDefect
 from provider_runtime.retry import DEFAULT_RETRY
 from provider_runtime.types import ProviderContextTooLarge, ProviderRateLimit
 from pydantic import SecretStr
-from universal_memory.policy import (
-    EMBEDDING_BATCH_SIZE,
-    RETAINED_TEXT_WHITESPACE,
-    MemoryError,
-    validate_embedding,
-)
+from universal_memory.policy import MemoryError, validate_embedding
 
 from jarvis.settings import EMBEDDING_DIMENSION, EMBEDDING_MODEL
 
@@ -42,8 +37,6 @@ type EmbeddingFailureReason = Literal[
 
 
 class MemoryEmbedder(Protocol):
-    def require_idle(self) -> None: ...
-
     async def embed(
         self, inputs: Sequence[str], *, use: EmbeddingUse
     ) -> tuple[tuple[float, ...], ...]:
@@ -92,22 +85,13 @@ class OpenAIEmbedder:
         self._credential = ProviderCredential(provider="openai", key=key)
         self._active: EmbeddingUse | None = None
 
-    def require_idle(self) -> None:
-        if self._active is not None:
-            raise EmbeddingBusy(self._active)
-
     async def embed(
         self, inputs: Sequence[str], *, use: EmbeddingUse
     ) -> tuple[tuple[float, ...], ...]:
         """Embed one finite non-empty batch in input order."""
-        if (
-            isinstance(inputs, str)
-            or not 1 <= len(inputs) <= EMBEDDING_BATCH_SIZE
-            or any(not value.strip(RETAINED_TEXT_WHITESPACE) for value in inputs)
-        ):
-            raise EmbeddingFailure("invalid_input", actual_attempts=0)
         # The service's one event loop serializes this check and assignment.
-        self.require_idle()
+        if self._active is not None:
+            raise EmbeddingBusy(self._active)
         self._active = use
         try:
             response = await self._runtime.embed(

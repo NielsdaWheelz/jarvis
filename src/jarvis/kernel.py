@@ -48,7 +48,7 @@ from jarvis.codex_config import (
 from jarvis.definitions import load_session_manifest, verify_runtime_dependencies
 
 LOGGER = logging.getLogger(__name__)
-type CodexRole = Literal["main", "compactor", "dreamer"]
+type CodexRole = Literal["main", "compactor"]
 type NativeProviderConfiguration = (
     ProviderConfiguration | AntigravityProviderConfiguration
 )
@@ -139,6 +139,25 @@ class RouteSelector:
         self._primary_available: tuple[datetime, int, int] | None = None
         self._last_personal: CodexAllowance | DeferredRoute | None = None
         self._status: dict[tuple[CodexRole, NativeRoute | None], tuple[str, str]] = {}
+
+    async def personal_compaction_within_floor(self) -> bool:
+        try:
+            usage = await self._runtime.codex.usage("personal")
+        except (
+            AgentRuntimeDefect,
+            AgentRuntimeError,
+            CodexAppServerResponseError,
+            OSError,
+        ):
+            return False
+        for name in ("fiveHour", "sevenDay"):
+            window = usage.get(name)
+            if not isinstance(window, dict):
+                return False
+            used = cast(dict[str, object], window).get("usedPercent")
+            if type(used) is not int or not 0 <= used < 60:
+                return False
+        return True
 
     async def observe_personal(self) -> CodexAllowance | DeferredRoute:
         account = self._primary
@@ -244,7 +263,13 @@ class RouteSelector:
                     provider = (
                         await resolve_role_providers(self._runtime, "personal", role)
                     )[role]
-                except (AgentRuntimeDefect, AgentRuntimeError, OSError, ValueError):
+                except (
+                    AgentRuntimeDefect,
+                    AgentRuntimeError,
+                    CodexAppServerResponseError,
+                    OSError,
+                    ValueError,
+                ):
                     self._primary_available = None
                     result = DeferredRoute(
                         "personal", "catalog_unverified", evidence.observed_at

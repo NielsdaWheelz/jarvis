@@ -69,15 +69,8 @@ async def memory_status(settings: MemoryStatusSettings) -> dict[str, object]:
         }
 
 
-async def retry_memory(settings: DatabaseSettings, conversation: str | None) -> None:
+async def retry_memory(settings: DatabaseSettings, conversation: str) -> None:
     async with settings.open_engine() as engine:
-        if conversation is None:
-            async with (
-                deployment_ownership(engine) as database,
-                database.begin() as connection,
-            ):
-                await MemoryStore.retry_compression(connection)
-            return
         try:
             selector = source_conversation.c.id == UUID(conversation)
         except ValueError:

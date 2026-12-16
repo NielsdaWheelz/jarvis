@@ -39,14 +39,9 @@ def run(arguments: argparse.Namespace) -> int:
                     )
                 )
             else:
-                source = (
-                    arguments.source
-                    if arguments.memory_command == "retry-capture"
-                    else None
-                )
-                asyncio.run(retry_memory(DatabaseSettings.from_env(), source))
+                asyncio.run(retry_memory(DatabaseSettings.from_env(), arguments.source))
                 print(
-                    "memory retry armed; "
+                    "capture retry armed; "
                     "original boundaries and completed progress preserved"
                 )
         else:

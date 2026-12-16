@@ -36,6 +36,7 @@ from llm_tools import (
     RunBudgetState,
     RunLimits,
     Settlement,
+    ToolCatalog,
     ToolGrant,
     ToolPlan,
     canonical_json_bytes,
@@ -60,8 +61,9 @@ from jarvis.db import (
     read_position,
 )
 from jarvis.embeddings import EmbeddingUse
+from jarvis.memory_rpc import MemoryRequestStopped
 from jarvis.memory_service import MemoryService
-from jarvis.memory_tools import compose_memory_catalog
+from jarvis.memory_tools import memory_family
 from jarvis.messages import InboundInsert, MessageStore
 from jarvis.native_journal import PostgresNativeJournal
 from jarvis.native_protocol import NATIVE_REQUEST_SCHEMA
@@ -80,9 +82,6 @@ from jarvis.tool_results import (
 
 
 class NoEmbedding:
-    def require_idle(self) -> None:
-        pass
-
     async def embed(
         self, inputs: Sequence[str], *, use: EmbeddingUse
     ) -> tuple[tuple[float, ...], ...]:
@@ -101,6 +100,7 @@ async def check(url: str) -> None:
             memory = MemoryService(
                 library=library,
                 database=database,
+                owner_available=database.check_available,
                 embedder=NoEmbedding(),
                 admitted_lanes=frozenset({("devbox", "jarvis")}),
                 owner_scope=scope,
@@ -139,7 +139,17 @@ async def check(url: str) -> None:
             assert await memory.project_pending() == 0
             assert await library.cutoff() == before + 1
 
-            catalog = compose_memory_catalog(memory)
+            stop = asyncio.Event()
+            stop.set()
+            rows = await library.embedding_candidates(1)
+            try:
+                await memory.index_batch(rows, stop=stop)
+            except MemoryRequestStopped:
+                pass
+            else:
+                raise AssertionError("stopped indexer did not unwind")
+
+            catalog = ToolCatalog.compose((memory_family(memory),))
             limits = RunLimits(8, 0, 32_768, 8 * 65_536, 1, 300)
             profile = CapabilityProfile(
                 ProfileId("capture-retry"),
@@ -329,6 +339,7 @@ async def check(url: str) -> None:
             revoked = MemoryService(
                 library=library,
                 database=database,
+                owner_available=database.check_available,
                 embedder=NoEmbedding(),
                 admitted_lanes=frozenset(),
                 owner_scope=scope,

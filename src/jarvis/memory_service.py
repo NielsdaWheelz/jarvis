@@ -122,7 +122,7 @@ class MemoryService:
         database: Database,
         embedder: MemoryEmbedder | None = None,
         remote: MemoryRPC | None = None,
-        owner_available: Callable[[], Awaitable[bool]] | None = None,
+        owner_available: Callable[[], Awaitable[bool]],
         admitted_lanes: frozenset[tuple[str, str]],
         owner_scope: str | None = None,
         owner_archive_key: str | None = None,
@@ -146,12 +146,8 @@ class MemoryService:
 
     async def _require_owner(self) -> None:
         try:
-            if self._owner_available is not None:
-                if not await self._owner_available():
-                    raise MemoryServiceError("rate_limited")
-                return
-            async with self.database.connect() as connection:
-                await connection.execute(select(literal(1)))
+            if not await self._owner_available():
+                raise MemoryServiceError("rate_limited")
         except (DeploymentOwnershipDefect, SQLAlchemyError):
             raise MemoryServiceError("unavailable") from None
 
@@ -182,8 +178,6 @@ class MemoryService:
         stop: Callable[[], Awaitable[object]] | None = None,
     ) -> SearchResult:
         try:
-            if self._embedder is not None:
-                self._embedder.require_idle()
             await self._require_owner()
             if self._remote is not None:
                 if cutoff is None:
@@ -235,8 +229,6 @@ class MemoryService:
             raise MemoryServiceError(
                 "unavailable", actual_attempts=error.actual_attempts
             ) from None
-        if len(vectors) != 1:
-            raise MemoryServiceError("unavailable", actual_attempts=1)
         try:
             return await self.library.search(value, vectors[0], cutoff=cutoff)
         except (MemoryError, SQLAlchemyError):
@@ -246,17 +238,15 @@ class MemoryService:
         self,
         rows: Sequence[EmbeddingCandidate],
         *,
-        stop: asyncio.Event | None = None,
+        stop: asyncio.Event,
     ) -> int:
         """Commit one eligible batch through the current fenced writer."""
         if not rows:
             return 0
         references = tuple(row.reference for row in rows)
-        if len({(ref.store, ref.id) for ref in references}) != len(references):
-            raise EmbeddingFailure("invalid_input", actual_attempts=0)
         if self._embedder is None:
             raise EmbeddingFailure("invalid_input", actual_attempts=0)
-        if stop is not None and stop.is_set():
+        if stop.is_set():
             raise MemoryRequestStopped
         try:
             await self._require_owner()
@@ -266,30 +256,21 @@ class MemoryService:
         embedder = self._embedder
 
         async def infer() -> tuple[tuple[float, ...], ...]:
-            if stop is not None and stop.is_set():
+            if stop.is_set():
                 raise MemoryRequestStopped
             return await embedder.embed(tuple(row.text for row in rows), use="index")
 
-        vectors = await _until_stopped(infer(), None if stop is None else stop.wait)
-        if len(vectors) != len(references):
-            raise EmbeddingFailure("invalid_vector_reply", actual_attempts=1)
+        vectors = await _until_stopped(infer(), stop.wait)
         try:
             # Wait for the existing writer lock without cancelling its connection.
             # Work that has entered this transaction settles before shutdown.
             async with self.database.begin() as connection:
-                if stop is not None and stop.is_set():
+                if stop.is_set():
                     raise MemoryRequestStopped
                 return await self.library.write_embeddings(
                     connection, tuple(zip(references, vectors, strict=True))
                 )
-        except MemoryError as error:
-            raise EmbeddingFailure(
-                "invalid_vector_reply"
-                if error.code == "invalid_input"
-                else "database_unavailable",
-                actual_attempts=1,
-            ) from None
-        except (DeploymentOwnershipDefect, SQLAlchemyError):
+        except (MemoryError, DeploymentOwnershipDefect, SQLAlchemyError):
             raise EmbeddingFailure("database_unavailable", actual_attempts=1) from None
 
     async def run_indexer(self, stop: asyncio.Event) -> None:
@@ -361,12 +342,13 @@ class MemoryService:
                 pass
 
     async def save_note(self, text: str, submission: NoteProducer) -> NoteReceipt:
-        admitted = (
-            submission.owner_user_id == self.nexus_admitted_owner
-            if isinstance(submission, NexusSubmission)
-            else (submission.machine, submission.account) in self.admitted_lanes
-        )
-        if not admitted:
+        if (
+            isinstance(submission, Submission)
+            and (submission.machine, submission.account) not in self.admitted_lanes
+        ) or (
+            isinstance(submission, NexusSubmission)
+            and submission.owner_user_id != self.nexus_admitted_owner
+        ):
             raise MemoryServiceError("forbidden")
         async with self.database.begin() as connection:
             return await self.library.append_note(connection, text, submission)

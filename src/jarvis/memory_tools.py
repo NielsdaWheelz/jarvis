@@ -12,7 +12,6 @@ from llm_tools import (
     PolicyEpoch,
     ReplayPolicy,
     ToolBinding,
-    ToolCatalog,
     ToolFamily,
 )
 from universal_memory.policy import (
@@ -148,7 +147,3 @@ def memory_family(service: MemoryService) -> ToolFamily:
     return ToolFamily(
         "memory", (*MEMORY_READ_SPECS, MEMORY_SAVE_NOTE_SPEC), tuple(bindings)
     )
-
-
-def compose_memory_catalog(service: MemoryService) -> ToolCatalog:
-    return ToolCatalog.compose((memory_family(service),))

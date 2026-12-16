@@ -32,7 +32,6 @@ type AuthorityArea = Literal[
     "owner",
     "database",
     "native",
-    "memory",
     "notice",
 ]
 type AuthorityIdentity = Annotated[str, Field(min_length=1, max_length=1024)]
@@ -189,7 +188,7 @@ async def activation_prerequisites(
     if incompatible:
         return tuple(incompatible)
     if authority is not None and authority.authority_changes.intersection(
-        {"owner", "database", "native", "memory"}
+        {"owner", "database", "native"}
     ):
         affected = work.resumable or work.unsettled
         if affected:

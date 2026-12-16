@@ -6,13 +6,12 @@ ssh -T -o BatchMode=yes -o ForwardAgent=no "$target" sudo -n bash -s <<'REMOTE'
 set -euo pipefail
 
 for file in /etc/jarvis/database-runtime.env /etc/jarvis/jarvis.env \
-  /etc/jarvis/migration.env /etc/jarvis/database-memory.env /etc/jarvis/embedding.env \
-  /etc/jarvis/memory.env; do
+  /etc/jarvis/migration.env; do
   sudo -n test -f "$file"
   sudo -n test ! -L "$file"
   observed="$(sudo -n stat -c '%U:%G:%a' "$file")"
   [[ "$observed" == root:root:600 ]]
-  if sudo -n -u jarvis test -r "$file" || sudo -n -u jarvis-memory test -r "$file"; then
+  if sudo -n -u jarvis test -r "$file"; then
     printf 'Jarvis service identity can read root-managed secret file: %s\n' \
       "$file" >&2
     exit 1
@@ -33,7 +32,6 @@ for path in /api/home /api/artifacts; do
     --header 'X-Jarvis-Viewer-Contract: one-main-v4' \
     "http://jarvis.nielseriknandal.com$path" >/dev/null
 done
-sudo -n -u jarvis-memory test ! -w /run/jarvis-home/http.sock
 sudo -n -u jarvis test ! -r /etc/jarvis-home/credential.json
 pages=/var/lib/jarvis-notes/.git/jarvis-pages
 [[ "$(stat -c '%G' "$pages")" == codex-clients ]]
@@ -48,35 +46,13 @@ sudo -n -u jarvis -g codex-clients test -x "$mail"
 sudo -n -u jarvis -g codex-clients test ! -w "$mail"
 sudo -n -u jarvis -g codex-clients test ! -x "$mail/incoming"
 
-systemctl is-active --quiet jarvis-memory.service
-memory_pid="$(systemctl show -p MainPID --value jarvis-memory.service)"
-[[ "$(stat -c '%U:%G:%a' /run/jarvis-memory/internal.sock)" == jarvis-memory:jarvis-memory:660 ]]
-[[ "$(stat -c '%U:%G:%a' /run/jarvis-memory)" == jarvis-memory:jarvis-memory:750 ]]
-[[ "$(readlink -e "/proc/$memory_pid/cwd")" == "$(readlink -e /opt/jarvis/current)" ]]
-[[ "$(systemctl show -p MemorySwapMax --value jarvis-memory.service)" == 0 ]]
 [[ "$(systemctl show -p MemorySwapMax --value jarvis.service)" == 536870912 ]]
-app_pid="$(systemctl show -p MainPID --value jarvis.service)"
-python3 - "$memory_pid" "$app_pid" <<'PYCODE'
-from pathlib import Path
-import sys
-
-def names(pid):
-    return {e.partition(b"=")[0].decode() for e in (Path("/proc")/pid/"environ").read_bytes().split(b"\0")
-            if e.startswith(b"JARVIS_")}
-
-expected = {"JARVIS_DATABASE_URL", "JARVIS_MEMORY_CONFIG_PATH", "JARVIS_MEMORY_HTTP_PORT",
-            "JARVIS_EMBEDDING_OPENAI_API_KEY", "JARVIS_EMBEDDING_MODEL", "JARVIS_EMBEDDING_DIMENSION"}
-if names(sys.argv[1]) != expected or any(k.startswith("JARVIS_EMBEDDING_") for k in names(sys.argv[2])):
-    raise SystemExit("installed service credential environment differs")
-PYCODE
-sudo -n -u jarvis-memory test -r /etc/jarvis/memory.json
-sudo -n -u jarvis-memory test ! -r /var/lib/jarvis/connectors/google-oauth-state.json
 sudo -n systemctl is-active --quiet jarvis.service
-pid="$(sudo -n systemctl show --property=MainPID --value jarvis.service)"
-[[ "$pid" =~ ^[1-9][0-9]*$ ]]
+app_pid="$(sudo -n systemctl show --property=MainPID --value jarvis.service)"
+[[ "$app_pid" =~ ^[1-9][0-9]*$ ]]
 inspection_blocked=0
 for _attempt in 1 2 3 4 5 6 7 8 9 10; do
-  if ! sudo -n -u jarvis dd if="/proc/$pid/environ" of=/dev/null status=none \
+  if ! sudo -n -u jarvis dd if="/proc/$app_pid/environ" of=/dev/null status=none \
     2>/dev/null; then
     inspection_blocked=1
     break
@@ -267,7 +243,7 @@ if systemctl is-active --quiet "$AGY_HOST_UNIT"; then
   nsenter --target "$app_pid" --mount runuser -u jarvis -g jarvis-agy-control -- \
     test -w "$agy_root/control.sock"
   for path in /run/jarvis-neon-adapter/control.sock /run/jarvis-home/http.sock \
-      /run/jarvis-memory/internal.sock /run/jarvis-skid-state \
+      /run/memory/jarvis/sock /run/jarvis-skid-state \
       /run/jarvis-contained/exec/app-server.sock /run/jarvis-contained-neon/exec/app-server.sock; do
     nsenter --target "$agy_pid" --mount runuser -u "$agy_user" -g jarvis-agy-control -- \
       test ! -w "$path"

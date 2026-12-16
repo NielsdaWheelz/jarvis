@@ -1,10 +1,9 @@
 import json
 import os
-import stat
 import subprocess
 import sys
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import nullcontext
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from io import BytesIO
@@ -12,13 +11,24 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
+
+from llm_tools import ParsedJson, ToolCatalog, raw_input_digest
+from sqlalchemy import create_engine
+
+from jarvis.activation import (
+    MaintenanceAuthority,
+    action_activation_verdicts,
+    quiet_source_start,
+)
+from jarvis.agent_tools import AGENT_DELEGATE_ID, agent_family
+from jarvis.db import action, message
+from jarvis.native_cutover import MaintenanceWork, OwnerControl
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 COMMIT = "a" * 40
 CHANGE = str(UUID(int=1))
-UNITS = ["jarvis.service", "jarvis-memory.service", "jarvis-backup.service"]
-DECLARATION = (DEPLOY / "memory-config.example.json").read_bytes()
+UNITS = ["jarvis.service", "jarvis-backup.service"]
 
 
 def load_script(name):
@@ -33,10 +43,9 @@ def load_script(name):
 with patch.object(sys, "path", [str(DEPLOY), *sys.path]):
     provision = load_script("provision-change")
     hold = load_script("cutover-hold")
-    credentials = sys.modules["memory_credentials"]
 
 
-class MemoryProvisioning(unittest.TestCase):
+class PrivateProvisioning(unittest.TestCase):
     def test_candidate_and_live_checks_bracket_publication_under_custody(self):
         for changed, blocked in ((True, False), (False, False), (True, True)):
             with self.subTest(changed=changed, blocked=blocked):
@@ -48,50 +57,56 @@ class MemoryProvisioning(unittest.TestCase):
             state = root / "custody"
             (state / "held").mkdir(parents=True)
             release = Path("/opt/jarvis/releases") / COMMIT
-            live = root / "memory.json"
-            live.write_bytes(DECLARATION)
-            (root / "jarvis.env").write_text("JARVIS_OWNER_SCOPE=fixture\n")
-            candidate = json.loads(DECLARATION)
-            if changed:
-                candidate["origins"] = ["https://memory.example.com"]
-            proposed = json.dumps(candidate, indent=2).encode()
-            steps = []
-            stdin = SimpleNamespace(
-                buffer=BytesIO(json.dumps({"memory.json": proposed.decode()}).encode())
+            live = root / "jarvis.env"
+            original = b"JARVIS_OWNER_SCOPE=fixture\nJARVIS_OWNER_ARCHIVE_KEY=key\n"
+            live.write_bytes(original)
+            proposed = original + (
+                b"JARVIS_CODEX_HOST_CONFIG_PATH=/host\n" if changed else b""
             )
+            worker = root / "worker"
+            worker.write_bytes(b"worker")
+            worker.chmod(0o755)
+            google = root / "google-oauth-state.json"
+            google.write_bytes(b"{}")
+            payload = {
+                "jarvis.env": proposed.decode(),
+                "agent": ["fixture", str(root), str(worker)],
+            }
+            steps = []
+            stdin = SimpleNamespace(buffer=BytesIO(json.dumps(payload).encode()))
+
+            def resolve(path, **_):
+                return release if path == Path("/opt/jarvis/current") else path
 
             def custody(command, **_):
                 _, step, _, *args = command
                 steps.append(step)
-                self.assertIn("memory-config", hold.OPERATIONS)
+                self.assertIn("private-state", hold.OPERATIONS)
                 if step == "begin":
-                    self.assertEqual(args[0], "memory-config")
+                    self.assertEqual(args[0], "private-state")
                     self.assertEqual(hold.unit_names(args[4]), UNITS)
                     self.assertIn("--idle-check", args)
                 return {"status": "unknown", "begin": "held"}.get(step)
 
             def release_check(action, *args, **kwargs):
                 if action == "check_maintenance":
-                    _, source, report = args  # no replacement environment file
+                    _, source, report, *extra = args
                     self.assertEqual(
                         json.loads(source.read_bytes()),
                         {
                             "source_scope": "fixture",
-                            "authority_changes": ["memory"] if changed else [],
+                            "authority_changes": ["native"] if changed else [],
                         },
                     )
-                    env = kwargs["env"]
-                    self.assertNotIn("MAINTENANCE_GOOGLE_STATE", env)
-                    staged = env.get("MAINTENANCE_MEMORY_CONFIG")
+                    staged = kwargs["env"].get("MAINTENANCE_GOOGLE_STATE")
                     if staged is not None:
                         steps.append("candidate")
-                        self.assertEqual(Path(staged).read_bytes(), proposed)
-                        self.assertEqual(
-                            stat.S_IMODE(Path(staged).stat().st_mode), 0o640
-                        )
-                        self.assertEqual(live.read_bytes(), DECLARATION)
+                        self.assertEqual(Path(staged).read_bytes(), google.read_bytes())
+                        self.assertEqual(extra[0].read_bytes(), proposed)
+                        self.assertEqual(live.read_bytes(), original)
                     else:
                         steps.append("published")
+                        self.assertFalse(extra)
                         self.assertEqual(live.read_bytes(), proposed)
                     report.write_text(
                         json.dumps(
@@ -109,32 +124,34 @@ class MemoryProvisioning(unittest.TestCase):
                 )
                 return SimpleNamespace(stdout=provision.APPLICATION_SCHEMA_REVISION)
 
-            def publish_candidate(script, stage, option, *, source_env):
+            def publish_candidate(script, stage, *, source_env):
                 steps.append("write")
-                self.assertEqual(
-                    (script, option, source_env),
-                    (
-                        "memory_credentials.py",
-                        "--memory-only",
-                        True,
-                    ),
-                )
-                live.write_bytes((stage / "memory.json").read_bytes())
+                self.assertEqual(script, "memory_credentials.py")
+                self.assertTrue(source_env)
+                live.write_bytes((stage / "jarvis.env").read_bytes())
 
             with (
+                patch.object(provision, "AGENT_STATE", root),
+                patch.object(provision, "AGENT_CLI", worker),
+                patch.object(provision, "GOOGLE", google),
                 patch.object(provision, "ETC", root),
                 patch.object(provision, "STATE", state),
                 patch.object(provision, "RELEASE", release),
                 patch.object(provision.os, "geteuid", return_value=0),
                 patch.object(provision.os, "umask"),
                 patch.object(provision.os, "fchown"),
+                patch.object(provision.os, "chown"),
                 patch.object(
-                    provision.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=42)
+                    provision.pwd,
+                    "getpwnam",
+                    return_value=SimpleNamespace(
+                        pw_gid=os.getgid(), pw_uid=os.getuid()
+                    ),
                 ),
-                patch.object(Path, "resolve", return_value=release),
+                patch.object(Path, "resolve", resolve),
                 patch.object(sys, "stdin", stdin),
                 patch.object(
-                    sys, "argv", ["provision-change", "memory-config", CHANGE, COMMIT]
+                    sys, "argv", ["provision-change", "private-state", CHANGE, COMMIT]
                 ),
                 patch.object(provision, "release_check", side_effect=release_check),
                 patch.object(provision, "root_command", side_effect=publish_candidate),
@@ -152,7 +169,7 @@ class MemoryProvisioning(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "change held"):
                         provision.main()
                     self.assertEqual(steps, ["status", "begin", "candidate"])
-                    self.assertEqual(live.read_bytes(), DECLARATION)
+                    self.assertEqual(live.read_bytes(), original)
                 else:
                     provision.main()
                     self.assertEqual(
@@ -170,82 +187,9 @@ class MemoryProvisioning(unittest.TestCase):
                         ],
                     )
 
-    def test_memory_config_cannot_take_over_an_applying_private_hold(self):
-        with TemporaryDirectory() as tmp:
-            state = Path(tmp)
-            (state / "held").mkdir()
-            binding = {"id": CHANGE, "operation": "private-state", "units": UNITS}
-            with (
-                patch.object(hold, "STATE", state),
-                patch.object(hold, "phase", return_value=(None, None)),
-                patch.object(hold, "committed_receipts", return_value=[]),
-                patch.object(hold, "hold_receipt", return_value={"binding": binding}),
-                self.assertRaisesRegex(
-                    RuntimeError, "only repair a memory configuration hold"
-                ),
-            ):
-                hold.begin(
-                    {
-                        "id": str(UUID(int=2)),
-                        "repair_of": CHANGE,
-                        "operation": "memory-config",
-                        "units": UNITS,
-                    }
-                )
-
-
-class CredentialPublication(unittest.IsolatedAsyncioTestCase):
-    async def test_memory_only_publishes_exact_bytes_under_schema_check(self):
-        @asynccontextmanager
-        async def ownership(engine):
-            yield engine
-
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            etc = root / "etc"
-            etc.mkdir()
-            (root / "memory.json").write_bytes(DECLARATION)
-            legacy = (
-                "jarvis.env",
-                "embedding.env",
-                "memory.env",
-                "google-oauth-state.json",
-            )
-            for name in legacy:
-                (etc / name).write_text(name)
-            engine = SimpleNamespace(dispose=AsyncMock())
-            with (
-                patch.dict(os.environ, JARVIS_MIGRATION_DATABASE_URL="unused"),
-                patch("jarvis.db.create_engine", return_value=engine),
-                patch("jarvis.ownership.maintenance_ownership", ownership),
-                patch.object(credentials, "ETC", etc),
-                patch.object(credentials.os, "chown") as chown,
-                patch.object(credentials.os, "fchown") as fchown,
-                patch.object(
-                    credentials.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=42)
-                ),
-                patch.object(
-                    credentials, "require_initialized_schema", new_callable=AsyncMock
-                ) as check,
-                patch.object(credentials, "subprocess", Mock()) as commands,
-            ):
-                await credentials.install_staged(root, "--memory-only")
-            check.assert_awaited_once_with(engine)
-            engine.dispose.assert_awaited_once()
-            commands.run.assert_not_called()
-            chown.assert_called_once_with(etc, 0, 42)
-            fchown.assert_called_once()
-            self.assertEqual(fchown.call_args.args[1:], (0, 42))
-            self.assertEqual(stat.S_IMODE(etc.stat().st_mode), 0o710)
-            self.assertEqual(stat.S_IMODE((etc / "memory.json").stat().st_mode), 0o640)
-            self.assertEqual((etc / "memory.json").read_bytes(), DECLARATION)
-            self.assertEqual({p.name for p in etc.iterdir()}, {*legacy, "memory.json"})
-            for name in legacy:
-                self.assertEqual((etc / name).read_text(), name)
-
     def test_private_worker_install_follows_changed_authority(self):
         for bootstrap, changes, options in (
-            (False, ["memory"], ()),
+            (False, [], ()),
             (False, ["worker"], ("--install-worker",)),
             (True, [], ("--bootstrap",)),
         ):
@@ -256,13 +200,7 @@ class CredentialPublication(unittest.IsolatedAsyncioTestCase):
                 patch.object(provision.os, "fchown"),
             ):
                 stage = Path(tmp)
-                (stage / "memory.json").write_bytes(DECLARATION)
-                for name in (
-                    "jarvis.env",
-                    "embedding.env",
-                    "memory.env",
-                    "google-oauth-state.json",
-                ):
+                for name in ("jarvis.env", "google-oauth-state.json"):
                     (stage / name).write_bytes(b"fixture")
                 with (
                     patch.object(provision, "ETC", stage),
@@ -273,7 +211,7 @@ class CredentialPublication(unittest.IsolatedAsyncioTestCase):
                     provision.apply_private(
                         stage,
                         ["fixture"],
-                        (b"fixture",) * 3,
+                        b"fixture",
                         CHANGE,
                         bootstrap=bootstrap,
                         authority_changes=changes,
@@ -285,3 +223,111 @@ class CredentialPublication(unittest.IsolatedAsyncioTestCase):
                     source_env=not bootstrap,
                 )
                 self.assertEqual((stage / "agent.json").exists(), bool(options))
+
+
+class ActivationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_terminal_delegation_needs_current_plan_until_acknowledged(self):
+        # Execute the real SQLAlchemy statements against just the referenced columns.
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        sql = self.enterContext(engine.begin())
+        conn = Mock(
+            execute=AsyncMock(wraps=sql.execute),
+            scalar=AsyncMock(wraps=sql.scalar),
+        )
+        database = Mock()
+        database.begin.return_value = database.connect.return_value = nullcontext(conn)
+        for table in (message, action):
+            sql.exec_driver_sql(
+                f"create table {table.name} ({','.join(table.c.keys())})"
+            )
+        origin = uuid4()
+        sql.execute(message.insert().values(id=origin, source_conversation_id="1"))
+        sql.execute(
+            action.insert().values(
+                id=uuid4(),
+                origin_message_id=origin,
+                tool_name=AGENT_DELEGATE_ID,
+                status="succeeded",
+                result={"ack_pending": True},
+            )
+        )
+        catalog = ToolCatalog.compose((agent_family(Mock()),))
+        binding = catalog.binding(AGENT_DELEGATE_ID)
+        args = {
+            "request_ref": str(origin),
+            "existing_action_ref": None,
+            "arguments": {"brief": "test", "mode": "direct", "after": str(uuid4())},
+        }
+        contract = Mock(
+            plan_revision="old",
+            implementation_revision=binding.implementation_revision,
+            tool_contract_revision=binding.spec.tool_contract_revision,
+            policy_revision=binding.policy_revision,
+            replay_policy=binding.replay_policy,
+            input_digest=raw_input_digest(ParsedJson(args)),
+        )
+        stored = Mock(
+            tool_name=AGENT_DELEGATE_ID,
+            arguments=args,
+            workspace_effect=None,
+            execution_contract=contract,
+            current_execution_contract=contract,
+        )
+        actions = Mock(
+            engine=database,
+            get=AsyncMock(return_value=stored),
+            unreported_terminal=AsyncMock(return_value=[]),
+        )
+
+        work = MaintenanceWork(
+            OwnerControl(uuid4(), "resume", 1, ()), (), False, (), ()
+        )
+        authority = MaintenanceAuthority(authority_changes=frozenset())
+
+        async def findings(revision: str):
+            return await action_activation_verdicts(
+                actions,
+                Mock(catalog_view=catalog, plan_revision=revision),
+                source_conversation_id="1",
+                cleared_old_mail=frozenset(),
+                authority=authority,
+                work=work,
+            )
+
+        (current,) = await findings("old")
+        (changed,) = await findings("new")
+        self.assertEqual(current.verdict, "compatible")
+        self.assertEqual(changed.verdict, "binding")
+
+        waiting = uuid4()
+        sql.execute(
+            message.insert().values(
+                id=waiting,
+                source_conversation_id="1",
+                request_state="waiting",
+                wait_reason="approval",
+            )
+        )
+        sql.execute(
+            action.insert().values(
+                id=uuid4(),
+                origin_message_id=waiting,
+                tool_name=AGENT_DELEGATE_ID,
+                status="awaiting_approval",
+            )
+        )
+        self.assertFalse(await quiet_source_start(database, work, authority, "1"))
+        self.assertEqual(
+            {item.status: item.source_start_safe for item in await findings("new")},
+            {"succeeded": False, "awaiting_approval": False},
+        )
+        sql.execute(
+            action.update()
+            .where(action.c.origin_message_id == origin)
+            .values(result={"ack_pending": False})
+        )
+        self.assertTrue(await quiet_source_start(database, work, authority, "1"))
+        (approval,) = await findings("new")
+        self.assertEqual(approval.status, "awaiting_approval")
+        self.assertTrue(approval.source_start_safe)

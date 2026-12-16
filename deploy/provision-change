@@ -2,7 +2,6 @@
 """Apply private provisioning under the operator's release flock."""
 
 import argparse
-import grp
 import hashlib
 import json
 import os
@@ -17,11 +16,10 @@ from pathlib import Path
 from uuid import UUID
 
 from memory_backup_storage import producer_settings
-from memory_credentials import ETC, publish, split_environment
+from memory_credentials import ETC, publish
 
 from jarvis.connectors import GOOGLE_STATE_PROVIDER, GOOGLE_STATE_SCHEMA
 from jarvis.db import APPLICATION_SCHEMA_REVISION
-from jarvis.memory_config import MemoryConfig
 
 RELEASE = Path(__file__).resolve().parents[1]
 STATE = Path("/var/lib/jarvis-cutover")
@@ -60,7 +58,7 @@ def env_values(raw):
     return dict(
         line.split(b"=", 1)
         for line in raw.splitlines()
-        if line and not line.lstrip().startswith(b"#")
+        if line.strip() and not line.lstrip().startswith(b"#")
     )
 
 
@@ -86,7 +84,7 @@ def root_command(script, *args, source_env=False, input=None):
 
 def materialize(stage, payload, bootstrap):
     require(
-        set(payload) == {"agent", "memory.json", "jarvis.env"},
+        set(payload) == {"agent", "jarvis.env"},
         "unexpected private inputs",
     )
     owner, state, cli = payload["agent"]
@@ -112,17 +110,9 @@ def materialize(stage, payload, bootstrap):
         and stat.S_IMODE(binary.stat().st_mode) == 0o755,
         "enrolled worker executable is unavailable",
     )
-    for name in ("jarvis.env", "memory.json"):
-        publish(stage / name, payload[name].encode())
-    MemoryConfig.load(stage / "memory.json")
-    assistant, embedding, memory = split_environment(
-        (stage / "jarvis.env").read_bytes()
-    )
-    publish(stage / "assistant.env", assistant)
+    assistant = payload["jarvis.env"].encode()
+    publish(stage / "jarvis.env", assistant)
     if not bootstrap:
-        group = grp.getgrnam("jarvis-memory").gr_gid
-        os.chown(stage / "memory.json", 0, group)
-        (stage / "memory.json").chmod(0o640)
         old, new = env_values((ETC / "jarvis.env").read_bytes()), env_values(assistant)
         require(
             all(
@@ -131,7 +121,7 @@ def materialize(stage, payload, bootstrap):
             ),
             "private provisioning requires the original owner identities",
         )
-    return [owner, state, cli, digest(binary)], (assistant, embedding, memory)
+    return [owner, state, cli, digest(binary)], assistant
 
 
 def preserve_local_workspace(stage, *, bootstrap):
@@ -153,17 +143,7 @@ def preserve_local_workspace(stage, *, bootstrap):
         os.chown(stage / "google-oauth-state.json", service.pw_uid, service.pw_gid)
 
 
-def installed_memory_declaration():
-    raw = (ETC / "memory.json").read_bytes()
-    try:
-        return MemoryConfig.model_validate_json(raw)
-    except ValueError:
-        # A parseable obsolete declaration can be replaced under changed authority.
-        json.loads(raw)
-        return None
-
-
-def changed_authority(stage, agent, assistant, embedding):
+def changed_authority(stage, agent, assistant):
     old = env_values((ETC / "jarvis.env").read_bytes())
     new = env_values(assistant)
     changed = {k.decode() for k in set(old) | set(new) if old.get(k) != new.get(k)}
@@ -188,11 +168,6 @@ def changed_authority(stage, agent, assistant, embedding):
         domains.add("attachments")
     if any(k.startswith("JARVIS_CODEX_") for k in changed):
         domains.add("native")
-    if (
-        embedding != (ETC / "embedding.env").read_bytes()
-        or MemoryConfig.load(stage / "memory.json") != installed_memory_declaration()
-    ):
-        domains.add("memory")
     if not (
         AGENT_CLI.exists()
         and digest(AGENT_CLI) == agent[-1]
@@ -203,19 +178,16 @@ def changed_authority(stage, agent, assistant, embedding):
     return {**document, "authority_changes": sorted(domains)}
 
 
-def activation(stage, document, private, *, memory_config=False):
+def activation(stage, document, private):
     source = stage / "authority.json"
     report = stage / "compatibility.json"
     publish(source, json.dumps(document).encode())
     env = dict(os.environ)
-    env.pop("MAINTENANCE_MEMORY_CONFIG", None)
     env.pop("MAINTENANCE_GOOGLE_STATE", None)
     extra = []
-    if private or memory_config:
-        env["MAINTENANCE_MEMORY_CONFIG"] = str(stage / "memory.json")
     if private:
         env["MAINTENANCE_GOOGLE_STATE"] = str(stage / "google-oauth-state.json")
-        extra = [stage / "assistant.env"]
+        extra = [stage / "jarvis.env"]
     succeeded = (
         release_check(
             "check_maintenance", RELEASE, source, report, *extra, env=env
@@ -252,12 +224,8 @@ def apply_private(stage, agent, expected, change, *, bootstrap, authority_change
         *options,
         source_env=not bootstrap,
     )
-    for name, contents in zip(
-        ("jarvis.env", "embedding.env", "memory.env"), expected, strict=True
-    ):
-        require((ETC / name).read_bytes() == contents, f"{name} publication differs")
     require(
-        (ETC / "memory.json").read_bytes() == (stage / "memory.json").read_bytes()
+        (ETC / "jarvis.env").read_bytes() == expected
         and GOOGLE.read_bytes() == (stage / "google-oauth-state.json").read_bytes(),
         "private state verification failed",
     )
@@ -295,7 +263,6 @@ def main():
         choices=[
             "bootstrap",
             "private-state",
-            "memory-config",
             "backup",
             "backup-reader",
         ],
@@ -335,7 +302,6 @@ def main():
     payload = json.loads(raw)
     bound = dict(payload)
     private = bootstrap or operation == "private-state"
-    memory_config = operation == "memory-config"
     reader = operation == "backup-reader"
     with tempfile.TemporaryDirectory(prefix="provision-", dir=STATE) as work:
         stage = Path(work)
@@ -343,20 +309,6 @@ def main():
             agent, expected = materialize(stage, payload, bootstrap)
             origin = Path(agent[1]).stat()
             bound["agent"] = [*agent, origin.st_dev, origin.st_ino]
-        elif memory_config:
-            require(
-                isinstance(payload, dict)
-                and set(payload) == {"memory.json"}
-                and isinstance(payload["memory.json"], str),
-                "unexpected memory configuration input",
-            )
-            publish(
-                stage / "memory.json",
-                payload["memory.json"].encode(),
-                mode=0o640,
-                group=grp.getgrnam("jarvis-memory").gr_gid,
-            )
-            proposed_memory = MemoryConfig.load(stage / "memory.json")
         else:
             proof = payload if reader else payload["reader"]
             reader_check = [sys.executable, RELEASE / "deploy/qualified-reader"]
@@ -386,7 +338,7 @@ def main():
         ).hexdigest()
         units = "jarvis-backup.service"
         if not reader:
-            units = "jarvis.service,jarvis-memory.service," + units
+            units = "jarvis.service," + units
         phase = subprocess.check_output([HOLD, "status", change], text=True).strip()
         if phase == "unknown":
             if not args.repair_of:
@@ -436,17 +388,7 @@ def main():
         if phase == "held" or previous.get("change") != change:
             if private:
                 preserve_local_workspace(stage, bootstrap=False)
-                domains = changed_authority(stage, agent, *expected[:2])
-            elif memory_config:
-                old = env_values((ETC / "jarvis.env").read_bytes())
-                domains = {
-                    "source_scope": old[b"JARVIS_OWNER_SCOPE"].decode(),
-                    "authority_changes": (
-                        []
-                        if proposed_memory == installed_memory_declaration()
-                        else ["memory"]
-                    ),
-                }
+                domains = changed_authority(stage, agent, expected)
             else:
                 domains = {"authority_changes": []}
             if phase == "applying" and args.repair_of:
@@ -461,16 +403,13 @@ def main():
                         "events",
                         "attachments",
                         "notice",
-                        "memory",
                     ]
                     domains.pop("gmail_source_account", None)
                     domains.pop("gmail_candidate_account", None)
                 domains["authority_changes"] = sorted(
                     set(domains["authority_changes"]) | set(prior)
                 )
-            if not reader and not activation(
-                stage, domains, private, memory_config=memory_config
-            ):
+            if not reader and not activation(stage, domains, private):
                 if (
                     phase == "held"
                     and not args.repair_of
@@ -532,16 +471,6 @@ def main():
                 change,
                 bootstrap=False,
                 authority_changes=details["authority_changes"],
-            )
-        elif memory_config:
-            subprocess.run([HOLD, "check", change], check=True)
-            root_command(
-                "memory_credentials.py", stage, "--memory-only", source_env=True
-            )
-            require(
-                (ETC / "memory.json").read_bytes()
-                == (stage / "memory.json").read_bytes(),
-                "memory configuration publication differs",
             )
         elif reader:
             subprocess.run(

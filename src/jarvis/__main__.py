@@ -12,7 +12,6 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="jarvis")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="run the Jarvis private home service")
-    commands.add_parser("serve-memory", help="serve shared memory and capture")
     commands.add_parser("initialize-state", help="initialize private host state")
     commands.add_parser("check-paused", help="check the stopped canonical pause")
     activation = commands.add_parser(
@@ -89,17 +88,6 @@ def _parser() -> argparse.ArgumentParser:
     repair.add_argument("--account", required=True)
     repair.add_argument("--grant-id", required=True, type=UUID)
     repair.add_argument("--label-id", required=True)
-    memory = commands.add_parser("memory", help="inspect or repair shared memory")
-    memory_commands = memory.add_subparsers(dest="memory_command", required=True)
-    memory_commands.add_parser(
-        "status", help="inspect capture, publication and tree progress"
-    )
-    capture = memory_commands.add_parser(
-        "retry-capture", help="retry a repaired source without moving its boundary"
-    )
-    capture.add_argument(
-        "source", metavar="SOURCE", help="conversation uuid or provider:native_id"
-    )
     route = commands.add_parser("owner-chat-route", help="choose the owner chat agent")
     subcommands = route.add_subparsers(dest="route_command", required=True)
     change = subcommands.add_parser("set")

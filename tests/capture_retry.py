@@ -1,426 +1,424 @@
-"""Run against an explicitly supplied disposable database already at migration head."""
-
-from __future__ import annotations
+"""Run the private HTTP contract against a disposable PostgreSQL database at head."""
 
 import argparse
 import asyncio
+import hashlib
 import json
-from collections.abc import Sequence
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
+import httpx
 from llm_agent_kernel import (
     AgentRole,
-    HostRef,
+    CancellationToken,
     InputId,
-    NativeDefect,
     NativeDefinition,
+    NativeDispatchLineage,
     NativeInvocationProposal,
     NativeRejected,
-    NativeReply,
     ProviderConfiguration,
 )
 from llm_tools import (
     CapabilityProfile,
     HostTable,
-    InvocationPosition,
-    ParsedJson,
     ProfileId,
-    PromptJson,
     PromptSections,
-    Reservation,
     RunBudgetState,
     RunLimits,
-    Settlement,
     ToolCatalog,
     ToolGrant,
     ToolPlan,
     canonical_json_bytes,
-    raw_input_digest,
 )
 from provider_runtime.agent_runtime import (
     CredentialRef,
     TextAgentOutput,
     freeze_json_value,
 )
-from sqlalchemy import func, insert, select
-from universal_memory import MemoryError, MemoryStore, NoteReceipt
-from universal_memory.schema import memory_leaf, memory_log, source_record
-from universal_memory.tools import MEMORY_SAVE_NOTE_SPEC
+from sqlalchemy import insert, select, update
 
 from jarvis.admission import JarvisOwner
-from jarvis.db import (
-    action,
-    create_engine,
-    native_attempt,
-    native_invocation,
-    read_position,
+from jarvis.db import create_engine, native_attempt, native_invocation, read_position
+from jarvis.memory_contract import (
+    MEMORY_SAVE_NOTE_SPEC,
+    MEMORY_ZOOM_SPEC,
+    SaveNoteInput,
 )
-from jarvis.embeddings import EmbeddingUse
-from jarvis.memory_rpc import MemoryRequestStopped
+from jarvis.memory_publication import submission_id
 from jarvis.memory_service import MemoryService
 from jarvis.memory_tools import memory_family
-from jarvis.messages import InboundInsert, MessageStore
-from jarvis.native_journal import PostgresNativeJournal
+from jarvis.messages import MessageStore
+from jarvis.native_journal import PostgresNativeJournal, dispatch_reply
 from jarvis.native_protocol import NATIVE_REQUEST_SCHEMA
-from jarvis.native_runtime import (
-    _recover_native_note_saves,  # pyright: ignore[reportPrivateUsage]
-    native_receipt_context,
-    recover_native_products,
-)
+from jarvis.native_runtime import _recover_native_note_saves
 from jarvis.ownership import deployment_ownership
+from jarvis.read_dispatch import ReadToolDispatcher
 from jarvis.read_positions import PostgresReadRecorder
-from jarvis.tool_results import (
-    completed_tool_result,
-    memory_result_size,
-    memory_view_size,
-)
 
 
-class NoEmbedding:
-    async def embed(
-        self, inputs: Sequence[str], *, use: EmbeddingUse
-    ) -> tuple[tuple[float, ...], ...]:
-        raise AssertionError("capture and local recovery must not enter inference")
+class Archive:
+    """Single-request HTTP/1.1 server. It can commit before losing the reply."""
 
+    def __init__(self, database):
+        self.database = database
+        self.events = {}
+        self.notes = {}
+        self.requests = []
+        self.fault = None
 
-async def check(url: str) -> None:
-    engine, reads = create_engine(url), create_engine(url, memory_reads=True)
-    try:
-        async with deployment_ownership(engine, memory_admitted=True) as database:
-            scope = str(uuid4().int >> 80)
-            owner = JarvisOwner(database, scope)
-            library = MemoryStore(
-                reads, result_size=memory_result_size, view_size=memory_view_size
-            )
-            memory = MemoryService(
-                library=library,
-                database=database,
-                owner_available=database.check_available,
-                embedder=NoEmbedding(),
-                admitted_lanes=frozenset({("devbox", "jarvis")}),
-                owner_scope=scope,
-                owner_archive_key=f"discord:1:{scope}",
-            )
-            store = MessageStore(database)
-            text = "synthetic capture/retry request"
-            submission_id = uuid4()
-            before = await library.cutoff()
-
-            async def submit() -> InboundInsert:
-                return await store.submit(
-                    submission_id,
-                    text,
-                    (),
-                    scope=owner.scope_id,
-                    spool=Path("/nonexistent"),
-                )
-
-            original = await submit()
-            assert original.inserted
-            with patch.object(
-                library, "append_main_events", side_effect=MemoryError("unavailable")
-            ):
-                await memory.publish()
-            retained = await store.message_by_id(original.message.id)
-            assert retained is not None and retained.memory_admitted
-            assert retained.text == text
-            assert await library.cutoff() == before
-            frozen = await memory.pending_publication()
-            assert len(frozen) == 1
-            await memory.project_pending()
-            assert await memory.project_pending(frozen) == 1
-            retry = await submit()
-            assert not retry.inserted and retry.message.id == original.message.id
-            assert await memory.project_pending() == 0
-            assert await library.cutoff() == before + 1
-
-            stop = asyncio.Event()
-            stop.set()
-            rows = await library.embedding_candidates(1)
-            try:
-                await memory.index_batch(rows, stop=stop)
-            except MemoryRequestStopped:
+    async def handle(self, reader, writer):
+        try:
+            header = (await reader.readuntil(b"\r\n\r\n")).decode().splitlines()
+            method, path, _ = header[0].split()
+            fields = httpx.Headers(line.split(": ", 1) for line in header[1:] if line)
+            data = await reader.readexactly(int(fields.get("content-length", 0)))
+            body = json.loads(data) if data else None
+            self.requests.append((method, path, body))
+            # Any in-lock HTTP would deadlock here.
+            async with asyncio.timeout(1), self.database.connect():
                 pass
+            fault, self.fault = self.fault, None
+            if fault == "outage":
+                status, value = 503, {}
             else:
-                raise AssertionError("stopped indexer did not unwind")
+                status, value = self.respond(method, path, body)
+            if fault == "drop":
+                return
+            if fault == "stall":
+                await reader.read()
+                return
+            if fault == "zero":
+                value["events"][0]["parts"] = 0
+            if fault == "wrong":
+                value["events"][0]["event_id"] = "other"
+            if fault == "duplicate":
+                value["events"].append(value["events"][0])
+            payload = json.dumps(value).encode()
+            headers = (
+                f"HTTP/1.1 {status} response\r\nContent-Length: {len(payload)}\r\n"
+                "Connection: close\r\nContent-Type: application/json\r\n\r\n".encode()
+            )
+            for part in (headers, payload):
+                if fault == "slow_reply":
+                    await asyncio.sleep(0.3)
+                    if reader.at_eof():
+                        return
+                writer.write(part)
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
-            catalog = ToolCatalog.compose((memory_family(memory),))
-            limits = RunLimits(8, 0, 32_768, 8 * 65_536, 1, 300)
-            profile = CapabilityProfile(
-                ProfileId("capture-retry"),
-                tuple(ToolGrant(identifier, None) for identifier in catalog.tool_ids),
-                limits,
-            ).freeze(catalog)
-            plan = ToolPlan(profile.id, HostTable()).freeze(catalog, profile)
-            binding = catalog.binding(MEMORY_SAVE_NOTE_SPEC.id)
-            definition = NativeDefinition(
-                ProviderConfiguration(
-                    CredentialRef("local_account", "synthetic"),
-                    "synthetic-model",
-                    "high",
-                    "synthetic-catalog",
-                    "a" * 64,
-                ),
-                AgentRole("capture-retry", PromptSections(())),
-                TextAgentOutput(),
-                profile,
-                "capture-retry-v1",
-            )
-            journal = PostgresNativeJournal(
-                database, definition=definition, plan=plan, owner=owner, memory=memory
-            )
-            attempt = uuid4()
-            async with database.begin() as connection:
-                await connection.execute(
-                    insert(native_attempt).values(
-                        id=attempt,
-                        conversation_id=owner.scope_id,
-                        attempt_seq=1,
-                        owner_epoch=str(owner.token),
-                        request_fingerprint="a" * 64,
-                        request={"schema_version": NATIVE_REQUEST_SCHEMA},
-                        armed_at=datetime.now(UTC),
-                        memory_admitted=True,
-                    )
-                )
-            receipts: list[tuple[UUID, InvocationPosition, NoteReceipt | None]] = []
-            arguments = {"text": "synthetic\x00callback"}
-            rejected = NativeRejected("invalid_arguments", "invalid tool arguments")
-            proposal = NativeInvocationProposal(
-                str(attempt),
-                str(uuid4()),
-                binding.spec.id,
-                freeze_json_value(arguments),
-                raw_input_digest(ParsedJson(arguments)),
-                plan.plan_revision,
-                binding.spec.tool_contract_revision,
-                binding.implementation_revision,
-                binding.policy_revision,
-                (InputId(str(original.message.id)),),
-                None,
-                rejected,
-            )
-            try:
-                await journal.record_invocation(proposal)
-            except NativeDefect as error:
-                assert str(error) == "native callback evidence contains nul"
-            else:
-                raise AssertionError("nul callback entered the canonical journal")
-            async with database.connect() as connection:
-                assert not await connection.scalar(
-                    select(func.count())
-                    .select_from(native_invocation)
-                    .where(native_invocation.c.attempt_id == attempt)
-                )
-            for ordinal, committed in ((1, True), (2, True), (3, False)):
-                invocation = uuid4()
-                arguments = {"text": f"synthetic local note {invocation}"}
-                contract = {
-                    "plan_revision": plan.plan_revision,
-                    "tool_contract_revision": binding.spec.tool_contract_revision,
-                    "implementation_revision": binding.implementation_revision,
-                    "policy_revision": binding.policy_revision,
-                    "effect": "Write",
+    def respond(self, method, path, body):
+        if path == "/v1/ingest":
+            assert method == "POST"
+            assert body["conversation"] == {"provider": "jarvis"}
+            receipts = []
+            for event in body["events"]:
+                key = event["event_id"]
+                assert "secret_omissions" not in event["attributes"]
+                assert set(event) <= {
+                    "event_id",
+                    "kind",
+                    "text",
+                    "role",
+                    "turn_id",
+                    "occurred_at",
+                    "attributes",
                 }
-                async with database.begin() as connection:
-                    await connection.execute(
-                        insert(native_invocation).values(
-                            id=invocation,
-                            attempt_id=attempt,
-                            ordinal=ordinal,
-                            native_call_id=str(invocation),
-                            tool_id="memory.save_note",
-                            proposal_digest="b" * 64,
-                            proposal={
-                                "arguments": arguments,
-                                "input_ids": [str(original.message.id)],
-                            },
-                            frozen_contract=contract,
-                            validation="accepted",
-                        )
+                if event["kind"] in ("tool_call", "tool_result"):
+                    assert (
+                        0 < len(event["attributes"]["native_call_id"].encode()) <= 256
                     )
-                position = InvocationPosition("native-invocation:" + str(invocation))
-                recorder = PostgresReadRecorder(database)
-                budgets = RunBudgetState(limits)
-                await recorder.occupy(
-                    position=position,
-                    tool_id=binding.spec.id,
-                    tool_contract_revision=binding.spec.tool_contract_revision,
-                    policy_revision=binding.policy_revision,
-                    plan_revision=plan.plan_revision,
-                    input_digest=raw_input_digest(ParsedJson(arguments)),
-                    replay_policy=binding.replay_policy,
-                )
-                assert await recorder.reserve(
-                    position=position,
-                    budgets=budgets,
-                    reservation=Reservation(
-                        1,
-                        len(
-                            canonical_json_bytes(
-                                {"type": "ParsedJson", "value": arguments}
-                            )
-                        ),
-                        0,
-                        65_536,
-                    ),
-                )
-                await recorder.dispatch_started(
-                    position=position, replay_policy=binding.replay_policy
-                )
-                note = (
-                    await memory.save_main_note(arguments["text"], str(position))
-                    if committed
-                    else None
-                )
-                receipts.append((invocation, position, note))
-                if ordinal == 1:
-                    assert note is not None
-                    result = {"type": "Success", "value": note.model_dump(mode="json")}
-                    await recorder.terminalize_and_settle(
-                        position=position,
-                        result=result,
-                        budgets=budgets,
-                        settlement=Settlement(0, len(canonical_json_bytes(result))),
-                    )
-                    completed = completed_tool_result(result, HostRef(str(position)))
-                    reply = NativeReply(completed.model_text, True, completed)
-                    with patch.object(
-                        library,
-                        "append_main_events",
-                        side_effect=MemoryError("unavailable"),
-                    ):
-                        await journal.record_reply(str(invocation), reply)
-                    async with database.connect() as connection:
-                        saved = await connection.scalar(
-                            select(native_invocation.c.reply_receipt).where(
-                                native_invocation.c.id == invocation
-                            )
-                        )
-                    assert saved is not None
-                    assert saved["wire_text"] == completed.model_text
-                    await memory.project_pending()
-                    await journal.record_reply(str(invocation), reply)
-                    assert await memory.project_pending() == 0
+                assert self.events.setdefault(key, event) == event
+                receipts.append({"event_id": key, "parts": 1})
+            return 200, {"events": receipts[::-1]}
+        if path == "/v1/internal/ready-view":
+            assert method == "GET"
+            return 200, dict(
+                generation=2,
+                nodes=[],
+                recent=[],
+                through=0,
+                admitted_through=len(self.events),
+            )
+        if path == "/v1/internal/open":
+            assert body["cutoff"] is None
+            if body["input"]["around"]:
+                return 410, {"error": {"code": "retired"}}
+            (ref,) = body["input"]["identities"]
+            return 200, dict(
+                notice="",
+                records=[dict(ref, kind="missing", error="retired")],
+                cursor=None,
+                remaining=0,
+                window=None,
+            )
+        if path == "/v1/internal/search":
+            return 200, {"notice": "partial", "records": []}
+        if path == "/v1/internal/view":
+            return 200, dict(
+                notice="",
+                nodes=[],
+                recent=[],
+                through=0,
+                admitted_through=body["cutoff"],
+                cursor=None,
+            )
+        if path == "/v1/internal/notes":
+            assert method == "POST"
+            key = body["submission_id"]
+            sha = hashlib.sha256(body["text"].encode()).hexdigest()
+            note = self.notes.setdefault(
+                key,
+                {
+                    "receipt": {
+                        "store": "memory_log",
+                        "id": str(uuid4()),
+                        "created_at": datetime.now(UTC).isoformat(),
+                        "native_conversation_id": None,
+                    },
+                    "text_sha256": sha,
+                },
+            )
+            if note["text_sha256"] != sha:
+                return 409, {"error": {"code": "submission_conflict"}}
+            return 200, note["receipt"]
+        assert method == "GET" and path.startswith("/v1/internal/notes/")
+        note = self.notes.get(path.rsplit("/", 1)[1])
+        return (200, note) if note else (404, {"error": {"code": "not_found"}})
 
-            arguments = {"text": r"synthetic literal \u0000", "extra": True}
-            record = await journal.record_invocation(
-                replace(
-                    proposal,
-                    arguments=freeze_json_value(arguments),
-                    proposal_digest=raw_input_digest(ParsedJson(arguments)),
-                )
-            )
-            await journal.record_reply(
-                record.invocation_id,
-                NativeReply("invalid tool arguments", False, rejected),
-            )
-            async with database.connect() as connection:
-                row = (
-                    (
-                        await connection.execute(
-                            select(native_invocation).where(
-                                native_invocation.c.id == UUID(record.invocation_id)
-                            )
-                        )
-                    )
-                    .mappings()
-                    .one()
-                )
-                assert row["proposal"]["arguments"] == arguments
-                assert row["validation"] == "rejected"
-                assert row["reply_receipt"] is not None
 
-            revoked = MemoryService(
-                library=library,
-                database=database,
-                owner_available=database.check_available,
-                embedder=NoEmbedding(),
-                admitted_lanes=frozenset(),
-                owner_scope=scope,
-                owner_archive_key=f"discord:1:{scope}",
-            )
-            async with database.connect() as connection:
-                counts = [
-                    await connection.scalar(select(func.count()).select_from(table))
-                    for table in (memory_log, memory_leaf, action)
-                ]
-            await recover_native_products(owner)
-            await _recover_native_note_saves(owner, revoked)
-            await _recover_native_note_saves(owner, revoked)
-            context = await native_receipt_context(
-                owner,
-                input_ids=(InputId(str(original.message.id)),),
-            )
-            body = context.sections[0].body
-            assert isinstance(body, PromptJson)
-            records = cast(list[dict[str, Any]], body.value)
-            inventory = next(
-                item for item in records if item["kind"] == "receipt_inventory"
-            )
-            assert inventory["counts"]["memory.save_note"] == len(receipts) + 1
-            async with database.connect() as connection:
-                assert counts == [
-                    await connection.scalar(select(func.count()).select_from(table))
-                    for table in (memory_log, memory_leaf, action)
-                ]
-                for invocation, position, note in receipts:
-                    row = (
-                        (
-                            await connection.execute(
-                                select(native_invocation).where(
-                                    native_invocation.c.id == invocation
-                                )
-                            )
-                        )
-                        .mappings()
-                        .one()
-                    )
-                    original_position = (
-                        (
-                            await connection.execute(
-                                select(read_position).where(
-                                    read_position.c.position == str(position)
-                                )
-                            )
-                        )
-                        .mappings()
-                        .one()
-                    )
-                    assert original_position["reservation"]["calls"] == 1
-                    if note is None:
-                        assert (
-                            row["reply_receipt"] is None
-                            and row["read_position"] is None
-                        )
-                        assert original_position["state"] == "dispatched"
-                    else:
-                        assert row["read_position"] == str(position)
-                        assert original_position["state"] == "completed"
-                        assert json.loads(row["reply_receipt"]["wire_text"])[
-                            "result"
-                        ] == {
-                            "type": "Success",
-                            "value": note.model_dump(mode="json"),
-                        }
-                assert (
-                    await connection.scalar(
-                        select(func.count())
-                        .select_from(source_record)
-                        .where(
-                            source_record.c.native_event_id
-                            == "message:" + str(original.message.id)
-                        )
-                    )
-                    == 1
+def journal_for(owner, memory):
+    catalog = ToolCatalog.compose((memory_family(memory),))
+    profile = CapabilityProfile(
+        ProfileId("capture-retry"),
+        tuple(ToolGrant(identifier, None) for identifier in catalog.tool_ids),
+        RunLimits(8, 0, 32_768, 8 * 65_536, 1, 300),
+    ).freeze(catalog)
+    plan = ToolPlan(profile.id, HostTable()).freeze(catalog, profile)
+    definition = NativeDefinition(
+        ProviderConfiguration(
+            CredentialRef("local_account", "synthetic"),
+            "synthetic-model",
+            "high",
+            "synthetic-catalog",
+            "a" * 64,
+        ),
+        AgentRole("capture-retry", PromptSections(())),
+        TextAgentOutput(),
+        profile,
+        "capture-retry-v1",
+    )
+    return PostgresNativeJournal(
+        owner.database, definition=definition, plan=plan, owner=owner, memory=memory
+    )
+
+
+async def propose(journal, attempt, message_id, binding, arguments, rejection=None):
+    proposal = NativeInvocationProposal(
+        str(attempt),
+        str(uuid4()),
+        binding.spec.id,
+        freeze_json_value(arguments),
+        hashlib.sha256(json.dumps(arguments, sort_keys=True).encode()).hexdigest(),
+        journal.plan.plan_revision,
+        binding.spec.tool_contract_revision,
+        binding.implementation_revision,
+        binding.policy_revision,
+        (InputId(str(message_id)),),
+        None,
+        rejection,
+    )
+    record = await journal.record_invocation(proposal)
+    return NativeDispatchLineage(
+        str(attempt),
+        record.invocation_id,
+        record.ordinal,
+        journal.owner.permit(str(attempt)),
+        proposal.input_ids,
+        None,
+        "a" * 64,
+    )
+
+
+async def exercise_rejected_zoom(journal, attempt, message_id, archive):
+    archive.fault = "drop"
+    lineage = await propose(
+        journal,
+        attempt,
+        message_id,
+        journal.plan.catalog_view.binding(MEMORY_ZOOM_SPEC.id),
+        {"start": 1152921504606846976, "count": 1, "generation": 2},
+        NativeRejected("invalid_arguments", "invalid selector"),
+    )
+    batch = archive.requests[-1][2]
+    canonical_json_bytes(batch)
+    message, call = batch["events"]
+    assert message["event_id"] == f"message:{message_id}"
+    assert call["event_id"] == f"invocation:{lineage.invocation_id}:call"
+    assert call["kind"] == "memory_reference" and not call["text"]
+    assert call["attributes"] == {
+        "tool_name": "memory.zoom",
+        "references": [],
+        "omitted_reference_count": 0,
+    }
+    await journal.memory.publish()
+    view = await journal.memory.turn_view()
+    assert view is not None and view.admitted_through == 2
+    assert len(archive.requests) == 3  # Both events acknowledged on retry.
+
+
+async def exercise_notes(owner, memory, archive, message_id):
+    database = owner.database
+    journal = journal_for(owner, memory)
+    plan = journal.plan
+    binding = plan.catalog_view.binding(MEMORY_SAVE_NOTE_SPEC.id)
+    pending = []
+    # The first save never commits. Later attempts must reconcile past its 404.
+    for seq, fault in enumerate(("outage", "drop", "stall"), 1):
+        attempt = uuid4()
+        async with database.begin() as conn:
+            await conn.execute(
+                insert(native_attempt).values(
+                    id=attempt,
+                    conversation_id=owner.scope_id,
+                    attempt_seq=seq,
+                    owner_epoch=str(owner.token),
+                    request_fingerprint="a" * 64,
+                    request={"schema_version": NATIVE_REQUEST_SCHEMA},
+                    armed_at=datetime.now(UTC),
+                    memory_admitted=True,
                 )
+            )
+        if seq == 1:
+            await exercise_rejected_zoom(journal, attempt, message_id, archive)
+        args = SaveNoteInput(text=f"synthetic note {attempt}")
+        lineage = await propose(
+            journal, attempt, message_id, binding, args.model_dump()
+        )
+        dispatcher = ReadToolDispatcher(
+            host_secrets=(),
+            recorder=PostgresReadRecorder(database),
+            memory=memory,
+            cutoff=0,
+        )
+        archive.fault = fault
+        start = asyncio.get_running_loop().time()
+        result = await dispatcher.save_note(
+            binding=binding,
+            validated_input=args,
+            plan=plan,
+            budgets=RunBudgetState(plan.profile.run_limits),
+            cancellation=CancellationToken(),
+            lineage=lineage,
+        )
+        if fault == "stall":
+            assert asyncio.get_running_loop().time() - start >= 9.9
+        assert result.result["error"]["code"] == "unavailable"
+        committed = str(submission_id(str(lineage.position))) in archive.notes
+        assert committed == (fault != "outage")
+        await journal.record_reply(lineage.invocation_id, dispatch_reply(result))
+        invocation = UUID(lineage.invocation_id)
+        position = str(lineage.position)
+        progress = select(read_position.c.state).where(
+            read_position.c.position == position
+        )
+        callback = select(
+            native_invocation.c.reply_receipt,
+            native_invocation.c.read_position,
+            native_invocation.c.memory_publish_state,
+        ).where(native_invocation.c.id == invocation)
+        async with database.begin() as conn:
+            assert await conn.scalar(progress) == "dispatched"
+            original = (await conn.execute(callback)).one()
+            assert original.read_position == position
+            assert original.reply_receipt["wire_text"] == result.model_text
+            assert original.memory_publish_state == "reply"
+            now = datetime.now(UTC)
+            final = (
+                dict(fenced_at=now)
+                if fault != "stall"
+                else dict(
+                    terminal={},
+                    terminal_at=now,
+                    product_outcome={"status": "committed"},
+                )
+            )
+            await conn.execute(
+                update(native_attempt)
+                .where(native_attempt.c.id == attempt)
+                .values(**final)
+            )
+        pending.append((progress, callback, original, committed))
+        for phase in ("call", "reply"):
+            event = archive.events[f"invocation:{invocation}:{phase}"]
+            assert event["kind"] == "memory_reference" and not event["text"]
+            assert event["attributes"]["submission_id"] == str(submission_id(position))
+
+    for fault in ("outage", "stall"):
+        archive.fault = fault
+        before = len(archive.requests)
+        start = asyncio.get_running_loop().time()
+        await _recover_native_note_saves(owner, memory)
+        if fault == "stall":
+            assert 9.9 <= asyncio.get_running_loop().time() - start < 11
+        assert [method for method, _, _ in archive.requests[before:]] == ["GET"]
+        async with database.connect() as conn:
+            for progress, *_ in pending:
+                assert await conn.scalar(progress) == "dispatched"
+
+    await _recover_native_note_saves(owner, memory)
+    async with database.connect() as conn:
+        for progress, callback, original, committed in pending:
+            assert await conn.scalar(progress) == (
+                "completed" if committed else "dispatched"
+            )
+            assert (await conn.execute(callback)).one() == original
+
+
+async def check(url: str):
+    engine = create_engine(url)
+    try:
+        with TemporaryDirectory() as directory:
+            path = directory + "/sock"
+            async with deployment_ownership(engine, memory_admitted=True) as database:
+                scope = str(uuid4().int >> 80)
+                owner = JarvisOwner(database, scope)
+                archive = Archive(database)
+                async with (
+                    await asyncio.start_unix_server(archive.handle, path),
+                    httpx.AsyncClient(
+                        transport=httpx.AsyncHTTPTransport(uds=path, trust_env=False),
+                        base_url="http://memory.local",
+                        timeout=20,
+                    ) as client,
+                ):
+                    memory = MemoryService(
+                        client=client,
+                        database=database,
+                        owner_scope=scope,
+                        owner_archive_key=f"discord:1:{scope}",
+                    )
+                    store = MessageStore(database)
+                    identity = uuid4()
+
+                    async def submit():
+                        return await store.submit(
+                            identity,
+                            "synthetic capture request",
+                            (),
+                            scope=scope,
+                            spool=Path(directory),
+                        )
+
+                    original = await submit()
+                    assert original.inserted and original.message.memory_admitted
+                    await exercise_notes(owner, memory, archive, original.message.id)
+                    assert not (await submit()).inserted
     finally:
-        await reads.dispose()
         await engine.dispose()
 
 

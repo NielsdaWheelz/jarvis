@@ -517,9 +517,7 @@ class PostgresNativeJournal:
                     attempt_seq=seq,
                     owner_epoch=str(request.permit.owner_token),
                     memory_admitted=memory_is_admitted(connection),
-                    stock_observations_pending=(
-                        memory_is_admitted(connection) and self.memory.jarvis_admitted
-                    ),
+                    stock_observations_pending=memory_is_admitted(connection),
                     request_fingerprint=_route_request_fingerprint(request, document),
                     request=document,
                     armed_at=datetime.now(UTC),
@@ -930,6 +928,21 @@ class PostgresNativeJournal:
                     rejection=result.result,
                     host_ref=None if result.host_ref is None else str(result.host_ref),
                 )
+            elif (
+                row["tool_id"] == "memory.save_note"
+                and result.result["type"] == "Failure"
+                and result.result["error"].get("code") == "unavailable"
+            ):
+                # The observed reply is immutable even if the save settles later.
+                # The deadline can expire before the position is created.
+                links["read_position"] = (
+                    select(read_position.c.position)
+                    .where(
+                        read_position.c.position == "native-invocation:" + invocation_id
+                    )
+                    .scalar_subquery()
+                )
+                value.update(type="local_result", result=result.result, host_ref=None)
             elif row["tool_id"] == "web.search" and result.result == {
                 "type": "Failure",
                 "error": {"type": "InvalidCursor"},

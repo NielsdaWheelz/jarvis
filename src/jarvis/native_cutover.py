@@ -430,12 +430,7 @@ async def cutover_native(
 def require_native_files(directory: Path) -> None:
     if any(
         (directory / name).exists()
-        for name in (
-            "paused.json",
-            "admission.json",
-            "session-ref.json",
-            "memory-rebuild-admission.json",
-        )
+        for name in ("paused.json", "admission.json", "session-ref.json")
     ):
         raise RuntimeError(
             "retired local authority requires stopped original-release disposition"

@@ -21,14 +21,11 @@ else
   exit 64
 fi
 source_environment="${JARVIS_SOURCE_ENVIRONMENT:-$repo_dir/.secrets/jarvis.slice0.env}"
-source_memory="${JARVIS_SOURCE_MEMORY_CONFIG:-$repo_dir/deploy/memory-config.example.json}"
 
-for path in "$source_environment" "$source_memory"; do
-  [[ "$path" = /* && -f "$path" && ! -L "$path" ]] || {
-    printf 'missing or unsafe private deployment source: %s\n' "$path" >&2
-    exit 1
-  }
-done
+[[ "$source_environment" = /* && -f "$source_environment" && ! -L "$source_environment" ]] || {
+  printf 'missing or unsafe private deployment source: %s\n' "$source_environment" >&2
+  exit 1
+}
 
 owner="${JARVIS_AGENT_STATE_OWNER:?supply the enrolled account}"
 source_state="${JARVIS_AGENT_SOURCE_STATE_DIRECTORY:?supply the enrolled state path}"
@@ -37,8 +34,8 @@ source_cli="${JARVIS_AGENT_SOURCE_CLI:?supply the enrolled executable}"
 for path in "$source_state" "$source_cli"; do [[ "$path" =~ ^/[a-zA-Z0-9_./-]+$ ]]; done
 
 umask 077
-exec uv run --project "$repo_dir" --frozen --no-dev python - \
-  "$source_environment" "$source_memory" "$owner" "$source_state" "$source_cli" \
+exec python3 - \
+  "$source_environment" "$owner" "$source_state" "$source_cli" \
   "$operation" "$change_id" "$release" "${repair[@]}" <<'PY'
 import io
 import json
@@ -47,14 +44,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from jarvis.memory_config import MemoryConfig
-
-source_environment, source_memory, owner, state, cli, operation, change, release, *repair = sys.argv[1:]
+source_environment, owner, state, cli, operation, change, release, *repair = sys.argv[1:]
 required = {
     "JARVIS_BRAVE_API_KEY",
     "JARVIS_OWNER_SCOPE",
     "JARVIS_OWNER_ARCHIVE_KEY",
-    "JARVIS_EMBEDDING_OPENAI_API_KEY",
     "JARVIS_MAPS_API_KEY",
     "JARVIS_NEXUS_ORIGIN",
     "JARVIS_NEXUS_WORK_TOKEN",
@@ -92,22 +86,14 @@ JARVIS_AGENT_STATE_DIRECTORY=/run/jarvis-skid-state
 JARVIS_RUNTIME_STATE_DIRECTORY=/var/lib/jarvis/runtime
 JARVIS_FILE_SCRATCH_DIRECTORY=/var/cache/jarvis/files
 JARVIS_GOOGLE_OAUTH_STATE_PATH=/var/lib/jarvis/connectors/google-oauth-state.json
-JARVIS_EMBEDDING_MODEL=text-embedding-3-small
-JARVIS_EMBEDDING_DIMENSION=1536
-JARVIS_MEMORY_CONFIG_PATH=/etc/jarvis/memory.json
-JARVIS_MEMORY_HTTP_PORT=8768
 JARVIS_DELIVERY_BATCH_SIZE=20
 """
 
 # The target binds the original text as read with universal newline handling.
 environment = io.StringIO(text.rstrip("\n") + "\n" + static, newline=None).read()
-try:
-    declaration = Path(source_memory).read_text(encoding="utf-8")
-    MemoryConfig.model_validate_json(declaration)
-except (OSError, ValueError):
-    raise SystemExit("memory declaration is invalid") from None
+payload = json.dumps({"jarvis.env": environment, "agent": [owner, state, cli]}).encode()
 
-payload = json.dumps({"jarvis.env": environment, "memory.json": declaration, "agent": [owner, state, cli]}).encode()
+
 def ssh(*args, **options):
     command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "dev-server-deploy", *args]
     result = subprocess.run(command, **options)

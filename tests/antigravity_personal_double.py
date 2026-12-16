@@ -95,7 +95,8 @@ for line in sys.stdin:
         }
     elif method == "session/prompt":
         assert relay is not None and model == "carbon" and effort == "high"
-        prompt = params["prompt"][0]["text"]
+        assert "memory-unavailable" in params["prompt"][0]["text"]
+        prompt = params["prompt"][1]["text"]
         if prompt == "lose the connection":
             relay.stdin.close()
             relay.wait(timeout=3)

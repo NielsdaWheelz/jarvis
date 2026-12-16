@@ -822,7 +822,6 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
                 "/var/lib/jarvis",
                 "/etc/jarvis/credentials",
                 "/run/jarvis-home",
-                "/run/jarvis-memory",
                 "/run/jarvis-skid-state",
             )
         ),

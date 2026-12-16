@@ -6,7 +6,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,7 +17,6 @@ from pydantic import (
     SecretStr,
     field_validator,
 )
-from universal_memory.policy import EMBEDDING_DIMENSIONS
 
 from jarvis.agent_tools import NativeResearchGrant
 from jarvis.codex_config import CodexHostConfig
@@ -31,9 +30,6 @@ from jarvis.database_config import (
 )
 from jarvis.nexus_work import nexus_origin
 
-EMBEDDING_MODEL: Final[Literal["text-embedding-3-small"]] = "text-embedding-3-small"
-EMBEDDING_DIMENSION: Final[Literal[1536]] = EMBEDDING_DIMENSIONS
-
 
 def _owner_archive_key(value: str) -> str:
     if not re.fullmatch(r"discord:[1-9][0-9]*:[1-9][0-9]*", value):
@@ -44,33 +40,8 @@ def _owner_archive_key(value: str) -> str:
 # Immutable installation identities. Changing either would orphan stored owner
 # state or republish archived memory; the notice destination is separate.
 OwnerArchiveKey = Annotated[str, AfterValidator(_owner_archive_key)]
-MEMORY_SOCKET_PATH = Path("/run/jarvis-memory/internal.sock")
 HOME_SOCKET_PATH = Path("/run/jarvis-home/http.sock")
 OWNER_GMAIL_DIRECTORY = Path("/var/lib/jarvis-owner-gmail")
-
-
-class SharedMemorySettings(DatabaseSettings):
-    memory_config_path: AbsolutePath
-    memory_socket_path: AbsolutePath = MEMORY_SOCKET_PATH
-
-
-class MemoryServerSettings(SharedMemorySettings):
-    memory_http_port: int = Field(default=8768, ge=1, le=65535)
-    memory_tailscale_pem_path: AbsolutePath | None = None
-    memory_tailscale_ipv4: str = "100.109.88.95"
-    memory_tailscale_ipv6: str = "fd7a:115c:a1e0::9e38:585f"
-    memory_tailscale_port: int = Field(default=8445, ge=1, le=65535)
-    memory_tailscale_host: str = "dev-server.tail6340bd.ts.net"
-    memory_tailscale_socket_path: AbsolutePath = Path(
-        "/var/run/tailscale/tailscaled.sock"
-    )
-    memory_tailscale_allowed_login: str = "NielsdaWheelz@github"
-
-
-class MemoryStatusSettings(DatabaseSettings):
-    memory_config_path: AbsolutePath
-    owner_scope: OwnerScope
-    owner_archive_key: OwnerArchiveKey
 
 
 class NativeStateSettings(PausedSettings):
@@ -81,21 +52,7 @@ class CutoverSettings(NativeStateSettings):
     file_scratch_directory: AbsolutePath
 
 
-def embedding_key_from_env(environ: Mapping[str, str] | None = None) -> SecretStr:
-    source = os.environ if environ is None else environ
-    if source.get("JARVIS_EMBEDDING_MODEL") != EMBEDDING_MODEL or source.get(
-        "JARVIS_EMBEDDING_DIMENSION"
-    ) != str(EMBEDDING_DIMENSION):
-        raise ConfigurationError(
-            "embedding settings must match the qualified model and dimension"
-        )
-    key = source.get("JARVIS_EMBEDDING_OPENAI_API_KEY")
-    if not key or key.strip() != key:
-        raise ConfigurationError("invalid embedding credential")
-    return SecretStr(key)
-
-
-class Settings(SharedMemorySettings):
+class Settings(DatabaseSettings):
     """Assistant runtime configuration."""
 
     owner_scope: OwnerScope
@@ -247,8 +204,4 @@ class Settings(SharedMemorySettings):
         raise ConfigurationError("invalid Jarvis configuration")
 
 
-__all__ = [
-    "EMBEDDING_DIMENSION",
-    "EMBEDDING_MODEL",
-    "Settings",
-]
+__all__ = ["Settings"]

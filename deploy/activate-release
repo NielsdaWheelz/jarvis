@@ -234,7 +234,7 @@ backup_hashes() {
 }
 
 install_selection() {
-  for unit in jarvis.service jarvis-memory.service jarvis-backup.service jarvis-backup.timer; do
+  for unit in jarvis.service jarvis-backup.service jarvis-backup.timer; do
     if [[ "$unit" == jarvis-backup.* && ! -f "/etc/systemd/system/$unit" ]]; then continue; fi
     case "$(systemctl is-enabled "$unit" || true)" in masked|masked-runtime) continue ;; esac
     install -m 0644 -o root -g root "$release/deploy/$unit" "/etc/systemd/system/$unit"
@@ -272,8 +272,8 @@ if [[ "$change" == bootstrap ]]; then
     catalog_reader check-empty
   fi
   install_selection
-  systemctl enable --now jarvis-memory.service jarvis.service
-  "$custody" verify-serving "$commit" jarvis-memory.service,jarvis.service
+  systemctl enable --now jarvis.service
+  "$custody" verify-serving "$commit" jarvis.service
   prune_releases
   exit
 fi
@@ -343,15 +343,10 @@ fi
 migration() {
   local step="$1"
   shift
-  local -a work_env=()
-  if [[ "$step" == verify-nexus ]]; then
-    work_env=(--property=EnvironmentFile=/etc/jarvis/jarvis.env)
-  fi
   systemd-run --quiet --wait --pipe --collect --property=Type=oneshot \
     "--property=WorkingDirectory=$release" \
     --property=EnvironmentFile=/etc/jarvis/database-runtime.env \
     --property=EnvironmentFile=/etc/jarvis/migration.env \
-    "${work_env[@]}" \
     "$release/.venv/bin/python" "$release/deploy/prepare-cutover" "$step" "$change" \
     "$source_commit" "$commit" "$source_schema" "$target_schema" "$@" </dev/null
 }
@@ -359,7 +354,7 @@ migration() {
 mapping=/etc/jarvis/codex-host.json
 [[ "$(stat -c '%U:%G:%a' "$mapping")" == root:root:644 ]] ||
   refuse "installed native mapping has unexpected ownership or mode"
-units=jarvis.service,jarvis-memory.service,jarvis-codex-contained.service,jarvis-backup.service
+units=jarvis.service,jarvis-codex-contained.service,jarvis-backup.service
 stored_mapping="$held/mapping-$change.json"
 mapping_source="$mapping"
 if [[ -f "$stored_mapping" ]]; then
@@ -589,7 +584,6 @@ fi
 check_maintenance "$release" "$scratch/authority.json" "$scratch/target-check.json"
 if [[ "$source_schema" != "$target_schema" ]]; then
   migration verify-target "$qualification" --codex-host-config-sha256 "$mapping_digest"
-  if [[ "$target_schema" == 0040 ]]; then migration verify-nexus "$qualification"; fi
 fi
 if [[ "$reader" != none ]]; then
   "$release/.venv/bin/python" "$release/deploy/qualified-reader" publish "$release" "$stored_reader" "$backup_facts" >/dev/null

@@ -39,7 +39,6 @@ from llm_tools import (
 )
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
-from universal_memory.tools import MEMORY_SAVE_NOTE_SPEC
 
 from jarvis._secrets import contains_secret
 from jarvis.action_contracts import ACTION_MAX_ATTEMPTS, ExecutionContract
@@ -74,6 +73,7 @@ from jarvis.agent_tools import (
 from jarvis.attachments import AttachmentStore
 from jarvis.library_contract import LIBRARY_MUTATION_IDS
 from jarvis.mail_files import MailFileFailure, MailFiles
+from jarvis.memory_contract import MEMORY_SAVE_NOTE_SPEC
 from jarvis.nexus_library import LibraryPending, LibraryStore
 from jarvis.presence import Presence
 from jarvis.read_dispatch import ReadToolDispatcher

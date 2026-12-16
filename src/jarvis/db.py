@@ -28,7 +28,6 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
-from universal_memory.policy import READ_POOL_SIZE
 
 from jarvis.database_config import (
     create_engine as create_engine,
@@ -37,10 +36,7 @@ from jarvis.database_config import (
     normalize_database_url as normalize_database_url,
 )
 
-ASSISTANT_MEMORY_READS = 1
-SERVICE_MEMORY_READS = READ_POOL_SIZE - ASSISTANT_MEMORY_READS
-
-APPLICATION_SCHEMA_REVISION = "0042"
+APPLICATION_SCHEMA_REVISION = "0043"
 
 metadata = MetaData()
 
@@ -61,6 +57,7 @@ message = Table(
     Column("processing_parked_at", DateTime(timezone=True)),
     Column("native_retry_after", DateTime(timezone=True)),
     Column("memory_admitted", Boolean, server_default=FetchedValue()),
+    Column("memory_published", Boolean, nullable=False, server_default=FetchedValue()),
     Column("parent_request_id", UUID(as_uuid=True)),
     Column("request_state", Text),
     Column("wait_reason", Text),
@@ -251,6 +248,7 @@ native_invocation = Table(
     Column("action_id", UUID(as_uuid=True)),
     Column("reply_receipt", JSONB(none_as_null=True)),
     Column("reply_recorded_at", DateTime(timezone=True)),
+    Column("memory_publish_state", Text, nullable=False, server_default=FetchedValue()),
 )
 
 workspace_approval = Table(

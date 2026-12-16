@@ -14,6 +14,7 @@ import psycopg
 from memory_snapshot import (
     POSTGRES_BIN,
     RESTORE_ROLES,
+    SCHEMA_REVISION,
     coverage,
     database_inventory,
     lo_write_permission,
@@ -219,8 +220,11 @@ def main():
         manifest = json.loads((INPUT / "manifest.json").read_bytes())
         with LOCK.open("rb") as stream:
             lock_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-        if manifest["uv_lock_sha256"] != lock_sha256:
-            raise RuntimeError("reader and manifest dependency locks differ")
+        if (manifest["schema_revision"], manifest["uv_lock_sha256"]) != (
+            SCHEMA_REVISION,
+            lock_sha256,
+        ):
+            raise RuntimeError("reader and manifest schema or dependency lock differ")
         phase = "database initialization"
         DATA.mkdir()
         SOCKET.mkdir()

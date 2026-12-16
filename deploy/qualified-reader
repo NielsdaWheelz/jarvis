@@ -51,7 +51,7 @@ def qualify(image):
     reader = json.loads(result.stdout)
     require(
         reader.pop("application_schema") == reader["recovery_schema"],
-        "reader recovery schema differs from its application schema",
+        "reader application and recovery schemas differ",
     )
     return {**reader, "reader_image": image}
 

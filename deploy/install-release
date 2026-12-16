@@ -93,13 +93,6 @@ else
   )
 fi
 
-# Prove the builder's ordinary Git access before discarding any candidate.
-if ! sudo -n test -e "$release" && ! sudo -n -u "$builder_user" env GIT_TERMINAL_PROMPT=0 \
-  git ls-remote --exit-code https://github.com/NielsdaWheelz/universal-memory.git \
-  HEAD >/dev/null 2>&1; then
-  printf 'private memory source is unreadable by the deployment builder\n' >&2
-  exit 1
-fi
 if [[ "$repair_of" == none ]]; then prune_releases "$commit"; fi
 
 verify_release() {
@@ -117,8 +110,7 @@ if sys.version_info[:3] != expected or not pathlib.Path(
     raise RuntimeError("release must contain its exact managed Python")
 verify_runtime_dependencies()
 PY
-  sudo -n -u jarvis "$release/.venv/bin/jarvis" serve-memory --help >/dev/null
-  sudo -n test -f "$release/deploy/jarvis-memory.service"
+  sudo -n -u jarvis "$release/.venv/bin/jarvis" --help >/dev/null
 }
 
 if sudo -n test -e "$release"; then

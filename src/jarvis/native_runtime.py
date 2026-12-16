@@ -56,7 +56,6 @@ from provider_runtime.agent_runtime import (
 )
 from sqlalchemy import case, exists, func, literal, or_, select, true, update
 from sqlalchemy import text as sql_text
-from universal_memory import MemoryError, render_ready_view
 
 from jarvis.actions import ActionStore, retired_worker_predicate
 from jarvis.admission import AdmissionClosed, ExactToolBudgetFactory, JarvisOwner
@@ -81,6 +80,7 @@ from jarvis.db import (
 from jarvis.definitions import RoleDefinitions, with_main_provider
 from jarvis.input_framing import home_context, host_input
 from jarvis.kernel import DeferredRoute, KernelRuntime, RouteSelector, SelectedRoute
+from jarvis.memory_contract import MEMORY_SAVE_NOTE_SPEC, MemoryError, render_ready_view
 from jarvis.memory_service import MemoryService
 from jarvis.messages import (
     MessageStore,
@@ -122,6 +122,7 @@ from jarvis.workspace_host import WorkspaceHost
 
 if TYPE_CHECKING:
     from provider_runtime.agent_runtime.neon_control import NeonControl
+    from sqlalchemy import RowMapping
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from jarvis.presence import Presence
@@ -137,8 +138,12 @@ class NativeRunOutcome:
     deferral: DeferredRoute | None = None
 
 
-async def opening_memory_prefix(memory: MemoryService) -> tuple[int, PromptSections]:
-    view = await memory.library.ready_view()
+async def opening_memory_prefix(
+    memory: MemoryService,
+) -> tuple[int | None, PromptSections]:
+    view = await memory.turn_view()
+    if view is None:
+        return None, PromptSections((memory_view_section("memory-unavailable"),))
     return view.admitted_through, PromptSections(
         (memory_view_section(render_ready_view(view)),)
     )
@@ -186,7 +191,7 @@ class NativeInputs:
         *,
         owner: JarvisOwner,
         store: MessageStore,
-        memory_cutoff: int,
+        memory_cutoff: int | None,
         cancellation: CancellationToken,
     ) -> None:
         self.owner, self.store = owner, store
@@ -287,6 +292,7 @@ class NativeRunner:
         self._session: ProviderSessionLease | None = None
         self._journal: PostgresNativeJournal | None = None
         self._dispatchers: list[WriteToolDispatcher] = []
+        self._note_recovery_cursor: str | None = None
         self.permissions = Permissions(owner)
         self._owner_present_until = 0.0
         self.notify_delivery: Callable[[], None] = lambda: None
@@ -319,8 +325,8 @@ class NativeRunner:
         await self.memory.publish()
 
     async def recover_memory(self) -> None:
-        await _recover_native_note_saves(
-            self.owner, self.memory, callbacks_pending=bool(self._dispatchers)
+        self._note_recovery_cursor = await _recover_native_note_saves(
+            self.owner, self.memory, self._note_recovery_cursor
         )
         await self.memory.publish()
         await self.memory.recover_stock_observations()
@@ -369,7 +375,7 @@ class NativeRunner:
             if cancellation.cancelled or await self.store.paused(self.owner.scope_id):
                 return NativeRunOutcome("stopped")
             pinned = _retry_pin(pending)
-            selected = await self.route_selector.choose_route("main", pinned=pinned)
+            selected = await self.route_selector.choose_route(pinned=pinned)
             if cancellation.cancelled or await self.store.paused(self.owner.scope_id):
                 return NativeRunOutcome("stopped")
             if isinstance(selected, DeferredRoute):
@@ -396,14 +402,8 @@ class NativeRunner:
         cancellation: CancellationToken,
     ) -> NativeRunOutcome | DeferredRoute:
         definition = with_main_provider(self.definitions.main, selected.provider)
-        plan = self.definitions.plans["main"]
-        try:
-            pending_publication = await self.memory.pending_publication()
-            await self.memory.project_pending(pending_publication)
-            cutoff, source = await opening_memory_prefix(self.memory)
-        except MemoryError as error:
-            LOGGER.warning("memory preparation blocked: code=%s", error.code)
-            return NativeRunOutcome("blocked")
+        plan = self.definitions.plan
+        cutoff, source = await opening_memory_prefix(self.memory)
         if cancellation.cancelled:
             return NativeRunOutcome("stopped")
         as_of = datetime.now(UTC)
@@ -469,7 +469,7 @@ class NativeRunner:
         selected: SelectedRoute,
         definition: NativeDefinition,
         request: NativeRequest,
-        cutoff: int,
+        cutoff: int | None,
         cancellation: CancellationToken,
     ) -> NativeRunOutcome | DeferredRoute:
         session = self._session
@@ -509,15 +509,11 @@ class NativeRunner:
                 dispatcher = self.dispatcher_factory(native_inputs, journal)
                 dispatcher.on_effect_settled = self.notify_work
                 self._dispatchers.append(dispatcher)
-                if self.memory.jarvis_admitted:
-                    observations = StockObservationWriter(
-                        self.memory, str(self.owner.token), UUID(attempt_id)
-                    )
+                observations = StockObservationWriter(self.memory, UUID(attempt_id))
 
                 def stock_tool(event: AgentToolUse) -> None:
                     self.presence.stock(event)
-                    if observations is not None:
-                        observations.offer(event)
+                    observations.offer(event)
 
                 terminal = await run_native(
                     definition=definition,
@@ -1000,95 +996,112 @@ async def _settle_native_product(
 
 
 async def _recover_native_note_saves(
-    owner: JarvisOwner, memory: MemoryService, *, callbacks_pending: bool = True
+    owner: JarvisOwner, memory: MemoryService, after: str | None = None
+) -> str | None:
+    """Retry an interrupted lookup first unless it already had a full sweep."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + MEMORY_SAVE_NOTE_SPEC.limits.deadline_seconds
+    position = read_position.c.position
+    query = (
+        select(
+            position,
+            native_invocation.c.id,
+            native_invocation.c.frozen_contract,
+            native_invocation.c.proposal,
+        )
+        .select_from(native_invocation)
+        .join(native_attempt, native_attempt.c.id == native_invocation.c.attempt_id)
+        .join(read_position, original_read_position())
+        .where(
+            native_attempt.c.conversation_id == owner.scope_id,
+            or_(
+                native_attempt.c.fenced_at.is_not(None),
+                native_attempt.c.product_outcome.is_not(None),
+            ),
+            native_invocation.c.tool_id == "memory.save_note",
+            native_invocation.c.validation == "accepted",
+            or_(
+                read_position.c.state == "dispatched",
+                (read_position.c.state == "completed")
+                & native_invocation.c.reply_receipt.is_(None),
+            ),
+        )
+    )
+    if after is not None:
+        query = query.order_by(position <= after)
+    query = query.order_by(position)
+
+    completed = 0
+    current = after
+    try:
+        async with asyncio.timeout_at(deadline):
+            async with owner.database.connect() as connection:
+                rows = (await connection.execute(query)).mappings().all()
+            recorder = PostgresReadRecorder(owner.database)
+            for row in rows:
+                if loop.time() >= deadline:
+                    return after
+                current = row["position"]
+                await _reconcile_note_save(owner, memory, recorder, row, deadline)
+                after = current
+                completed += 1
+    except (TimeoutError, MemoryError) as exc:
+        if isinstance(exc, MemoryError) and exc.code != "unavailable":
+            raise
+        return current if completed == 0 else after
+    return None
+
+
+async def _reconcile_note_save(
+    owner: JarvisOwner,
+    memory: MemoryService,
+    recorder: PostgresReadRecorder,
+    row: RowMapping,
+    deadline: float,
 ) -> None:
-    """Link existing local note receipts after the old callback owner is fenced."""
-    async with owner.database.connect() as connection:
-        rows = (
-            (
-                await connection.execute(
-                    select(
-                        native_invocation.c.id,
-                        native_invocation.c.frozen_contract,
-                        native_invocation.c.proposal,
-                        read_position.c.position,
-                    )
-                    .select_from(native_invocation)
-                    .join(
-                        native_attempt,
-                        native_attempt.c.id == native_invocation.c.attempt_id,
-                    )
-                    .outerjoin(read_position, original_read_position())
-                    .where(
-                        native_attempt.c.conversation_id == owner.scope_id,
-                        native_attempt.c.fenced_at.is_not(None),
-                        native_invocation.c.tool_id == "memory.save_note",
-                        native_invocation.c.validation == "accepted",
-                        native_invocation.c.reply_receipt.is_(None),
-                    )
-                    .order_by(native_attempt.c.attempt_seq, native_invocation.c.ordinal)
-                )
+    """Reconcile a dead attempt without changing an observed callback reply."""
+    if row["frozen_contract"]["effect"] != "Write":
+        raise NativeDefect("local note recovery requires the original Write contract")
+    position = InvocationPosition(row["position"])
+    arguments = row["proposal"]["arguments"]
+    contract = {
+        "tool_id": "memory.save_note",
+        "tool_contract_revision": row["frozen_contract"]["tool_contract_revision"],
+        "policy_revision": row["frozen_contract"]["policy_revision"],
+        "plan_revision": row["frozen_contract"]["plan_revision"],
+        "input_digest": raw_input_digest(ParsedJson(arguments)),
+        "replay_policy": ReplayPolicy.ReDispatchable.value,
+    }
+    result = await recorder.recover_committed_note_save(
+        position=position,
+        arguments=arguments,
+        contract=contract,
+        memory=memory,
+        deadline=deadline,
+    )
+    if result is None:
+        return
+    receipt = completed_tool_result(result, HostRef(str(position)))
+    async with owner.database.begin() as connection:
+        await lock_conversation(connection, owner.scope_id)
+        await connection.execute(
+            update(native_invocation)
+            .where(
+                native_invocation.c.id == row["id"],
+                native_invocation.c.reply_receipt.is_(None),
             )
-            .mappings()
-            .all()
+            .values(
+                read_position=str(position),
+                reply_receipt={
+                    "type": "tool_result_ref",
+                    "result_ref": str(position),
+                    "host_ref": str(position),
+                    "wire_text": receipt.model_text,
+                    "success": result["type"] == "Success",
+                },
+                reply_recorded_at=datetime.now(UTC),
+            )
         )
-    recorder = PostgresReadRecorder(owner.database)
-    for row in rows:
-        if row["frozen_contract"]["effect"] != "Write":
-            raise NativeDefect(
-                "local note recovery requires the original Write contract"
-            )
-        position = InvocationPosition("native-invocation:" + str(row["id"]))
-        arguments = row["proposal"]["arguments"]
-        contract = {
-            "tool_id": "memory.save_note",
-            "tool_contract_revision": row["frozen_contract"]["tool_contract_revision"],
-            "policy_revision": row["frozen_contract"]["policy_revision"],
-            "plan_revision": row["frozen_contract"]["plan_revision"],
-            "input_digest": raw_input_digest(ParsedJson(arguments)),
-            "replay_policy": ReplayPolicy.ReDispatchable.value,
-        }
-        # An in-flight callback can occupy its original position after this scan.
-        if row["position"] is None and not callbacks_pending:
-            continue
-        result = await recorder.recover_committed_note_save(
-            position=position, arguments=arguments, contract=contract, memory=memory
-        )
-        if result is None:
-            continue
-        receipt = completed_tool_result(result, HostRef(str(position)))
-        async with owner.database.begin() as connection:
-            await lock_conversation(connection, owner.scope_id)
-            current = (
-                (
-                    await connection.execute(
-                        select(native_invocation)
-                        .where(native_invocation.c.id == row["id"])
-                        .with_for_update()
-                    )
-                )
-                .mappings()
-                .one()
-            )
-            if current["reply_receipt"] is not None:
-                if current["read_position"] != str(position):
-                    raise NativeDefect("local note receipt lost its original position")
-                continue
-            await connection.execute(
-                update(native_invocation)
-                .where(native_invocation.c.id == row["id"])
-                .values(
-                    read_position=str(position),
-                    reply_receipt={
-                        "type": "tool_result_ref",
-                        "result_ref": str(position),
-                        "host_ref": str(position),
-                        "wire_text": receipt.model_text,
-                        "success": result["type"] == "Success",
-                    },
-                    reply_recorded_at=datetime.now(UTC),
-                )
-            )
 
 
 def _uuid_array(ids: Iterable[UUID]):

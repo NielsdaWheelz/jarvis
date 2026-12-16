@@ -26,7 +26,6 @@ from provider_runtime.agent_runtime import (
     AgentRuntimeError,
 )
 from sqlalchemy import RowMapping, text
-from universal_memory import MemoryStore
 
 from jarvis._atomic_json import read_private_json
 from jarvis.actions import ActionStore
@@ -48,7 +47,6 @@ from jarvis.config import ConfigurationError, StartupDefect
 from jarvis.connectors import GoogleTokenManager
 from jarvis.db import (
     APPLICATION_SCHEMA_REVISION,
-    ASSISTANT_MEMORY_READS,
     create_engine,
 )
 from jarvis.definitions import RoleDefinitions, build_definitions
@@ -68,13 +66,10 @@ from jarvis.kernel import (
     main_provider_configuration,
     resolve_neon_provider,
     resolve_paid_provider,
-    resolve_role_providers,
+    resolve_personal_provider,
 )
 from jarvis.mail_editor import MailEditor
-from jarvis.memory_config import MemoryConfig
-from jarvis.memory_rpc import MemoryRPC
 from jarvis.memory_service import MemoryService
-from jarvis.memory_workers import MemoryWorker
 from jarvis.messages import MessageStore
 from jarvis.native_cutover import (
     cutover_native,
@@ -125,7 +120,6 @@ from jarvis.tool_composition import (
     build_tool_composition,
     google_tokens,
 )
-from jarvis.tool_results import memory_result_size, memory_view_size
 from jarvis.work import WorkStore
 from jarvis.workspace_enrollment import enroll_workspace
 from jarvis.workspace_grants import identify_workspace_grant, observe_workspace_grant
@@ -143,31 +137,22 @@ HOME_SOCKET_GROUP = "jarvis-home"
 
 @asynccontextmanager
 async def _memory_service(
-    settings: Settings,
-    config: MemoryConfig,
-    database: OwnedDatabase,
+    settings: Settings, database: OwnedDatabase
 ) -> AsyncIterator[MemoryService]:
-    async with settings.open_engine(memory_reads=ASSISTANT_MEMORY_READS) as reads:
-        async with httpx.AsyncClient(
-            transport=httpx.AsyncHTTPTransport(uds=str(settings.memory_socket_path)),
-            base_url="http://memory",
-            trust_env=False,
-            follow_redirects=False,
-            # One provider embedding (45s) plus bounded read-pool work.
-            timeout=60.0,
-        ) as http:
-            yield MemoryService(
-                library=MemoryStore(
-                    reads, result_size=memory_result_size, view_size=memory_view_size
-                ),
-                database=database,
-                owner_available=database.check_available,
-                remote=MemoryRPC(http),
-                admitted_lanes=config.admitted_lanes,
-                nexus_admitted_owner=config.nexus_admitted_owner,
-                owner_scope=settings.owner_scope,
-                owner_archive_key=settings.owner_archive_key,
-            )
+    async with httpx.AsyncClient(
+        transport=httpx.AsyncHTTPTransport(
+            uds="/run/memory/jarvis/sock", trust_env=False
+        ),
+        base_url="http://memory.local",
+        trust_env=False,
+        timeout=20.0,
+    ) as client:
+        yield MemoryService(
+            client=client,
+            database=database,
+            owner_scope=settings.owner_scope,
+            owner_archive_key=settings.owner_archive_key,
+        )
 
 
 def _private_directory(path: Path, name: str) -> None:
@@ -388,11 +373,9 @@ async def _compose_main(
     qualify_neon: bool = False,
     editor_stamp: DraftEditorStamp | None = None,
 ) -> tuple[ToolComposition, RoleDefinitions, AgentController]:
-    """Compose the release's tools and role plans from the live codex catalog."""
+    """Compose the release's tools and main plan from the live codex catalog."""
 
-    providers = await resolve_role_providers(
-        agent_runtime, host.personal.key, "main", "compactor"
-    )
+    provider = await resolve_personal_provider(agent_runtime)
     if qualify_neon and host.google_neon.socket.is_socket():
         await resolve_neon_provider(agent_runtime)
     attachments = AttachmentStore(
@@ -430,9 +413,8 @@ async def _compose_main(
     definitions = build_definitions(
         catalog=composition.catalog,
         main_provider=main_provider_configuration(
-            providers["main"], notes_repository=host.notes_repository
+            provider, notes_repository=host.notes_repository
         ),
-        compactor_provider=providers["compactor"],
         owner_timezone=settings.owner_timezone,
     )
     return composition, definitions, agents
@@ -461,12 +443,9 @@ async def _serve(
     _validate_runtime_layout(settings, host)
     require_native_files(settings.runtime_state_directory)
     async with settings.open_engine() as engine:
-        config = MemoryConfig.load(settings.memory_config_path)
         agent_runtime = None
         kernel_runtime = None
-        async with deployment_ownership(
-            engine, memory_admitted=config.jarvis_admitted
-        ) as database:
+        async with deployment_ownership(engine, memory_admitted=True) as database:
             try:
                 store = MessageStore(database)
                 owner = JarvisOwner(
@@ -497,7 +476,7 @@ async def _serve(
                         httpx.AsyncClient(trust_env=False, follow_redirects=False)
                     )
                     memory = await clients.enter_async_context(
-                        _memory_service(settings, config, database)
+                        _memory_service(settings, database)
                     )
                     tokens = google_tokens(settings, google_oauth_http)
                     await observe_workspace_grant(database, tokens.enrollment())
@@ -607,14 +586,6 @@ async def _serve(
                         ),
                     )
 
-                    compactor = MemoryWorker(
-                        definitions=definitions.compactor,
-                        plan=definitions.plans["compactor"],
-                        owner=owner,
-                        provider=kernel_runtime.provider,
-                        memory=memory,
-                        routes=routes,
-                    )
                     delivery = FcmSender(fcm_http, settings.fcm_project)
                     phone = PhoneSlot(
                         PHONE_DIRECTORY / "slot.json",
@@ -627,7 +598,7 @@ async def _serve(
                         library=composition.library,
                         attachments=composition.attachments,
                         mail_files=composition.mail_files,
-                        plan=definitions.plans["main"],
+                        plan=definitions.plan,
                         source_conversation_id=settings.owner_scope,
                         delegation_changed=agents.delegations.notify_changed,
                         presence=presence,
@@ -698,9 +669,7 @@ async def _serve(
                         delivery=delivery,
                         phone=phone,
                         runner=runner,
-                        background=compactor.run_one,
-                        memory=memory,
-                        action_plan=definitions.plans["main"],
+                        action_plan=definitions.plan,
                         action_recovery=action_recovery,
                         delegations=agents.delegations,
                         dispatch_lane=dispatch_lane,
@@ -734,7 +703,7 @@ async def _serve(
                         scope=settings.owner_scope,
                         owner_timezone=settings.owner_timezone,
                         work=work,
-                        memory=memory.library,
+                        memory=memory,
                         attachments=composition.attachments,
                         submit=service.submit,
                         pages=DEFAULT_EXPORT,
@@ -989,7 +958,6 @@ async def check_activation(
                     )
                     if authority is not None:
                         _validate_runtime_layout(settings, selected_host)
-                    config = MemoryConfig.load(settings.memory_config_path)
                     agent_runtime = build_agent_runtime(
                         provider_state_root=settings.runtime_state_directory,
                         codex_endpoints=selected_host.endpoints,
@@ -998,7 +966,7 @@ async def check_activation(
                     )
                     resources.push_async_callback(agent_runtime.close)
                     memory = await resources.enter_async_context(
-                        _memory_service(settings, config, database)
+                        _memory_service(settings, database)
                     )
 
                     composition, definitions, _ = await _compose_main(
@@ -1064,7 +1032,7 @@ async def check_activation(
                     work.control,
                     await action_activation_verdicts(
                         actions,
-                        definitions.plans["main"],
+                        definitions.plan,
                         source_conversation_id=source_scope,
                         cleared_old_mail=cleared_old_mail,
                         authority=authority,

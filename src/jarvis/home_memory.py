@@ -5,8 +5,9 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi.responses import HTMLResponse
-from universal_memory import MemoryError, MemoryStore
-from universal_memory.types import (
+
+from jarvis.memory_contract import (
+    MemoryError,
     Missing,
     OpenInput,
     OpenPage,
@@ -14,6 +15,7 @@ from universal_memory.types import (
     RecordReference,
     Store,
 )
+from jarvis.memory_service import MemoryService
 
 
 def _record(record: Record) -> str:
@@ -92,25 +94,27 @@ def _record(record: Record) -> str:
 
 
 async def _open(
-    memory: MemoryStore, ref: RecordReference, event: bool, cursor: str | None
+    memory: MemoryService, ref: RecordReference, event: bool, cursor: str | None
 ) -> OpenPage:
     if not event:
         if cursor is not None:
             raise MemoryError("invalid_input")
-        return await memory.open(OpenInput(identities=(ref,)))
+        return await memory.open(OpenInput(identities=(ref,)), cutoff=None)
 
     if ref.store != "source_record":
         raise MemoryError("not_found")
-    window = (await memory.open(OpenInput(around=ref))).window
+    window = (await memory.open(OpenInput(around=ref), cutoff=None)).window
     if window is not None:
         for row in window.records:
             if row.ref == ref and row.full_event is not None:
-                return await memory.open(OpenInput(event=row.full_event, cursor=cursor))
+                return await memory.open(
+                    OpenInput(event=row.full_event, cursor=cursor), cutoff=None
+                )
     raise MemoryError("not_found")
 
 
 async def memory_page(
-    memory: MemoryStore | None,
+    memory: MemoryService | None,
     store: Store,
     identifier: UUID,
     *,
@@ -125,6 +129,10 @@ async def memory_page(
             raise MemoryError("unavailable")
         ref = RecordReference(store=store, id=identifier)
         page = await _open(memory, ref, event, cursor)
+        if any(
+            isinstance(row, Missing) and row.error == "retired" for row in page.records
+        ):
+            raise MemoryError("retired")
         records = [row for row in page.records if not isinstance(row, Missing)]
         if not records or (
             not event and (len(records) != 1 or records[0].reference != ref)
@@ -144,6 +152,8 @@ async def memory_page(
     except MemoryError as exc:
         if exc.code == "unavailable":
             status = 503
+        elif exc.code == "retired":
+            title, status = "memory record retired", 409
         elif exc.code == "stale_view":
             status = 409
         elif exc.code == "invalid_input":

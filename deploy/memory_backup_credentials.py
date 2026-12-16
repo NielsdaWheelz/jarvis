@@ -1,6 +1,7 @@
-"""Grant and verify backup-only PostgreSQL access under both stopped writer locks."""
+"""Provision backup-only PostgreSQL access under the Jarvis deployment lock."""
 
 import asyncio
+import grp
 import os
 import pwd
 import re
@@ -11,7 +12,7 @@ import sys
 
 from memory_backup_hba import scope_backup_hba
 from memory_backup_storage import MANIFEST_LIMIT, producer_settings
-from memory_credentials import ETC, publish, require_initialized_schema, service_account
+from memory_credentials import ETC, publish, require_initialized_schema
 from memory_snapshot import (
     LO_GRANTS_SQL,
     POSTGRES_BIN,
@@ -23,7 +24,7 @@ from memory_snapshot import (
 from sqlalchemy.engine import make_url
 
 from jarvis.db import create_engine, normalize_database_url
-from jarvis.ownership import maintenance_ownership
+from jarvis.ownership import deployment_ownership
 
 ROLE = "jarvis_backup"
 USER = "jarvis-backup"
@@ -56,7 +57,30 @@ def role_psql(statement):
 
 
 def os_identity():
-    group, user = service_account(USER)
+    try:
+        group = grp.getgrnam(USER)
+    except KeyError:
+        subprocess.run(["groupadd", "--system", USER], check=True)
+        group = grp.getgrnam(USER)
+    try:
+        user = pwd.getpwnam(USER)
+    except KeyError:
+        subprocess.run(
+            [
+                "useradd",
+                "--system",
+                "--gid",
+                USER,
+                "--home-dir",
+                "/nonexistent",
+                "--no-create-home",
+                "--shell",
+                "/usr/sbin/nologin",
+                USER,
+            ],
+            check=True,
+        )
+        user = pwd.getpwnam(USER)
     members = {
         entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == group.gr_gid
     }
@@ -218,7 +242,7 @@ async def install(raw):
     producer_settings(raw)
     engine = create_engine(str(conn.render_as_string(hide_password=False)))
     try:
-        async with maintenance_ownership(engine) as owner:
+        async with deployment_ownership(engine) as owner:
             await require_initialized_schema(owner)
             async with owner.connect() as connection:
                 await database_inventory(connection)

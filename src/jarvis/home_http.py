@@ -22,9 +22,6 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
-from universal_memory import MemoryStore
-from universal_memory.policy import CURSOR_CHARACTERS
-from universal_memory.types import Store
 
 from jarvis._stream import read_body
 from jarvis.antigravity_personal import PermissionChoiceConflict, Permissions
@@ -57,6 +54,8 @@ from jarvis.home_uploads import attachment_response, read_submission
 from jarvis.mail_editor import MailEditor
 from jarvis.mail_editor_http import build_mail_editor_router
 from jarvis.mcp_callbacks import McpCallbacks
+from jarvis.memory_contract import CURSOR_CHARACTERS, Store
+from jarvis.memory_service import MemoryService
 from jarvis.messages import (
     IngressUnavailable,
     OwnerControl,
@@ -162,7 +161,7 @@ def create_home_app(
     pages: Path,
     phone: PhoneSlot,
     presence: Presence,
-    memory: MemoryStore | None = None,
+    memory: MemoryService | None = None,
     drive_reader: DriveReader | None = None,
     mail_editor: MailEditor | None = None,
     source_enrollment: Callable[[], WorkspaceEnrollment | None] | None = None,

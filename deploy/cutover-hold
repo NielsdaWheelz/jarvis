@@ -9,7 +9,6 @@ import os
 import pwd
 import re
 import shutil
-import socket
 import stat
 import subprocess
 import sys
@@ -27,14 +26,13 @@ AGENT_CLIENT = Path("/usr/local/libexec/skidbladnir")
 AGENT_STATE = Path("/run/jarvis-skid-state")
 LEGACY_HOLD = SYSTEMD / "jarvis-cutover.hold"
 ASSISTANT = "jarvis.service"
-MEMORY = "jarvis-memory.service"
 NATIVE_HOSTS = tuple(
     Path(__file__).with_name("native-host-units").read_text().splitlines()
 )
 NATIVE = NATIVE_HOSTS[0]
 BACKUP = "jarvis-backup.service"
-UNITS = (ASSISTANT, MEMORY, NATIVE, BACKUP)
-OPERATIONS = ("release", "private-state", "memory-config", "backup", "backup-reader")
+UNITS = (ASSISTANT, NATIVE, BACKUP)
+OPERATIONS = ("release", "private-state", "backup", "backup-reader")
 
 
 def require(condition, message):
@@ -420,11 +418,6 @@ def begin(binding, *, idle_check=None):
             parent == previous_binding["id"],
             f"deployment hold exists for {previous_binding['id']}",
         )
-        if binding["operation"] == "memory-config":
-            require(
-                previous_binding["operation"] == "memory-config",
-                "memory configuration can only repair a memory configuration hold",
-            )
         require(
             set(previous_binding["units"]) <= set(units),
             "repair must cover all units in the existing deployment hold",
@@ -663,7 +656,7 @@ def startup_result(unit):
 def verify_serving(units, expected):
     deadline = time.monotonic() + 300
     for unit in units:
-        if unit not in {ASSISTANT, MEMORY, NATIVE}:
+        if unit not in {ASSISTANT, NATIVE}:
             continue
         while True:
             info = properties(unit)
@@ -686,35 +679,30 @@ def verify_serving(units, expected):
                     "contained native host has no private socket",
                 )
                 break
-            if unit == ASSISTANT:
-                ready = (
-                    subprocess.run(
-                        [
-                            "runuser",
-                            "-u",
-                            "jarvis-tunnel",
-                            "--",
-                            "curl",
-                            "--silent",
-                            "--fail",
-                            "--max-time",
-                            "2",
-                            "--noproxy",
-                            "*",
-                            "--unix-socket",
-                            "/run/jarvis-home/http.sock",
-                            "http://jarvis.nielseriknandal.com/api/presence",
-                        ],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                    ).returncode
-                    == 0
-                )
-            else:
-                ready = socket_ready(
-                    "/run/jarvis-memory/internal.sock", "jarvis-memory", "jarvis-memory"
-                )
+            ready = (
+                subprocess.run(
+                    [
+                        "runuser",
+                        "-u",
+                        "jarvis-tunnel",
+                        "--",
+                        "curl",
+                        "--silent",
+                        "--fail",
+                        "--max-time",
+                        "2",
+                        "--noproxy",
+                        "*",
+                        "--unix-socket",
+                        "/run/jarvis-home/http.sock",
+                        "http://jarvis.nielseriknandal.com/api/presence",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                ).returncode
+                == 0
+            )
             if ready:
                 # Type=simple can publish its PID before executing or changing cwd.
                 running = properties(unit)
@@ -727,34 +715,17 @@ def verify_serving(units, expected):
                     == RELEASES / expected,
                     f"{unit} is not serving from the selected release",
                 )
-                if unit == ASSISTANT:
-                    require(
-                        socket_ready(
-                            "/run/jarvis-home/http.sock", "jarvis", "jarvis-home"
-                        ),
-                        "private web socket ownership or mode is wrong",
-                    )
+                home = Path("/run/jarvis-home/http.sock").stat()
+                require(
+                    stat.S_ISSOCK(home.st_mode)
+                    and stat.S_IMODE(home.st_mode) == 0o660
+                    and home.st_uid == pwd.getpwnam("jarvis").pw_uid
+                    and home.st_gid == grp.getgrnam("jarvis-home").gr_gid,
+                    "private web socket ownership or mode is wrong",
+                )
                 break
             require(time.monotonic() < deadline, f"{unit} did not become ready")
             time.sleep(1)
-
-
-def socket_ready(path, user, group):
-    try:
-        metadata = Path(path).stat()
-        if not (
-            stat.S_ISSOCK(metadata.st_mode)
-            and stat.S_IMODE(metadata.st_mode) == 0o660
-            and metadata.st_uid == pwd.getpwnam(user).pw_uid
-            and metadata.st_gid == grp.getgrnam(group).gr_gid
-        ):
-            return False
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(1)
-            connection.connect(path)
-    except (FileNotFoundError, ConnectionRefusedError, TimeoutError):
-        return False
-    return True
 
 
 def start(change):
@@ -821,7 +792,7 @@ def ensure_serving(change, state, finished, receipt, expected):
                 not failed or observed == result["stopped_units"][unit],
                 f"{unit} failed after stopped checks",
             )
-        for unit in (NATIVE, MEMORY, ASSISTANT):
+        for unit in (NATIVE, ASSISTANT):
             if unit in intended:
                 handle_systemd("start", unit)
         verify_serving(intended, expected)
@@ -866,7 +837,7 @@ def inspect_database(idle, online):
     from sqlalchemy.exc import SQLAlchemyError
 
     from jarvis.db import normalize_database_url
-    from jarvis.ownership import DEPLOYMENT_LOCK_KEY, MEMORY_LOCK_KEY
+    from jarvis.ownership import DEPLOYMENT_LOCK_KEY
 
     engine = create_engine(
         normalize_database_url(os.environ["JARVIS_MIGRATION_DATABASE_URL"])
@@ -877,14 +848,13 @@ def inspect_database(idle, online):
             with engine.begin() as connection:
                 if not idle:
                     if not online:
-                        for key in (DEPLOYMENT_LOCK_KEY, MEMORY_LOCK_KEY):
-                            require(
-                                connection.scalar(
-                                    text("SELECT pg_try_advisory_xact_lock(:key)"),
-                                    {"key": key},
-                                ),
-                                "a writer still owns the database",
-                            )
+                        require(
+                            connection.scalar(
+                                text("SELECT pg_try_advisory_xact_lock(:key)"),
+                                {"key": DEPLOYMENT_LOCK_KEY},
+                            ),
+                            "a writer still owns the database",
+                        )
                     print(
                         connection.scalar(
                             text("SELECT version_num FROM alembic_version")

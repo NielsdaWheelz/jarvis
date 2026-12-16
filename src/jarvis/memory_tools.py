@@ -1,8 +1,6 @@
-"""Jarvis memory bindings; shared declarations belong to universal_memory.tools."""
+"""Bindings for the main plan's memory tools."""
 
-from __future__ import annotations
-
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from llm_tools import (
     Available,
@@ -14,54 +12,32 @@ from llm_tools import (
     ToolBinding,
     ToolFamily,
 )
-from universal_memory.policy import (
-    EMBEDDING_DIMENSIONS,
-    FUSION_K,
-    RECENT_BYTES,
-    RESULT_BYTES,
-    SEARCH_CANDIDATES,
-    VIEW_PAGE_BYTES,
-    MemoryError,
-)
-from universal_memory.tools import (
-    MEMORY_DATE_SPEC,
-    MEMORY_OPEN_SPEC,
+
+from jarvis.memory_contract import (
     MEMORY_READ_SPECS,
     MEMORY_SAVE_NOTE_SPEC,
-    MEMORY_SEARCH_SPEC,
-    MEMORY_VIEW_SPEC,
-    MEMORY_ZOOM_SPEC,
+    MemoryError,
     MemoryToolFailure,
+    NoteReceipt,
     SaveNoteInput,
 )
-from universal_memory.types import NoteReceipt, SearchInput
-
-if TYPE_CHECKING:
-    from jarvis.memory_service import MemoryReadInput, MemoryReadResult, MemoryService
+from jarvis.memory_service import MemoryReadInput, MemoryReadResult, MemoryService
 
 
 def memory_family(service: MemoryService) -> ToolFamily:
-    # Composition runs after role/settings imports; declarations need no clients.
-    from jarvis.memory_rpc import MemoryServiceError
-    from jarvis.settings import EMBEDDING_MODEL
-
     async def read(
         value: MemoryReadInput, context: ExecutionContext
     ) -> HandlerSuccess[MemoryReadResult]:
-        if not context.scope.startswith("memory-through:"):
-            raise RuntimeError("memory reads require a frozen host cutoff")
-        cutoff = int(context.scope.removeprefix("memory-through:"))
         try:
+            if context.scope == "memory-unavailable":
+                raise MemoryError("unavailable")
+            cutoff = int(context.scope.removeprefix("memory-through:"))
             result = await service.read(value, cutoff=cutoff)
         except MemoryError as exc:
-            attempts = exc.actual_attempts if isinstance(exc, MemoryServiceError) else 0
             raise DeclaredToolFailure(
-                MemoryToolFailure.model_validate({"code": exc.code}),
-                actual_attempts=attempts,
+                MemoryToolFailure.model_validate({"code": exc.code}), actual_attempts=0
             ) from None
-        return HandlerSuccess(
-            result, actual_attempts=1 if isinstance(value, SearchInput) else 0
-        )
+        return HandlerSuccess(result, actual_attempts=0)
 
     async def save(
         value: SaveNoteInput, context: ExecutionContext
@@ -73,58 +49,23 @@ def memory_family(service: MemoryService) -> ToolFamily:
         try:
             receipt = await service.save_main_note(value.text, str(context.position))
         except MemoryError as exc:
+            if exc.code == "unavailable":
+                raise
             raise DeclaredToolFailure(
                 MemoryToolFailure.model_validate({"code": exc.code}), actual_attempts=0
             ) from None
         return HandlerSuccess(receipt, actual_attempts=0)
 
-    policy = {
-        "authority": "historical-evidence-only",
-        "cutoff": "immutable-run-scope",
-        "stores": ("source_record", "memory_log", "memory_summary"),
-        "max_output_bytes": RESULT_BYTES,
-        "paging": "complete-source-content-and-lineage",
-    }
-    revisions = {
-        MEMORY_VIEW_SPEC.id: 8,
-        MEMORY_OPEN_SPEC.id: 7,
-        MEMORY_ZOOM_SPEC.id: 6,
-        MEMORY_DATE_SPEC.id: 4,
-        MEMORY_SEARCH_SPEC.id: 5,
-    }
     bindings: list[ToolBinding[Any, Any, Any]] = [
         ToolBinding(
             spec=spec,
             execute=Available(read),
-            replay_policy=ReplayPolicy.BilledOnce
-            if spec is MEMORY_SEARCH_SPEC
-            else ReplayPolicy.ReDispatchable,
-            implementation_revision=(
-                f"jarvis-{str(spec.id).replace('.', '-')}-v{revisions.get(spec.id, 3)}"
-            ),
-            policy_epoch=PolicyEpoch("jarvis-universal-memory-v1"),
+            replay_policy=ReplayPolicy.ReDispatchable,
+            implementation_revision="jarvis-memory-read-v1",
+            policy_epoch=PolicyEpoch("jarvis-memory-client-v1"),
             policy_inputs={
-                **policy,
-                **(
-                    {"view_page_bytes": VIEW_PAGE_BYTES, "recent_bytes": RECENT_BYTES}
-                    if spec is MEMORY_VIEW_SPEC
-                    else {}
-                ),
-                **(
-                    {
-                        "lexical": "english-and-simple-stemmed-keywords",
-                        "semantic": "exact-cosine-vector-scan",
-                        "fusion": {"method": "equal-weight-rrf", "k": FUSION_K},
-                        "candidate_pool": SEARCH_CANDIDATES,
-                        "embedding_failure": "typed-unavailable",
-                        "owner_connection": "live-before-embedding",
-                        "embedding_model": EMBEDDING_MODEL,
-                        "embedding_dimensions": EMBEDDING_DIMENSIONS,
-                        "external_attempts": 1,
-                    }
-                    if spec is MEMORY_SEARCH_SPEC
-                    else {}
-                ),
+                "authority": "historical-evidence-only",
+                "cutoff": "immutable-run-scope",
             },
         )
         for spec in MEMORY_READ_SPECS
@@ -134,13 +75,11 @@ def memory_family(service: MemoryService) -> ToolFamily:
             spec=MEMORY_SAVE_NOTE_SPEC,
             execute=Available(save),
             replay_policy=ReplayPolicy.ReDispatchable,
-            implementation_revision="jarvis-memory-save-note-v2",
-            policy_epoch=PolicyEpoch("jarvis-universal-memory-v1"),
+            implementation_revision="jarvis-memory-save-note-v3",
+            policy_epoch=PolicyEpoch("jarvis-memory-client-v1"),
             policy_inputs={
-                "authority": "admitted-jarvis-note-only",
                 "identity": "native-invocation-position",
-                "recovery": "exact-owned-transaction-note-receipt",
-                "external_attempts": 0,
+                "recovery": "submission-id-and-text-sha256",
             },
         )
     )

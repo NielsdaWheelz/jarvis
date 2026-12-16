@@ -154,9 +154,7 @@ if [[ "$change" != bootstrap ]]; then
     printf 'remove the retired JARVIS_CODEX_PROFILE_KEY under stopped custody before publication\n' >&2
     exit 1
   fi
-
-fi
-if [[ "$change" == bootstrap ]]; then
+else
   # This installer owns only the dedicated production distribution, never an account's CLI.
   stock_version=0.171.0
   stock_dir="/opt/jarvis-codex/$stock_version"
@@ -171,6 +169,11 @@ if [[ "$change" == bootstrap ]]; then
       sudo -n systemctl stop "$unit"
     fi
   done
+fi
+# Stopping the incumbent removes its RuntimeDirectory on the first upgrade.
+sudo -n install -m 0644 -o root -g root "$remote/jarvis-contained.conf" /etc/tmpfiles.d/jarvis-contained.conf
+sudo -n systemd-tmpfiles --create /etc/tmpfiles.d/jarvis-contained.conf
+if [[ "$change" == bootstrap ]]; then
   # Keep the vendor layout so stock locates its sandbox, tools and companion.
   executables=(bin/codex bin/codex-code-mode-host codex-resources/bwrap codex-path/rg)
   cat >"$remote/stock.sha256" <<'SUMS'

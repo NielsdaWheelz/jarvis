@@ -64,31 +64,11 @@ def bootstrap_schema(connection):
     if revision != APPLICATION_SCHEMA_REVISION:
         raise RuntimeError("bootstrap requires the current release schema")
     # A retry before owner initialization can republish the staged credentials.
-    # Only the schema revision, memory singleton and Jarvis lane are seeded.
     unseeded = " UNION ALL ".join(
-        f"SELECT FROM {table}"
-        for table in TABLE_KEYS
-        if table not in {"alembic_version", "memory_state", "memory_lane"}
+        f"SELECT FROM {table}" for table in TABLE_KEYS if table != "alembic_version"
     )
-    initial = connection.scalar(
-        text("""
-        SELECT EXISTS (SELECT FROM memory_state WHERE id = 1 AND leaf_count = 0
-            AND view_through = 0 AND main_parts = '[]' AND compact_parts = '[]'
-            AND NOT main_shrinking AND NOT compact_shrinking
-            AND compaction_error IS NULL
-            AND dream_through = 0 AND last_nightly_attempt_at IS NULL)
-    """)
-    )
-    if connection.scalar(text(f"SELECT EXISTS ({unseeded})")) or not initial:
+    if connection.scalar(text(f"SELECT EXISTS ({unseeded})")):
         raise RuntimeError("bootstrap requires an uninitialized database")
-    lanes = connection.execute(
-        text("""
-        SELECT machine, account, provider, activated_at = last_inventory_at
-            FROM memory_lane
-    """)
-    ).all()
-    if lanes != [("devbox", "jarvis", "jarvis", True)]:
-        raise RuntimeError("unexpected bootstrap memory lane")
 
 
 async def install_staged(stage, operation):

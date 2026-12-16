@@ -153,6 +153,7 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
         runner = NativeRunner(
             store=self.store,
             opening_reads=self.database,
+            busy_fd=self.enterContext(tempfile.TemporaryFile()).fileno(),
             owner=owner,
             kernel_runtime=None,
             route_selector=None,

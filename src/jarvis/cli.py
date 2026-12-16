@@ -432,6 +432,16 @@ async def serve(settings: Settings, host: CodexHostConfig) -> None:
         raise
 
 
+@contextmanager
+def _busy_lock(parent: Path) -> Iterator[int]:
+    fd = os.open(parent / "busy.lock", os.O_RDWR | os.O_CREAT, 0o640)
+    try:
+        os.fchmod(fd, 0o640)
+        yield fd
+    finally:
+        os.close(fd)
+
+
 async def _serve(
     settings: Settings, host: CodexHostConfig, shutdown: asyncio.Event
 ) -> None:
@@ -569,9 +579,11 @@ async def _serve(
                     await composition.mail_files.sweep(
                         await actions.active_mail_stages()
                     )
+                    cognition = Path(host.cognition_cwd_parent)
+                    busy_fd = clients.enter_context(_busy_lock(cognition))
                     kernel_runtime = build_kernel_runtime(
                         runtime=agent_runtime,
-                        shared_cwd_parent=Path(host.cognition_cwd_parent),
+                        shared_cwd_parent=cognition,
                     )
                     from provider_runtime.agent_runtime.neon_control import NeonControl
 
@@ -616,6 +628,7 @@ async def _serve(
                     runner = NativeRunner(
                         store=store,
                         opening_reads=engine,
+                        busy_fd=busy_fd,
                         owner=owner,
                         kernel_runtime=kernel_runtime,
                         route_selector=routes,

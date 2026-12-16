@@ -36,7 +36,7 @@ from jarvis.database_config import (
     normalize_database_url as normalize_database_url,
 )
 
-APPLICATION_SCHEMA_REVISION = "0043"
+APPLICATION_SCHEMA_REVISION = "0044"
 
 metadata = MetaData()
 

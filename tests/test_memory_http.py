@@ -1,29 +1,59 @@
 """Exercise the production client and owner journal over HTTP on Unix sockets."""
 
 import asyncio
+import fcntl
 import json
+import os
 import socket
+import stat
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import anyio
 import httpx
-from llm_agent_kernel import CancellationToken
-from llm_tools import ReplayPolicy, RunBudgetState, render_prompt
+from llm_agent_kernel import (
+    AgentRole,
+    CancellationToken,
+    InputId,
+    NativeDefinition,
+    NativeRequestFit,
+    NoNewInput,
+    ProviderConfiguration,
+    ProviderSessionLease,
+)
+from llm_tools import (
+    CapabilityProfile,
+    Native,
+    ProfileId,
+    PromptSections,
+    ReplayPolicy,
+    RunBudgetState,
+    ToolCatalog,
+    ToolPlan,
+    render_prompt,
+)
 from provider_runtime.agent_runtime import (
+    AgentAttempt,
+    AgentCloseResult,
+    AgentSubmissionRejected,
     AgentToolUse,
+    AgentTurn,
+    CredentialRef,
     StockToolObservation,
+    TextAgentOutput,
     freeze_json_value,
 )
 from sqlalchemy import create_engine, select
 
 from jarvis.admission import JarvisOwner
 from jarvis.antigravity_personal import ChatTurn
-from jarvis.cli import _memory_service
+from jarvis.cli import _busy_lock, _memory_service
 from jarvis.db import (
     agy_chat_turn,
     agy_session_binding,
@@ -33,7 +63,9 @@ from jarvis.db import (
     native_invocation,
     read_position,
 )
+from jarvis.definitions import MAIN_TOOL_LIMITS, RoleDefinitions, load_session_manifest
 from jarvis.home_memory import memory_page
+from jarvis.kernel import DeferredRoute, SelectedRoute, resolve_paid_provider
 from jarvis.memory_contract import (
     MEMORY_SAVE_NOTE_SPEC,
     MEMORY_SEARCH_SPEC,
@@ -49,12 +81,162 @@ from jarvis.memory_contract import (
 from jarvis.memory_publication import BODY_BYTES, EVENT_BYTES, encoded_size
 from jarvis.native_journal import dispatch_reply
 from jarvis.native_runtime import NativeRunner, opening_memory_prefix
+from jarvis.native_settlement import ProductSettlement
 from jarvis.ownership import OwnedDatabase
 from jarvis.read_dispatch import ReadToolDispatcher
 from jarvis.read_positions import PostgresReadRecorder
 from jarvis.service import JarvisService
 from jarvis.stock_observations import StockObservationWriter, stock_observation_events
 from tests.capture_retry import Archive, exercise_notes, journal_for, propose
+
+
+class ForegroundTurnTests(unittest.IsolatedAsyncioTestCase):
+    def native_runner(self, fd, provider, personal):
+        catalog = ToolCatalog.compose(())
+        profile = CapabilityProfile(ProfileId("main"), (), MAIN_TOOL_LIMITS).freeze(
+            catalog
+        )
+        main = NativeDefinition(
+            personal,
+            AgentRole("main", PromptSections(())),
+            TextAgentOutput(),
+            profile,
+            "test",
+        )
+        plan = ToolPlan(profile.id, Native()).freeze(catalog, profile)
+        owner = JarvisOwner(None, "1")
+        owner.require_current = AsyncMock()
+        memory = AsyncMock()
+        memory.turn_view.return_value = None
+
+        # Stub the database boundaries so the kernel reaches the provider's submit.
+        event = SimpleNamespace(input_id=InputId(str(uuid4())))
+        opening = event, PromptSections(()), NativeRequestFit(1, 1)
+        journal = AsyncMock()
+        journal.recover.return_value = None
+        journal.close_neon.return_value = None
+        self.enterContext(
+            patch.multiple(
+                "jarvis.native_runtime",
+                fit_native_input=AsyncMock(return_value=opening),
+                PostgresNativeJournal=Mock(return_value=journal),
+                _settle_failed_opening=AsyncMock(return_value=ProductSettlement()),
+            )
+        )
+        self.enterContext(
+            patch("jarvis.native_runtime.NativeInputs.poll", return_value=NoNewInput())
+        )
+        return NativeRunner(
+            store=Mock(paused=AsyncMock(return_value=False)),
+            opening_reads=Mock(begin=lambda: nullcontext(AsyncMock())),
+            busy_fd=fd,
+            owner=owner,
+            kernel_runtime=SimpleNamespace(provider=provider),
+            route_selector=Mock(),
+            definitions=RoleDefinitions(main, plan),
+            memory=memory,
+            dispatcher_factory=Mock(),
+            actions=None,
+            presence=Mock(),
+        )
+
+    async def test_compaction_yields_even_on_immediate_failure(self):
+        parent = Path(self.enterContext(TemporaryDirectory()))
+        parent.chmod(0o2750)
+        mask = os.umask(0o077)
+        try:
+            fd = self.enterContext(_busy_lock(parent))
+        finally:
+            os.umask(mask)
+        self.assertEqual(stat.S_IMODE(os.fstat(fd).st_mode), 0o640)
+        self.assertEqual(os.fstat(fd).st_gid, parent.stat().st_gid)
+        reader = self.enterContext((parent / "busy.lock").open("rb"))
+
+        def probe(mode):
+            fcntl.flock(reader, mode | fcntl.LOCK_NB)
+            fcntl.flock(reader, fcntl.LOCK_UN)
+
+        def check_busy(route):
+            self.assertEqual(os.pread(reader.fileno(), 2, 0), b"1")
+            if route == "personal":
+                self.assertGreater(os.fstat(fd).st_mtime_ns, 0)
+                with self.assertRaises(BlockingIOError):
+                    probe(fcntl.LOCK_SH)
+            else:
+                self.assertEqual(os.fstat(fd).st_mtime_ns, 0)
+                probe(fcntl.LOCK_EX)
+
+        def codex(route, role, kind):
+            return ProviderConfiguration(
+                CredentialRef(kind, route), role.model, role.effort, "test", "a" * 64
+            )
+
+        manifest = load_session_manifest()
+        personal = codex("personal", manifest.main, "local_account")
+        neon = codex("google_neon", manifest.google_neon, "host_managed")
+        runtime = Mock(antigravity_ready=AsyncMock(return_value=True))
+        agy = await resolve_paid_provider(runtime, "agy_neon")
+        provider = Mock(discard=AsyncMock())
+        runner = self.native_runner(fd, provider, personal)
+
+        async def dispatch(binding, *, fail_open=False):
+            route = binding.auth.profile_key
+
+            async def acquire(definition, plan, permit, previous):
+                check_busy(route)
+                if fail_open:
+                    raise ConnectionRefusedError
+                ref = SimpleNamespace(
+                    profile_key=route,
+                    backend=binding.backend,
+                    transport=binding.transport,
+                )
+                return ProviderSessionLease(
+                    Mock(ref=ref),
+                    parent,
+                    definition.session_fingerprint(plan),
+                    False,
+                    permit.owner_token,
+                )
+
+            turn = Mock(spec=AgentTurn, submission=None, terminal=None)
+            turn.close.return_value = AgentCloseResult(True, ())
+
+            def prepare(*args, attempt_id, **kwargs):
+                turn.attempt = AgentAttempt(attempt_id, "a" * 64)
+                return turn
+
+            async def submit():
+                check_busy(route)
+                turn.submission = AgentSubmissionRejected(
+                    turn.attempt, "input_too_large", -32602, 2, 1
+                )
+                return turn.submission
+
+            turn.submit.side_effect = submit
+            provider.acquire_native = AsyncMock(side_effect=acquire)
+            provider.prepare_native_turn = prepare
+
+            # Backdate the inode without clearing the previous turn's byte.
+            os.utime(fd, (0, 0))
+            result = await runner._run_selected(
+                Mock(), SelectedRoute(route, binding), CancellationToken()
+            )
+            provider.acquire_native.assert_awaited_once()
+            probe(fcntl.LOCK_EX)
+            self.assertEqual(os.pread(fd, 2, 0), b"1")
+            if fail_open:
+                self.assertIsInstance(result, DeferredRoute)
+            else:
+                turn.submit.assert_awaited_once()
+                self.assertEqual(result.status, "blocked")
+            if route != "personal":
+                self.assertEqual(os.fstat(fd).st_mtime_ns, 0)
+
+        await dispatch(personal, fail_open=True)
+        await dispatch(personal)
+        await dispatch(neon)
+        await dispatch(agy)
 
 
 class MemoryTests(unittest.IsolatedAsyncioTestCase):
@@ -615,6 +797,7 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
             memory=self.memory,
             store=None,
             opening_reads=None,
+            busy_fd=self.enterContext(TemporaryFile()).fileno(),
             kernel_runtime=None,
             route_selector=None,
             definitions=None,

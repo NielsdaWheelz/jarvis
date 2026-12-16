@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import logging
+import os
 from collections import Counter
-from collections.abc import Callable, Iterable
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, Protocol, cast
@@ -57,6 +59,7 @@ from provider_runtime.agent_runtime import (
 from sqlalchemy import case, exists, func, literal, or_, select, true, update
 from sqlalchemy import text as sql_text
 
+from jarvis._thread_io import joined_thread
 from jarvis.actions import ActionStore, retired_worker_predicate
 from jarvis.admission import AdmissionClosed, ExactToolBudgetFactory, JarvisOwner
 from jarvis.antigravity_personal import (
@@ -260,12 +263,27 @@ class RecoverAction(Protocol):
     ) -> None: ...
 
 
+@asynccontextmanager
+async def foreground_turn(fd: int, route: NativeRoute) -> AsyncIterator[None]:
+    if route != "personal":
+        yield
+        return
+    try:
+        await joined_thread(fcntl.flock, fd, fcntl.LOCK_EX)
+        # Even a rejected turn must wake the compactor's IN_MODIFY watch.
+        os.pwrite(fd, b"1", 0)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
 class NativeRunner:
     def __init__(
         self,
         *,
         store: MessageStore,
         opening_reads: AsyncEngine,
+        busy_fd: int,
         owner: JarvisOwner,
         kernel_runtime: KernelRuntime,
         route_selector: RouteSelector,
@@ -282,6 +300,7 @@ class NativeRunner:
     ) -> None:
         self.store, self.owner = store, owner
         self.opening_reads = opening_reads
+        self._busy_fd = busy_fd
         self.kernel, self.definitions = kernel_runtime, definitions
         self.route_selector = route_selector
         self.memory, self.actions = memory, actions
@@ -448,21 +467,22 @@ class NativeRunner:
             None,
             Checkpoint(str(event.input_id)),
         )
-        try:
-            self._session = await self.kernel.provider.acquire_native(
-                definition, plan, permit, None
+        async with foreground_turn(self._busy_fd, selected.route):
+            try:
+                self._session = await self.kernel.provider.acquire_native(
+                    definition, plan, permit, None
+                )
+            except (AgentRuntimeError, OSError) as error:
+                self.route_selector.opening_failed(selected.route)
+                LOGGER.warning(
+                    "native opening blocked: route=%s type=%s",
+                    selected.route,
+                    type(error).__name__,
+                )
+                return DeferredRoute.opening_failure(selected.route)
+            return await self._run_opened(
+                selected, definition, request, cutoff, cancellation
             )
-        except (AgentRuntimeError, OSError) as error:
-            self.route_selector.opening_failed(selected.route)
-            LOGGER.warning(
-                "native opening blocked: route=%s type=%s",
-                selected.route,
-                type(error).__name__,
-            )
-            return DeferredRoute.opening_failure(selected.route)
-        return await self._run_opened(
-            selected, definition, request, cutoff, cancellation
-        )
 
     async def _run_opened(
         self,

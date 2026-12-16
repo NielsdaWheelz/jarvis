@@ -22,6 +22,7 @@ from jarvis.activation import (
     quiet_source_start,
 )
 from jarvis.agent_tools import AGENT_DELEGATE_ID, agent_family
+from jarvis.codex_config import CodexHostConfig
 from jarvis.db import action, message
 from jarvis.native_cutover import MaintenanceWork, OwnerControl
 
@@ -43,6 +44,71 @@ def load_script(name):
 with patch.object(sys, "path", [str(DEPLOY), *sys.path]):
     provision = load_script("provision-change")
     hold = load_script("cutover-hold")
+
+
+class ContainedHostTests(unittest.TestCase):
+    def test_personal_socket_tree_outlives_both_personal_units(self):
+        host = load_script("codex-host")
+        config = CodexHostConfig.model_validate(
+            dict(
+                schema_version=8,
+                development_user="daemon",
+                jarvis_user="jarvis",
+                client_group="codex-clients",
+                binary="/opt/codex",
+                cognition_cwd_parent="/run/jarvis-codex-cognition",
+                notes_repository="/var/lib/jarvis-notes",
+                personal=dict(
+                    key="personal",
+                    host_user="daemon",
+                    account_home="/home/personal",
+                    endpoint="unix:///run/jarvis-contained/app-server.sock",
+                    expected_user_id="user",
+                    expected_account_id="account",
+                    expected_plan_type="pro",
+                ),
+                google_neon=dict(
+                    host_user="nobody",
+                    host_home="/home/neon",
+                    endpoint="unix:///run/jarvis-contained-neon/app-server.sock",
+                    adapter_origin="http://127.0.0.1:8000",
+                    credential_name="gemini-api-key",
+                    project_id="project",
+                ),
+                agy_neon=dict(
+                    host_user="jarvis-agy",
+                    host_home="/run/jarvis-agy-host/home",
+                    endpoint="unix:///run/jarvis-agy-host/control.sock",
+                    binary="/opt/agy",
+                ),
+            )
+        )
+        config.require_deployment_layout()
+        output = Path(self.enterContext(TemporaryDirectory()))
+        host.render_units(config, output / "mapping", output)
+        self.assertEqual(
+            (output / "jarvis-contained.conf").read_text(),
+            "d /run/jarvis-contained 0710 daemon codex-clients -\n"
+            "d /run/jarvis-contained/exec 0700 daemon codex-clients -\n",
+        )
+        for name in (
+            "jarvis-codex-contained.service",
+            "jarvis-notes-bootstrap.service",
+        ):
+            unit = (output / name).read_text()
+            self.assertNotIn("RuntimeDirectory", unit)
+            self.assertIn(
+                'ReadWritePaths=/run/jarvis-contained "/home/personal" '
+                "/var/lib/jarvis-notes",
+                unit.splitlines(),
+            )
+        neon = (output / "jarvis-codex-contained-neon.service").read_text()
+        self.assertRegex(neon, r'(?m)^InaccessiblePaths=.*"-/run/jarvis-contained"')
+        self.assertIn(
+            "RuntimeDirectory=jarvis-contained-neon jarvis-contained-neon/exec\n"
+            "RuntimeDirectoryMode=0710\nRuntimeDirectoryPreserve=restart\n",
+            neon,
+        )
 
 
 class PrivateProvisioning(unittest.TestCase):

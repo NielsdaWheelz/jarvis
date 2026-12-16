@@ -87,7 +87,7 @@ def json_digest(value):
     ).hexdigest()
 
 
-async def inventory(conn, scope):
+async def inventory(conn, scope, version):
     await set_inventory_output_format(conn)
     control = (
         (
@@ -144,6 +144,8 @@ async def inventory(conn, scope):
         for seq in sequences
     }
     roles = {"roles": list(RESTORE_ROLES)}
+    if version < "0044":
+        roles["roles"].append("jarvis_memory")
     privileges = [
         list(row)
         for row in await conn.execute(
@@ -433,7 +435,7 @@ async def inspect_restored(operation, snapshot, proof, codex_host_config):
                 text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             )
             version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-            facts = await inventory(conn, manifest["owner_scope"])
+            facts = await inventory(conn, manifest["owner_scope"], version)
         proof.mkdir(mode=0o700, exist_ok=True)
         if operation == "verify-restored-source":
             require(
@@ -512,7 +514,7 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                     else {source["schema"], target["schema"]}
                 )
             require(version in allowed, "unexpected stopped schema")
-            facts = await inventory(conn, scope)
+            facts = await inventory(conn, scope, version)
             evidence = {
                 "format": "jarvis-stopped-snapshot.v1",
                 "change": binding["id"],
@@ -605,7 +607,7 @@ async def cut(operation, destination, binding, stop, qualification, mapping_sha2
                     command.upgrade(cfg, target["schema"])
 
                 await conn.run_sync(upgrade)
-                facts = await inventory(conn, scope)
+                facts = await inventory(conn, scope, target["schema"])
             require(
                 await conn.scalar(text("SELECT version_num FROM alembic_version"))
                 == target["schema"]

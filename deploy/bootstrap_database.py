@@ -91,6 +91,7 @@ def bootstrap():
         info = ETC.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid or info.st_mode & 0o067:
             raise RuntimeError("private configuration directory has unexpected access")
+    # The immutable 0030 grants need this NOLOGIN role until 0044 revokes them.
     roles = set(
         postgres(
             "postgres",

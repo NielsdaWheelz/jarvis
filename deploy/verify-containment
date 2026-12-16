@@ -138,6 +138,13 @@ for ((i=0; i<host_count; i++)); do
     findmnt --target "$cache" --noheadings --output VFS-OPTIONS)"
   [[ ",$cache_mount_options," == *,ro,* ]]
   physical="$(stat -Lc '%d:%i' "$root/exec/app-server.sock")"
+  if ((i == 0)); then
+    [[ -S "$root/memory.sock" && ! -L "$root/memory.sock" ]]
+    [[ "$(stat -c '%U:%G:%a:%h' "$root/memory.sock")" == "$host_user:codex-clients:660:2" ]]
+    [[ "$(stat -c '%d:%i' "$root/memory.sock")" == "$physical" ]]
+  else
+    [[ ! -e "$root/memory.sock" && ! -L "$root/memory.sock" ]]
+  fi
   if ! nsenter --target "$app_pid" --mount test -S "$root/app-server.sock" ||
       [[ "$physical" != "$(nsenter --target "$app_pid" --mount stat -c '%d:%i' "$root/app-server.sock")" ]]; then
     printf '%s: application socket requires a stopped remount\n' "${CODEX_PROFILES[i]}" >&2
@@ -148,6 +155,10 @@ done
 for ((i=0; i<host_count; i++)); do
   for ((j=0; j<host_count; j++)); do
     if ((i != j)); then
+      if ((i == 0)); then
+        nsenter --target "${pids[j]}" --mount runuser -u "${users[j]}" -g codex-clients -- \
+          test ! -e "${CODEX_SOCKET_ROOTS[i]}/memory.sock"
+      fi
       if ! nsenter --target "${pids[i]}" --mount runuser -u "${users[i]}" -g codex-clients -- \
           test ! -x "${CODEX_SOCKET_ROOTS[j]}/exec"; then
         printf '%s: could not verify peer %s socket traversal denial\n' \
@@ -227,6 +238,7 @@ if systemctl is-active --quiet "$AGY_HOST_UNIT"; then
       --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- \
     /usr/bin/env -i HOME="$agy_root/home" GIT_CONFIG_GLOBAL="$agy_gitconfig" \
     /usr/bin/bash -ec '
+      [[ ! -w /run/jarvis-contained/memory.sock ]]
       git=(/usr/bin/git -C "$1")
       [[ "$("${git[@]}" config --global --get-all safe.directory)" == "$1" ]]
       [[ "$("${git[@]}" rev-parse --show-toplevel)" == "$1" ]]

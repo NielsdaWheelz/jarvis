@@ -31,7 +31,7 @@ def qualify(image):
     query = (
         "import hashlib,json;from pathlib import Path;"
         "from jarvis.db import APPLICATION_SCHEMA_REVISION;"
-        "from memory_snapshot import SCHEMA_REVISION;"
+        "from memory_reader import SCHEMA_REVISION;"
         "print(json.dumps(dict(application_schema=APPLICATION_SCHEMA_REVISION,"
         "recovery_schema=SCHEMA_REVISION,"
         "lock=hashlib.sha256(Path('/opt/jarvis/uv.lock').read_bytes()).hexdigest())))"
@@ -39,8 +39,6 @@ def qualify(image):
     result = loaded.run(
         [
             "--read-only",
-            "--workdir",
-            "/opt/jarvis/deploy",
             "--entrypoint",
             "/opt/jarvis/.venv/bin/python",
         ],

@@ -20,9 +20,7 @@ TimeoutStartSec={start_timeout}
 TimeoutStopSec=10
 KillMode=control-group
 UMask=0077
-RuntimeDirectory={socket_directory} {socket_directory}/exec
-RuntimeDirectoryMode=0710
-RuntimeDirectoryPreserve=restart
+{runtime_directory}
 StateDirectory={socket_directory}-profile
 StateDirectoryMode=0700
 BindPaths={socket_root}/exec:/tmp

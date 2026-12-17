@@ -75,7 +75,7 @@ PYCODE
 [[ "${#layout[@]}" == 8 ]]
 host_user="${layout[2]}"
 agy_user="${layout[6]}"
-for group in jarvis-agy-control jarvis-agy-exec jarvis-memory; do
+for group in jarvis-agy-control jarvis-agy-exec jarvis-memory skid-client; do
   getent group "$group" >/dev/null || sudo -n groupadd --system "$group"
 done
 if ! id "$agy_user" >/dev/null 2>&1; then

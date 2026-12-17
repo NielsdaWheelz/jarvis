@@ -103,8 +103,8 @@ async def install_staged(stage, *, bootstrap):
                     check=True,
                 )
             account = pwd.getpwnam("jarvis")
-            os.chown(ETC, 0, account.pw_gid)
-            ETC.chmod(0o710)
+            os.chown(ETC, 0, 0)
+            ETC.chmod(0o711)
             publish(ETC / "jarvis.env", assistant)
             publish(
                 Path("/var/lib/jarvis/connectors/google-oauth-state.json"),

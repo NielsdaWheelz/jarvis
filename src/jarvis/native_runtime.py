@@ -44,6 +44,7 @@ from llm_tools import (
     PromptSectionKind,
     PromptSections,
     ReplayPolicy,
+    prompt_json_text,
     raw_input_digest,
 )
 from provider_runtime.agent_runtime import (
@@ -83,8 +84,9 @@ from jarvis.db import (
 from jarvis.definitions import RoleDefinitions, with_main_provider
 from jarvis.input_framing import home_context, host_input
 from jarvis.kernel import DeferredRoute, KernelRuntime, RouteSelector, SelectedRoute
-from jarvis.memory_contract import MEMORY_SAVE_NOTE_SPEC, MemoryError, render_ready_view
+from jarvis.memory_contract import MemoryError
 from jarvis.memory_service import MemoryService
+from jarvis.memory_tools import MEMORY_SAVE_NOTE_SPEC
 from jarvis.messages import (
     MessageStore,
     StoredMessage,
@@ -141,15 +143,14 @@ class NativeRunOutcome:
     deferral: DeferredRoute | None = None
 
 
-async def opening_memory_prefix(
-    memory: MemoryService,
-) -> tuple[int | None, PromptSections]:
+async def opening_memory_prefix(memory: MemoryService) -> PromptSections:
     view = await memory.turn_view()
-    if view is None:
-        return None, PromptSections((memory_view_section("memory-unavailable"),))
-    return view.admitted_through, PromptSections(
-        (memory_view_section(render_ready_view(view)),)
+    text = (
+        "memory-unavailable"
+        if view is None
+        else prompt_json_text(view.model_dump(mode="json", exclude_defaults=True))
     )
+    return PromptSections((memory_view_section(text),))
 
 
 async def fit_native_input(
@@ -194,11 +195,10 @@ class NativeInputs:
         *,
         owner: JarvisOwner,
         store: MessageStore,
-        memory_cutoff: int | None,
         cancellation: CancellationToken,
     ) -> None:
         self.owner, self.store = owner, store
-        self.memory_cutoff, self.cancellation = memory_cutoff, cancellation
+        self.cancellation = cancellation
 
     async def poll(self, request: NativeRequest, through_checkpoint: Checkpoint | None):
         del through_checkpoint
@@ -420,7 +420,7 @@ class NativeRunner:
     ) -> NativeRunOutcome | DeferredRoute:
         definition = with_main_provider(self.definitions.main, selected.provider)
         plan = self.definitions.plan
-        cutoff, source = await opening_memory_prefix(self.memory)
+        source = await opening_memory_prefix(self.memory)
         if cancellation.cancelled:
             return NativeRunOutcome("stopped")
         as_of = datetime.now(UTC)
@@ -478,16 +478,13 @@ class NativeRunner:
                     type(error).__name__,
                 )
                 return DeferredRoute.opening_failure(selected.route)
-            return await self._run_opened(
-                selected, definition, request, cutoff, cancellation
-            )
+            return await self._run_opened(selected, definition, request, cancellation)
 
     async def _run_opened(
         self,
         selected: SelectedRoute,
         definition: NativeDefinition,
         request: NativeRequest,
-        cutoff: int | None,
         cancellation: CancellationToken,
     ) -> NativeRunOutcome | DeferredRoute:
         session = self._session
@@ -521,7 +518,6 @@ class NativeRunner:
                 native_inputs = NativeInputs(
                     owner=self.owner,
                     store=self.store,
-                    memory_cutoff=cutoff,
                     cancellation=cancellation,
                 )
                 dispatcher = self.dispatcher_factory(native_inputs, journal)
@@ -1064,7 +1060,7 @@ async def _recover_native_note_saves(
                 after = current
                 completed += 1
     except (TimeoutError, MemoryError) as exc:
-        if isinstance(exc, MemoryError) and exc.code != "unavailable":
+        if isinstance(exc, MemoryError) and exc.code not in {"unavailable", "timeout"}:
             raise
         return current if completed == 0 else after
     return None

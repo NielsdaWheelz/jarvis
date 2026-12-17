@@ -451,11 +451,10 @@ async def run_owner_chat(runner: NativeRunner, cancellation: CancellationToken) 
     from jarvis.native_runtime import NativeInputs, opening_memory_prefix
 
     plan = runner.definitions.plan
-    cutoff, prefix = await opening_memory_prefix(runner.memory)
+    prefix = await opening_memory_prefix(runner.memory)
     checkpoint = NativeInputs(
         owner=owner,
         store=runner.store,
-        memory_cutoff=cutoff,
         cancellation=cancellation,
     )
     journal = PostgresNativeJournal(

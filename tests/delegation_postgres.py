@@ -107,9 +107,7 @@ async def check(conn, hub):
         database, definition=Mock(), plan=plan, owner=owner, memory=memory
     )
     dispatcher = WriteToolDispatcher(
-        checkpoint=NativeInputs(
-            owner=owner, store=Mock(), memory_cutoff=None, cancellation=cancellation
-        ),
+        checkpoint=NativeInputs(owner=owner, store=Mock(), cancellation=cancellation),
         owner_token=owner.token,
         actions=actions,
         workspace_writes=Mock(),
@@ -120,7 +118,6 @@ async def check(conn, hub):
             host_secrets=(),
             recorder=PostgresReadRecorder(database),
             memory=memory,
-            cutoff=None,
         ),
         presence=Mock(),
         source_conversation_id="1",

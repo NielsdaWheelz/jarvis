@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, cast
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from llm_tools import canonical_json_bytes
@@ -31,7 +31,7 @@ from jarvis.connectors import GoogleCredentialDefect
 from jarvis.db import agy_chat_turn, message
 from jarvis.home_drive import DriveReader, mount_drive
 from jarvis.home_gmail import mount_gmail_files
-from jarvis.home_memory import memory_page
+from jarvis.home_memory import Store, memory_page
 from jarvis.home_pages import (
     HOME_ORIGIN,
     PAGE_CSP,
@@ -53,7 +53,6 @@ from jarvis.home_reads import (
 from jarvis.home_uploads import attachment_response, read_submission
 from jarvis.mail_editor import MailEditor
 from jarvis.mail_editor_http import build_mail_editor_router
-from jarvis.memory_contract import CURSOR_CHARACTERS, Store
 from jarvis.memory_service import MemoryService
 from jarvis.messages import (
     IngressUnavailable,
@@ -586,10 +585,10 @@ def create_home_app(
         store: Store,
         identifier: UUID,
         event: bool = False,
-        cursor: Annotated[str | None, Query(max_length=CURSOR_CHARACTERS)] = None,
+        offset: int = 0,
     ) -> HTMLResponse:
         return await memory_page(
-            memory, store, identifier, event=event, cursor=cursor, csp=_SHELL_CSP
+            memory, store, identifier, event=event, offset=offset, csp=_SHELL_CSP
         )
 
     async def phone_registration(request: Request) -> JSONResponse:

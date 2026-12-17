@@ -652,7 +652,6 @@ async def _serve(
                                         ),
                                     ),
                                     memory=memory,
-                                    cutoff=checkpoint.memory_cutoff,
                                     workspace=workspace,
                                 ),
                                 source_conversation_id=settings.owner_scope,

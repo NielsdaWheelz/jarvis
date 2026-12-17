@@ -41,14 +41,14 @@ from sqlalchemy import insert, select, update
 
 from jarvis.admission import JarvisOwner
 from jarvis.db import create_engine, native_attempt, native_invocation, read_position
-from jarvis.memory_contract import (
+from jarvis.memory_publication import submission_id
+from jarvis.memory_service import MemoryService
+from jarvis.memory_tools import (
     MEMORY_SAVE_NOTE_SPEC,
     MEMORY_ZOOM_SPEC,
     SaveNoteInput,
+    memory_family,
 )
-from jarvis.memory_publication import submission_id
-from jarvis.memory_service import MemoryService
-from jarvis.memory_tools import memory_family
 from jarvis.messages import MessageStore
 from jarvis.native_journal import PostgresNativeJournal, dispatch_reply
 from jarvis.native_protocol import NATIVE_REQUEST_SCHEMA
@@ -81,9 +81,11 @@ class Archive:
                 pass
             fault, self.fault = self.fault, None
             if fault == "outage":
-                status, value = 503, {}
+                status, value = 503, {"code": "unavailable"}
             else:
                 status, value = self.respond(method, path, body)
+            if fault == "timeout":
+                status, value = 504, {"code": "timeout"}
             if fault == "drop":
                 return
             if fault == "stall":
@@ -114,6 +116,7 @@ class Archive:
     def respond(self, method, path, body):
         if path == "/v1/ingest":
             assert method == "POST"
+            assert body["projection_version"] == 2
             assert body["conversation"] == {"provider": "jarvis"}
             receipts = []
             for event in body["events"]:
@@ -135,39 +138,26 @@ class Archive:
                 assert self.events.setdefault(key, event) == event
                 receipts.append({"event_id": key, "parts": 1})
             return 200, {"events": receipts[::-1]}
-        if path == "/v1/internal/ready-view":
-            assert method == "GET"
+        if path == "/v1/open":
+            return 404, {"code": "not_found"}
+        if path == "/v1/search":
+            return 200, dict(notice="partial", columns=["id"], rows=[], truncated=False)
+        if path == "/v1/view":
+            assert method == "POST" and body == {}
             return 200, dict(
-                generation=2,
-                nodes=[],
-                recent=[],
-                through=0,
-                admitted_through=len(self.events),
+                notice="archive",
+                topics=[],
+                omitted_topics=0,
+                recent_exchanges=[],
+                coverage=dict(
+                    compacted_episodes=0,
+                    unepisoded_records=len(self.events),
+                    oldest_unepisoded_at=None,
+                    unrouted_episodes=0,
+                    oldest_unrouted_at=None,
+                ),
             )
-        if path == "/v1/internal/open":
-            assert body["cutoff"] is None
-            if body["input"]["around"]:
-                return 410, {"error": {"code": "retired"}}
-            (ref,) = body["input"]["identities"]
-            return 200, dict(
-                notice="",
-                records=[dict(ref, kind="missing", error="retired")],
-                cursor=None,
-                remaining=0,
-                window=None,
-            )
-        if path == "/v1/internal/search":
-            return 200, {"notice": "partial", "records": []}
-        if path == "/v1/internal/view":
-            return 200, dict(
-                notice="",
-                nodes=[],
-                recent=[],
-                through=0,
-                admitted_through=body["cutoff"],
-                cursor=None,
-            )
-        if path == "/v1/internal/notes":
+        if path == "/v1/notes":
             assert method == "POST"
             key = body["submission_id"]
             sha = hashlib.sha256(body["text"].encode()).hexdigest()
@@ -175,7 +165,6 @@ class Archive:
                 key,
                 {
                     "receipt": {
-                        "store": "memory_log",
                         "id": str(uuid4()),
                         "created_at": datetime.now(UTC).isoformat(),
                         "native_conversation_id": None,
@@ -184,11 +173,11 @@ class Archive:
                 },
             )
             if note["text_sha256"] != sha:
-                return 409, {"error": {"code": "submission_conflict"}}
+                return 409, {"code": "source_conflict"}
             return 200, note["receipt"]
-        assert method == "GET" and path.startswith("/v1/internal/notes/")
+        assert method == "GET" and path.startswith("/v1/notes/")
         note = self.notes.get(path.rsplit("/", 1)[1])
-        return (200, note) if note else (404, {"error": {"code": "not_found"}})
+        return (200, note) if note else (404, {"code": "not_found"})
 
 
 def journal_for(owner, memory):
@@ -251,7 +240,7 @@ async def exercise_rejected_zoom(journal, attempt, message_id, archive):
         attempt,
         message_id,
         journal.plan.catalog_view.binding(MEMORY_ZOOM_SPEC.id),
-        {"start": 1152921504606846976, "count": 1, "generation": 2},
+        {"episode_id": 1152921504606846976},
         NativeRejected("invalid_arguments", "invalid selector"),
     )
     batch = archive.requests[-1][2]
@@ -267,7 +256,7 @@ async def exercise_rejected_zoom(journal, attempt, message_id, archive):
     }
     await journal.memory.publish()
     view = await journal.memory.turn_view()
-    assert view is not None and view.admitted_through == 2
+    assert view is not None and view.coverage.unepisoded_records == 2
     assert len(archive.requests) == 3  # Both events acknowledged on retry.
 
 
@@ -303,7 +292,6 @@ async def exercise_notes(owner, memory, archive, message_id):
             host_secrets=(),
             recorder=PostgresReadRecorder(database),
             memory=memory,
-            cutoff=0,
         )
         archive.fault = fault
         start = asyncio.get_running_loop().time()

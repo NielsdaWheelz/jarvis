@@ -33,13 +33,11 @@ from llm_tools import (
 from jarvis._secrets import contains_secret
 from jarvis.definitions import MAIN_READ_IDS
 from jarvis.memory_contract import (
-    MEMORY_READ_IDS,
-    MEMORY_SAVE_NOTE_SPEC,
     MemoryError,
     MemoryToolFailure,
-    SaveNoteInput,
 )
 from jarvis.memory_service import MemoryService
+from jarvis.memory_tools import MEMORY_SAVE_NOTE_SPEC, SaveNoteInput
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
 from jarvis.workspace_host import WORKSPACE_READ_IDS, WorkspaceHost, bind_workspace_read
 from jarvis.workspace_mcp import WorkspaceError
@@ -59,15 +57,11 @@ class ReadToolDispatcher:
         host_secrets: tuple[str, ...],
         recorder: PostgresReadRecorder,
         memory: MemoryService,
-        cutoff: int | None,
         workspace: WorkspaceHost | None = None,
     ) -> None:
         self._host_secrets = tuple(value for value in host_secrets if value)
         self._recorder = recorder
         self._memory = memory
-        self._memory_scope = Scope(
-            "memory-unavailable" if cutoff is None else f"memory-through:{cutoff}"
-        )
         self._workspace = workspace
 
     async def save_note(
@@ -130,13 +124,16 @@ class ReadToolDispatcher:
                     effect_id=EffectId(str(lineage.position)),
                     budgets=cast(BudgetState, NoteBudget()),
                     principal=Principal("jarvis-owner"),
-                    scope=self._memory_scope,
+                    scope=Scope("memory.save_note"),
                     cancellation=cancellation,
                     telemetry=NoTelemetry(),
                 ),
             )
         except (MemoryError, RecoveryRequired, TimeoutError) as exc:
-            if isinstance(exc, MemoryError) and exc.code != "unavailable":
+            if isinstance(exc, MemoryError) and exc.code not in {
+                "unavailable",
+                "timeout",
+            }:
                 raise
             return completed_tool_result(
                 {
@@ -201,9 +198,7 @@ class ReadToolDispatcher:
                         effect_id=None,
                         budgets=budgets,
                         principal=Principal("jarvis-owner"),
-                        scope=self._memory_scope
-                        if tool_id in MEMORY_READ_IDS
-                        else Scope("automatic-read"),
+                        scope=Scope("automatic-read"),
                         cancellation=cancellation,
                         telemetry=NoTelemetry(),
                     ),

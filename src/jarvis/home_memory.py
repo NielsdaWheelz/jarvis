@@ -1,116 +1,79 @@
 """Read an exact memory record and its retained event at their archive origin."""
 
+import json
 from html import escape
-from urllib.parse import urlencode
+from typing import Literal
 from uuid import UUID
 
 from fastapi.responses import HTMLResponse
 
-from jarvis.memory_contract import (
-    MemoryError,
-    Missing,
-    OpenInput,
-    OpenPage,
-    Record,
-    RecordReference,
-    Store,
-)
+from jarvis.memory_contract import MemoryError, OpenInput, Record
 from jarvis.memory_service import MemoryService
+
+type Store = Literal["source_record", "memory_log", "record"]
 
 
 def _record(record: Record) -> str:
-    provenance = record.provenance
-    byline = " · ".join(
-        value
-        for value in (
-            record.role,
-            record.kind.replace("_", " "),
-            provenance.provider,
-            provenance.account,
+    attrs = record.attributes
+    labels: list[object] = [
+        record.role,
+        record.kind.replace("_", " "),
+        record.provider,
+        record.host,
+        record.profile,
+        record.native_id,
+    ]
+    if isinstance(submission := attrs.get("agent_submission"), dict):
+        labels.extend(
+            submission.get(key)
+            for key in (
+                "machine",
+                "account",
+                "client",
+                "owner_user_id",
+                "principal",
+                "label",
+                "native_conversation_id",
+            )
         )
-        if value
-    )
-    if provenance.occurred_at is not None:
-        byline += " · " + provenance.occurred_at.isoformat(sep=" ", timespec="seconds")
-    elif provenance.created_at is not None:
-        byline += " · created " + provenance.created_at.isoformat(
-            sep=" ", timespec="seconds"
-        )
-    elif provenance.received_at is not None:
-        byline += " · received " + provenance.received_at.isoformat(
-            sep=" ", timespec="seconds"
-        )
-    if provenance.synthesis is not None:
-        byline += " · archive synthesis"
-    if record.part is not None and record.part_count is not None:
-        byline += f" · part {record.part + 1} of {record.part_count}"
-
-    omissions: list[str] = []
-    if record.clipped:
-        omissions.append("display clipped")
-    attributes = record.attributes
-    secret_omissions = getattr(attributes, "secret_omissions", 0)
-    if secret_omissions:
-        omissions.append(f"{secret_omissions} secret values omitted")
-    match record.kind:
-        case "context":
-            omissions.append("reference only · original body omitted")
-        case "tool_call" | "tool_result":
-            if record.attributes.omitted_characters:
-                omissions.append(
-                    f"{record.attributes.omitted_characters} characters omitted"
-                )
-            if record.kind == "tool_result" and record.attributes.source_output:
-                output = record.attributes.source_output
-                if output.state != "reported":
-                    reason = f"source output {output.state}"
-                    if output.omitted_characters is not None:
-                        reason += f" · {output.omitted_characters} characters omitted"
-                    omissions.append(reason)
-        case "attachment":
-            if record.attributes.text_availability != "full":
-                omissions.append(
-                    f"attachment text {record.attributes.text_availability}"
-                )
-        case "gap":
-            omissions.append(f"source {record.attributes.reason}")
-        case "memory_reference":
-            omissions.append("only archive references retained")
-            if record.attributes.omitted_reference_count:
-                omissions.append(
-                    f"{record.attributes.omitted_reference_count} references omitted"
-                )
-        case _:
-            pass
-    notice = (
-        f'<p class="memory-byline">{escape(" · ".join(omissions))}</p>'
-        if omissions
-        else ""
-    )
+    if isinstance(delivery := attrs.get("delivery"), dict):
+        labels.append(delivery.get("sender_id"))
+    origin = attrs.get("inherited_origin")
+    if isinstance(origin, dict):
+        origin = json.dumps(origin, ensure_ascii=False)
+    if isinstance(origin, str):
+        labels.append(f"inherited from {origin}")
+    if attrs.get("synthesis") is not None:
+        labels.append("archive synthesis")
+    if record.occurred_at:
+        labels.append(f"occurred {record.occurred_at}")
+    labels.append(f"received {record.received_at}")
+    if record.part_count > 1:
+        labels.append(f"part {record.part + 1} of {record.part_count}")
+    if count := attrs.get("secret_omissions"):
+        labels.append(f"{count} secret values omitted")
+    if count := attrs.get("omitted_characters"):
+        labels.append(f"{count} characters omitted")
+    if isinstance(output := attrs.get("source_output"), dict):
+        if (state := output.get("state")) and state != "reported":
+            labels.append(f"source output {state}")
+        if output.get("omitted_characters") is not None:
+            labels.append(f"{output['omitted_characters']} characters omitted")
+    if (availability := attrs.get("text_availability")) and availability != "full":
+        labels.append(f"attachment text {availability}")
+    if record.kind in {"gap", "revision"} and (reason := attrs.get("reason")):
+        labels.append(f"source {reason}")
+    if record.kind == "context":
+        labels.append("reference only · original body omitted")
+    if record.kind == "memory_reference":
+        labels.append("only archive references retained")
+        if count := attrs.get("omitted_reference_count"):
+            labels.append(f"{count} references omitted")
+    byline = " · ".join(label for label in labels if isinstance(label, str) and label)
     return (
         f'<article><p class="memory-byline">{escape(byline)}</p>'
-        f"{notice}<pre>{escape(record.text)}</pre></article>"
+        f"<pre>{escape(record.text)}</pre></article>"
     )
-
-
-async def _open(
-    memory: MemoryService, ref: RecordReference, event: bool, cursor: str | None
-) -> OpenPage:
-    if not event:
-        if cursor is not None:
-            raise MemoryError("invalid_input")
-        return await memory.open(OpenInput(identities=(ref,)), cutoff=None)
-
-    if ref.store != "source_record":
-        raise MemoryError("not_found")
-    window = (await memory.open(OpenInput(around=ref), cutoff=None)).window
-    if window is not None:
-        for row in window.records:
-            if row.ref == ref and row.full_event is not None:
-                return await memory.open(
-                    OpenInput(event=row.full_event, cursor=cursor), cutoff=None
-                )
-    raise MemoryError("not_found")
 
 
 async def memory_page(
@@ -119,45 +82,34 @@ async def memory_page(
     identifier: UUID,
     *,
     event: bool,
-    cursor: str | None,
+    offset: int = 0,
     csp: str,
 ) -> HTMLResponse:
     href = f"/memory/{store}/{identifier}"
-    title, body, status = "memory record unavailable", "", 404
     try:
         if memory is None:
             raise MemoryError("unavailable")
-        ref = RecordReference(store=store, id=identifier)
-        page = await _open(memory, ref, event, cursor)
-        if any(
-            isinstance(row, Missing) and row.error == "retired" for row in page.records
-        ):
-            raise MemoryError("retired")
-        records = [row for row in page.records if not isinstance(row, Missing)]
-        if not records or (
-            not event and (len(records) != 1 or records[0].reference != ref)
-        ):
-            raise MemoryError("not_found")
+        page = await memory.open(
+            OpenInput(event=str(identifier), offset=offset)
+            if event
+            else OpenInput(ids=(str(identifier),), offset=offset)
+        )
         title, status = ("retained event" if event else "memory record"), 200
-        body = "".join(_record(record) for record in records)
-        if len(records) != len(page.records):
-            body += "<p>some parts are unavailable</p>"
+        body = "".join(_record(record) for record in page.records)
         if event:
             body = f'<p><a href="{href}">cited record</a></p>' + body
-            if page.cursor is not None:
-                query = escape(urlencode({"event": "true", "cursor": page.cursor}))
-                body += f'<p><a href="{href}?{query}">next parts</a></p>'
-        elif records[0].event_reference is not None:
+            if page.next_offset is not None:
+                body += (
+                    f'<p><a href="{href}?event=true&amp;offset={page.next_offset}">'
+                    "next parts</a></p>"
+                )
+        elif page.records[0].part_count > 1:
             body += f'<p><a href="{href}?event=true">open retained event</a></p>'
     except MemoryError as exc:
-        if exc.code == "unavailable":
-            status = 503
-        elif exc.code == "retired":
-            title, status = "memory record retired", 409
-        elif exc.code == "stale_view":
-            status = 409
-        elif exc.code == "invalid_input":
-            status = 422
+        title, body = "memory record unavailable", ""
+        status = {"not_found": 404, "invalid_input": 422, "timeout": 504}.get(
+            exc.code, 503
+        )
     return HTMLResponse(
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'

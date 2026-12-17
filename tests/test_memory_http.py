@@ -67,18 +67,21 @@ from jarvis.definitions import MAIN_TOOL_LIMITS, RoleDefinitions, load_session_m
 from jarvis.home_memory import memory_page
 from jarvis.kernel import DeferredRoute, SelectedRoute, resolve_paid_provider
 from jarvis.memory_contract import (
+    MemoryError,
+    SearchInput,
+    ViewInput,
+)
+from jarvis.memory_publication import (
+    BODY_BYTES,
+    EVENT_BYTES,
+    encoded_size,
+)
+from jarvis.memory_tools import (
     MEMORY_SAVE_NOTE_SPEC,
     MEMORY_SEARCH_SPEC,
     MEMORY_VIEW_SPEC,
-    MemoryError,
-    OpenPage,
-    ReadyView,
     SaveNoteInput,
-    SearchInput,
-    ViewInput,
-    render_ready_view,
 )
-from jarvis.memory_publication import BODY_BYTES, EVENT_BYTES, encoded_size
 from jarvis.native_journal import dispatch_reply
 from jarvis.native_runtime import NativeRunner, opening_memory_prefix
 from jarvis.native_settlement import ProductSettlement
@@ -240,8 +243,8 @@ class ForegroundTurnTests(unittest.IsolatedAsyncioTestCase):
         await dispatch(agy)
 
 
-class MemoryTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+class JournalTestCase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
         self.sql = self.enterContext(engine.connect())
@@ -287,6 +290,10 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.owner = JarvisOwner(self.db, "1")
+
+
+class MemoryTests(JournalTestCase):
+    async def asyncSetUp(self):
         self.archive = Archive(self.db)
         self.handlers = []
 
@@ -333,25 +340,24 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
             await self.memory.publish()
             with self.sql.begin():
                 self.assertFalse(self.sql.scalar(select(message.c.memory_published)))
-        cutoff, _ = await opening_memory_prefix(self.memory)
-        self.assertEqual(cutoff, 1)
+        prefix = await opening_memory_prefix(self.memory)
+        self.assertIn('"unepisoded_records":1', render_prompt(prefix))
         self.assertEqual(self.archive.requests[-2][1], "/v1/ingest")
         self.assertEqual(self.archive.requests[-2][2]["stream"], "discord:1:1")
         self.assertEqual(
             self.archive.events[f"message:{self.message}"]["text"], "hello"
         )
         self.archive.fault = "outage"
-        cutoff, _ = await opening_memory_prefix(self.memory)
-        self.assertIsNone(cutoff)
-        self.assertEqual(self.archive.requests[-1][1], "/v1/internal/ready-view")
+        prefix = await opening_memory_prefix(self.memory)
+        self.assertIn("memory-unavailable", render_prompt(prefix))
+        self.assertEqual(self.archive.requests[-1][1], "/v1/view")
 
-    async def test_retired_citation(self):
+    async def test_missing_citation(self):
         for event in (False, True):
             page = await memory_page(
-                self.memory, "source_record", uuid4(), event=event, cursor=None, csp=""
+                self.memory, "source_record", uuid4(), event=event, csp=""
             )
-            self.assertEqual(page.status_code, 409)
-            self.assertIn(b"retired", page.body)
+            self.assertEqual(page.status_code, 404)
 
     async def test_reconcile_dropped_and_timed_out_notes(self):
         await exercise_notes(self.owner, self.memory, self.archive, self.message)
@@ -528,12 +534,11 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn(f"invocation:{lineage.invocation_id}:call", self.archive.events)
 
-        async def invoke(cutoff=0, *, budgets=None):
+        async def invoke(*, budgets=None):
             dispatcher = ReadToolDispatcher(
                 host_secrets=(),
                 recorder=PostgresReadRecorder(self.db),
                 memory=self.memory,
-                cutoff=cutoff,
             )
             dispatch = (
                 dispatcher.save_note
@@ -553,7 +558,12 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_search_read_error_is_a_declared_failure(self):
         journal, attempt = await self.arm_personal()
-        args = journal, attempt, MEMORY_SEARCH_SPEC, SearchInput(query="peer")
+        args = (
+            journal,
+            attempt,
+            MEMORY_SEARCH_SPEC,
+            SearchInput(sql="select id from record"),
+        )
         with patch("tests.capture_retry.uuid4", return_value=uuid4()):
             lineage, search = await self.memory_call(*args)
             replay, _ = await self.memory_call(*args)
@@ -563,9 +573,9 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
             raise httpx.ReadError("lost after dispatch", request=response.request)
 
         self.memory._client.event_hooks["response"].append(fail_read)
-        failed = await search(42)
+        failed = await search()
         self.assertEqual(failed.result["error"]["code"], "unavailable")
-        self.assertEqual(self.archive.requests[-1][2]["cutoff"], 42)
+        self.assertEqual(self.archive.requests[-1][2], {"sql": "select id from record"})
         await journal.record_reply(
             lineage.invocation_id,
             dispatch_reply(completed_tool_result(failed.result)),
@@ -598,7 +608,7 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelled_search_redispatches_despite_historical_paid_read(self):
         journal, attempt = await self.arm_personal()
-        query = SearchInput(query="peer")
+        query = SearchInput(sql="select id from record")
         binding = journal.plan.catalog_view.binding(MEMORY_SEARCH_SPEC.id)
         self.assertIs(binding.replay_policy, ReplayPolicy.ReDispatchable)
         self.assertEqual(binding.spec.limits.max_attempts, 0)
@@ -638,7 +648,7 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
 
         hooks = self.memory._client.event_hooks["response"]
         hooks.append(hold_reply)
-        task = asyncio.create_task(search(42))
+        task = asyncio.create_task(search())
         await asyncio.wait_for(received.wait(), 2)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
@@ -649,31 +659,32 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.sql.begin():
             self.assertEqual(self.sql.scalar(state), "dispatched")
-        self.assertEqual((await search(42)).result["type"], "Success")
+        self.assertEqual((await search()).result["type"], "Success")
         with self.sql.begin():
             self.assertEqual(self.sql.scalar(state), "completed")
 
-    async def test_fenced_view_cannot_bypass_an_unavailable_opening(self):
+    async def test_exact_view_replays_and_new_read_can_recover_after_failed_opening(
+        self,
+    ):
         journal, attempt = await self.arm_personal()
         lineage, view = await self.memory_call(
             journal, attempt, MEMORY_VIEW_SPEC, ViewInput()
         )
-        original = await view(42)
-        self.assertEqual(original.result["value"]["admitted_through"], 42)
+        original = await view()
+        self.assertIn("coverage", original.result["value"])
         await journal.record_reply(lineage.invocation_id, dispatch_reply(original))
         retry = self.fence_and_retry(attempt)
         self.archive.fault = "outage"
-        cutoff, prefix = await opening_memory_prefix(self.memory)
+        prefix = await opening_memory_prefix(self.memory)
         self.assertIn("memory-unavailable", render_prompt(prefix))
         _, new_view = await self.memory_call(
             journal, retry, MEMORY_VIEW_SPEC, ViewInput()
         )
         before = len(self.archive.requests)
-        self.assertEqual((await view(cutoff)).result, original.result)
-        self.assertEqual(
-            (await new_view(cutoff)).result["error"]["code"], "unavailable"
-        )
+        self.assertEqual((await view()).result, original.result)
         self.assertEqual(len(self.archive.requests), before)
+        self.assertEqual((await new_view()).result["type"], "Success")
+        self.assertEqual(self.archive.requests[before:], [("POST", "/v1/view", {})])
 
     async def test_note_timeout_before_position_creation_journals_without_link(self):
         journal, attempt = await self.arm_personal()
@@ -727,6 +738,57 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budgets.actual_calls, 1)
         self.assertEqual(budgets.reserved_output_bytes, 0)
 
+    async def test_504_after_save_and_during_lookup_preserves_recovery(self):
+        journal, attempt = await self.arm_personal()
+        lineage, save = await self.memory_call(
+            journal, attempt, MEMORY_SAVE_NOTE_SPEC, SaveNoteInput(text="recover me")
+        )
+        self.archive.fault = "timeout"
+        result = await save()
+        self.assertEqual(result.result["error"]["code"], "unavailable")
+        await journal.record_reply(lineage.invocation_id, dispatch_reply(result))
+        self.fence_and_retry(attempt)
+        runner = self.recovery_runner()
+        self.archive.fault = "timeout"
+        await runner.recover_memory()
+        with self.sql.begin():
+            self.assertEqual(
+                self.sql.scalar(select(read_position.c.state)), "dispatched"
+            )
+        await runner.recover_memory()
+        with self.sql.begin():
+            self.assertEqual(
+                self.sql.scalar(select(read_position.c.state)), "completed"
+            )
+            saved = self.sql.scalar(select(read_position.c.result))
+        self.assertEqual(
+            saved["value"], next(iter(self.archive.notes.values()))["receipt"]
+        )
+        self.assertEqual(
+            [
+                method
+                for method, path, _ in self.archive.requests
+                if path.startswith("/v1/notes")
+            ],
+            ["POST", "GET", "GET"],
+        )
+
+    async def test_note_recovery_rejects_foreign_conversation(self):
+        journal, attempt = await self.arm_personal()
+        _, save = await self.memory_call(
+            journal, attempt, MEMORY_SAVE_NOTE_SPEC, SaveNoteInput(text="same text")
+        )
+        self.archive.fault = "drop"
+        await save()
+        note = next(iter(self.archive.notes.values()))
+        note["receipt"]["native_conversation_id"] = "another conversation"
+        with self.assertRaisesRegex(MemoryError, "source_conflict"):
+            await save()
+        with self.sql.begin():
+            self.assertEqual(
+                self.sql.scalar(select(read_position.c.state)), "dispatched"
+            )
+
     async def test_only_confirmed_absence_permits_live_note_retry(self):
         journal, attempt = await self.arm_personal()
         _, save = await self.memory_call(
@@ -736,11 +798,7 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
             self.archive.fault = "outage"
             self.assertEqual((await save()).result["error"]["code"], "unavailable")
         self.assertEqual((await save()).result["type"], "Success")
-        posts = [
-            body
-            for _, path, body in self.archive.requests
-            if path == "/v1/internal/notes"
-        ]
+        posts = [body for _, path, body in self.archive.requests if path == "/v1/notes"]
         self.assertEqual(len(posts), 2)
         self.assertEqual(posts[0], posts[1])
 
@@ -766,8 +824,8 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(clock() - start, 0.5, delta=0.15)
         self.assertEqual(self.archive.requests[-1][0], "POST")
         self.assertEqual(self.pool.connections, [])
-        view = await self.memory.read(ViewInput(), cutoff=42)
-        self.assertEqual(view.admitted_through, 42)
+        view = await self.memory.read(ViewInput())
+        self.assertEqual(view.coverage.unepisoded_records, len(self.archive.events))
 
     async def test_note_retry_shares_deadline_across_lookup_headers_and_body(self):
         journal, attempt = await self.arm_personal()
@@ -902,9 +960,9 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 self.sql.scalar(select(read_position.c.state)), "dispatched"
             )
-        with self.assertRaisesRegex(MemoryError, "submission_conflict"):
+        with self.assertRaisesRegex(MemoryError, "source_conflict"):
             await save()
-        with self.assertRaisesRegex(MemoryError, "submission_conflict"):
+        with self.assertRaisesRegex(MemoryError, "source_conflict"):
             await self.memory.save_main_note("original", str(lineage.position))
 
     async def test_oversized_stock_observation_preserves_neighbors(self):
@@ -991,84 +1049,3 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
                 self.sql.scalar(select(native_attempt.c.stock_observations_pending))
             )
         self.assertEqual(self.archive.events[f"stock:{attempt}:gap"]["kind"], "gap")
-
-    def test_open_provenance_and_ready_view(self):
-        uid = str(uuid4())
-        ref = dict(store="source_record", id=uid, kind="record")
-        source = dict(provider="future", machine="host", account="profile")
-        record = dict(
-            ref,
-            role="user",
-            kind="attachment",
-            text="abc",
-            provenance=source,
-            attributes=dict(
-                reference="file",
-                media_type="text/plain",
-                text_availability="full",
-                secret_omissions=0,
-                byte_size=3,
-                sha256="1" * 64,
-            ),
-        )
-        origins = [
-            dict(agent_submission=dict(value, submission_id=uid))
-            for value in (
-                dict(kind="native", **source),
-                dict(kind="nexus", client="nexus-owner", owner_user_id=uid),
-                dict(kind="tailscale", principal="node", label="test"),
-            )
-        ]
-        origins.append(dict(synthesis=dict(seed_start=0, seed_end=1, references=[ref])))
-        notes = [
-            dict(
-                store="memory_log",
-                id=uid,
-                kind="note",
-                role="agent",
-                text="test",
-                provenance=origin,
-            )
-            for origin in origins
-        ]
-        page = OpenPage.model_validate_json(
-            json.dumps(
-                dict(
-                    notice="",
-                    records=[record, *notes],
-                    window=None,
-                    cursor=None,
-                    remaining=0,
-                )
-            )
-        )
-        self.assertEqual(page.records[0].attributes.byte_size, 3)
-        excerpt = dict(
-            source,
-            role="user",
-            event=dict(conversation_id=uid, native_event_id="1"),
-            first_position=0,
-            part_count=1,
-            omitted_bytes=0,
-            occurred_at=None,
-            received_at="2026-01-01T00:00:00Z",
-            fragments=[dict(ref=ref, part=0, byte_offset=0, text="hello")],
-        )
-        view = ReadyView.model_validate_json(
-            json.dumps(
-                dict(
-                    nodes=[],
-                    through=0,
-                    admitted_through=1,
-                    recent=[
-                        dict(
-                            owner=[excerpt],
-                            preceding=None,
-                            following=None,
-                            omitted_owner_events=0,
-                        )
-                    ],
-                )
-            )
-        )
-        self.assertIn("terminal user-role", render_ready_view(view))

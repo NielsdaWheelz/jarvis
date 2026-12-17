@@ -60,7 +60,7 @@ from jarvis.agent_tools import (
 from jarvis.attachments import AttachmentStore
 from jarvis.library_contract import LIBRARY_MUTATION_IDS
 from jarvis.mail_files import MailFileFailure, MailFiles
-from jarvis.memory_contract import MEMORY_SAVE_NOTE_SPEC
+from jarvis.memory_tools import MEMORY_SAVE_NOTE_SPEC
 from jarvis.nexus_library import LibraryPending, LibraryStore
 from jarvis.presence import Presence
 from jarvis.read_dispatch import ReadToolDispatcher

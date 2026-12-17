@@ -4,7 +4,7 @@ import json
 from collections.abc import Sequence
 from itertools import groupby
 from operator import itemgetter
-from typing import Any, cast
+from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy import RowMapping, text, update
@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from jarvis.db import message, native_invocation
 from jarvis.input_framing import archive_message_text
 from jarvis.library_contract import REFERENCE_ONLY
-from jarvis.memory_contract import RangeReference, RecordReference
 
 EVENT_BYTES, BODY_BYTES, BATCH_EVENTS = 8 * 1024**2, 16 * 1024**2, 64
 
@@ -55,39 +54,55 @@ def submission_id(position: str) -> UUID:
     return uuid5(NAMESPACE_URL, "urn:jarvis:main-memory-save-note:" + position)
 
 
-def _references(tool: str, payload: object) -> dict[str, object]:
-    """Keep identities, never quoted archive content or navigation frontiers."""
-    found: dict[RecordReference | RangeReference, None] = {}
-    pending = [payload]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, list):
-            pending.extend(cast(list[object], item))
-        elif isinstance(item, dict):
-            fields = cast(dict[str, Any], item)
+def _references(tool: str, payload: dict[str, Any]) -> dict[str, object]:
+    """Keep distinct selectors and returned identities, never recalled content."""
+    found: dict[tuple[str, str | int], None] = {}
+
+    def add(key: str, value: Any) -> None:
+        if key == "episode_id" and type(value) is int:
+            found[key, value] = None
+        elif key in {"id", "event_ref", "topic_id"} and isinstance(value, str):
+            # SQL aliases can label arbitrary text as an id.
             try:
-                if "store" in fields and isinstance(fields.get("id"), str):
-                    found[
-                        RecordReference(store=fields["store"], id=UUID(fields["id"]))
-                    ] = None
-                if "start" in fields and "count" in fields:
-                    found[
-                        RangeReference(
-                            start=fields["start"],
-                            count=fields["count"],
-                            generation=fields.get("generation", 1),
-                        )
-                    ] = None
+                found[key, str(UUID(value))] = None
             except ValueError:
                 pass
-            for key, child in fields.items():
-                if key == "window" and isinstance(child, dict):
-                    pending.append(cast(dict[str, object], child).get("records"))
-                else:
-                    pending.append(child)
+
+    for row in payload.get("rows", ()):
+        for key, value in zip(payload["columns"], row, strict=True):
+            if key in {"record_id", "topic_id", "episode_id", "event_ref"}:
+                add("id" if key == "record_id" else key, value)
+
+    for identifier in payload.get("ids") or ():
+        add("id", identifier)
+    add("id", payload.get("around"))
+    add("event_ref", payload.get("event"))
+    for key in ("topic_id", "episode_id"):
+        add(key, payload.get(key))
+    for group, key in (
+        ("topics", "topic_id"),
+        ("children", "topic_id"),
+        ("episodes", "episode_id"),
+    ):
+        for item in payload.get(group, ()):
+            add(key, item[key])
+
+    def event(item: dict[str, Any]) -> None:
+        add("id", item.get("id"))
+        add("event_ref", item.get("event_ref"))
+
+    if tool in {"memory.open", "memory.save_note"}:
+        event(payload)
+    for item in (*payload.get("records", ()), *payload.get("events", ())):
+        event(item)
+    for window in (payload.get("window"), *payload.get("recent_exchanges", ())):
+        if window:
+            event(window["anchor"])
+            for item in (*window.get("preceding", ()), *window.get("following", ())):
+                event(item)
     return {
         "tool_name": tool,
-        "references": [ref.model_dump(mode="json") for ref in list(found)[:100]],
+        "references": [{key: value} for key, value in list(found)[:100]],
         "omitted_reference_count": max(0, len(found) - 100),
     }
 
@@ -122,15 +137,13 @@ def _project_event(row: RowMapping) -> dict[str, Any]:
     attributes: dict[str, object]
     if tool.startswith("memory.") or tool == "receipt.read" or tool in REFERENCE_ONLY:
         kind, body = "memory_reference", ""
-        payload = None
+        payload: dict[str, Any] = {}
         if tool.startswith("memory.") and row["validation"] == "accepted":
             if call:
                 payload = row["proposal"]["arguments"]
-            else:
-                try:
-                    payload = json.loads(row["reply_receipt"]["wire_text"])
-                except ValueError:
-                    pass  # Plain-text rejection.
+            elif row["reply_receipt"]["success"]:
+                reply = json.loads(row["reply_receipt"]["wire_text"])
+                payload = reply.get("result", reply)["value"]
         attributes = _references(tool, payload)
         if tool == "memory.save_note":
             attributes["submission_id"] = str(

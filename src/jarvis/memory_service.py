@@ -15,17 +15,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from jarvis.db import native_attempt
 from jarvis.memory_contract import (
     Closed,
-    DateInput,
-    DateResult,
     MemoryError,
+    MemoryToolFailure,
     NoteReceipt,
     OpenInput,
-    OpenPage,
-    ReadyView,
+    OpenResult,
     SearchInput,
     SearchResult,
     ViewInput,
-    ViewPage,
+    ViewResult,
     ZoomInput,
     ZoomResult,
 )
@@ -41,8 +39,8 @@ from jarvis.memory_publication import (
 from jarvis.ownership import Database
 
 LOGGER = logging.getLogger(__name__)
-type MemoryReadInput = SearchInput | OpenInput | ViewInput | ZoomInput | DateInput
-type MemoryReadResult = SearchResult | OpenPage | ViewPage | ZoomResult | DateResult
+type MemoryReadInput = SearchInput | OpenInput | ViewInput | ZoomInput
+type MemoryReadResult = SearchResult | OpenResult | ViewResult | ZoomResult
 type Event = dict[str, Any]
 
 
@@ -92,53 +90,45 @@ class MemoryService:
             )
             if response.status_code == 200:
                 return model.model_validate_json(response.content)
-            if response.status_code == 404:
-                raise MemoryError("not_found")
-            if response.is_client_error:
-                code = response.json()["error"]["code"]
-                if code != "not_found":
-                    raise MemoryError(code)
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            pass
-        raise MemoryError("unavailable")
+            raise MemoryError(
+                MemoryToolFailure.model_validate_json(response.content).code
+            )
+        except (httpx.HTTPError, ValueError):
+            raise MemoryError("unavailable") from None
 
-    async def turn_view(self) -> ReadyView | None:
+    async def _view(self) -> ViewResult:
+        return await self._request("/v1/view", ViewResult, {})
+
+    async def turn_view(self) -> ViewResult | None:
         await self.publish()
         try:
-            return await self._request("/v1/internal/ready-view", ReadyView)
-        except MemoryError as error:
-            if error.code != "unavailable":
-                raise
+            return await self._view()
+        except MemoryError:
             return None
 
-    async def _read[T: Closed](
-        self, path: str, value: MemoryReadInput, model: type[T], cutoff: int | None
-    ) -> T:
+    async def open(self, value: OpenInput) -> OpenResult:
         return await self._request(
-            "/v1/internal/" + path,
-            model,
-            {"input": value.model_dump(mode="json"), "cutoff": cutoff},
+            "/v1/open", OpenResult, value.model_dump(exclude_none=True)
         )
 
-    async def open(self, value: OpenInput, *, cutoff: int | None) -> OpenPage:
-        return await self._read("open", value, OpenPage, cutoff)
-
-    async def read(self, value: MemoryReadInput, *, cutoff: int) -> MemoryReadResult:
+    async def read(self, value: MemoryReadInput) -> MemoryReadResult:
         match value:
             case SearchInput():
-                return await self._read("search", value, SearchResult, cutoff)
+                return await self._request(
+                    "/v1/search", SearchResult, value.model_dump()
+                )
             case OpenInput():
-                return await self.open(value, cutoff=cutoff)
+                return await self.open(value)
             case ViewInput():
-                return await self._read("view", value, ViewPage, cutoff)
+                return await self._view()
             case ZoomInput():
-                return await self._read("zoom", value, ZoomResult, cutoff)
-            case DateInput():
-                return await self._read("date", value, DateResult, cutoff)
+                return await self._request(
+                    "/v1/zoom", ZoomResult, value.model_dump(exclude_none=True)
+                )
 
     async def save_main_note(self, text: str, position: str) -> NoteReceipt:
         return await self._request(
-            "/v1/internal/notes",
+            "/v1/notes",
             NoteReceipt,
             {"submission_id": str(submission_id(position)), "text": text},
         )
@@ -148,7 +138,7 @@ class MemoryService:
     ) -> tuple[NoteReceipt, str] | None:
         try:
             note = await self._request(
-                f"/v1/internal/notes/{submission_id(position)}",
+                f"/v1/notes/{submission_id(position)}",
                 _SavedNote,
                 remaining=remaining,
             )
@@ -160,6 +150,7 @@ class MemoryService:
 
     def _batch(self, events: Sequence[Event]) -> dict[str, object]:
         return {
+            "projection_version": 2,
             "stream": self._stream,
             "conversation": {"provider": "jarvis"},
             "events": events,

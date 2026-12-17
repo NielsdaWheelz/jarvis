@@ -37,7 +37,7 @@
   "main": {
     "effort": "xhigh",
     "model": "gpt-6.2-sol",
-    "revision": "jarvis-main-one-main-v40"
+    "revision": "jarvis-main-one-main-v41"
   },
   "schema_version": "jarvis-session-compatibility.v6"
 }

@@ -50,7 +50,8 @@ from jarvis.db import (
 )
 from jarvis.event_tools import EVENT_READ_IDS
 from jarvis.library_contract import LIBRARY_CONTEXT_IDS, LIBRARY_READ_IDS
-from jarvis.memory_contract import MEMORY_READ_IDS, MemoryError
+from jarvis.memory_contract import MemoryError
+from jarvis.memory_tools import MEMORY_READ_IDS
 from jarvis.messages import causal_component_ids
 from jarvis.ownership import Database, DeploymentOwnershipDefect, lock_conversation
 from jarvis.receipt_tools import RECEIPT_READ_ID, original_read_position, receipt_scope
@@ -154,8 +155,11 @@ class PostgresReadRecorder:
                 )
                 return None
             receipt, digest = saved
-            if digest != hashlib.sha256(arguments["text"].encode()).hexdigest():
-                raise MemoryError("submission_conflict")
+            if (
+                receipt.native_conversation_id is not None
+                or digest != hashlib.sha256(arguments["text"].encode()).hexdigest()
+            ):
+                raise MemoryError("source_conflict")
             reservation = Reservation(**row["reservation"])
             result: ToolResult = {
                 "type": "Success",

@@ -386,10 +386,6 @@ async def _compose_main(
     )
 
     agents = AgentController(
-        cli_path=settings.agent_cli_path,
-        attachments=attachments,
-        state_directory=settings.agent_state_directory,
-        native_research_grant=settings.native_research_grant,
         actions=actions,
         source_conversation_id=settings.owner_scope,
     )
@@ -612,7 +608,6 @@ async def _serve(
                         mail_files=composition.mail_files,
                         plan=definitions.plan,
                         source_conversation_id=settings.owner_scope,
-                        delegation_changed=agents.delegations.notify_changed,
                         presence=presence,
                     )
 
@@ -647,7 +642,6 @@ async def _serve(
                                 workspace_grant=tokens.enrollment,
                                 attachments=composition.attachments,
                                 mail_files=composition.mail_files,
-                                agents=agents,
                                 presence=presence,
                                 read=ReadToolDispatcher(
                                     host_secrets=settings.host_secrets,
@@ -730,7 +724,6 @@ async def _serve(
                         observe_chat=runner.observe_owner,
                         permissions=runner.permissions,
                         workspace_approvals=composition.workspace_approvals,
-                        mcp_callbacks=agents.mcp_callbacks,
                     )
                     await run_service(service, app, settings.home_socket_path, shutdown)
             finally:

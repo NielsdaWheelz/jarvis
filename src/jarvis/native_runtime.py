@@ -227,7 +227,7 @@ class NativeInputs:
 
     async def require_live_request(
         self, lineage: NativeDispatchLineage, request_ref: UUID
-    ) -> bool:
+    ) -> None:
         if str(request_ref) not in lineage.input_ids:
             raise NativeDefect("write request_ref is outside delivered live inputs")
         async with self.owner.database.connect() as connection:
@@ -235,7 +235,6 @@ class NativeInputs:
                 await connection.execute(
                     select(
                         live_waking_input,
-                        message.c.role,
                         latest_control(self.owner.scope_id)
                         .correlate(None)
                         .scalar_subquery()
@@ -254,7 +253,6 @@ class NativeInputs:
             raise AdmissionClosed("new writes cannot enter after stop")
         if not row.live_waking_input:
             raise NativeDefect("write request_ref is outside delivered live inputs")
-        return row.role == "owner"
 
 
 class RecoverAction(Protocol):

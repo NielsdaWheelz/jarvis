@@ -8,7 +8,6 @@ import os
 import pwd
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -24,8 +23,6 @@ from jarvis.db import APPLICATION_SCHEMA_REVISION
 RELEASE = Path(__file__).resolve().parents[1]
 STATE = Path("/var/lib/jarvis-cutover")
 GOOGLE = Path("/var/lib/jarvis/connectors/google-oauth-state.json")
-AGENT_CLI = Path("/usr/local/libexec/skidbladnir")
-AGENT_STATE = Path("/run/jarvis-skid-state")
 HOLD = RELEASE / "deploy/cutover-hold"
 
 
@@ -47,11 +44,6 @@ def release_check(function, *args, **options):
         ],
         **options,
     )
-
-
-def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def env_values(raw):
@@ -83,33 +75,7 @@ def root_command(script, *args, source_env=False, input=None):
 
 
 def materialize(stage, payload, bootstrap):
-    require(
-        set(payload) == {"agent", "jarvis.env"},
-        "unexpected private inputs",
-    )
-    owner, state, cli = payload["agent"]
-    require(
-        re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", owner)
-        and all(re.fullmatch(r"/[a-zA-Z0-9_./-]+", p) for p in (cli, state)),
-        "invalid enrolled worker origin",
-    )
-    account = pwd.getpwnam(owner)
-    origin = Path(state)
-    require(
-        origin.resolve(strict=True) == origin
-        and origin.is_dir()
-        and origin.stat().st_uid == account.pw_uid
-        and stat.S_IMODE(origin.stat().st_mode) == 0o700,
-        "enrolled worker state is unavailable",
-    )
-    binary = Path(cli)
-    require(
-        binary.resolve(strict=True) == binary
-        and binary.is_file()
-        and binary.stat().st_uid in {0, account.pw_uid}
-        and stat.S_IMODE(binary.stat().st_mode) == 0o755,
-        "enrolled worker executable is unavailable",
-    )
+    require(set(payload) == {"jarvis.env"}, "unexpected private inputs")
     assistant = payload["jarvis.env"].encode()
     publish(stage / "jarvis.env", assistant)
     if not bootstrap:
@@ -121,7 +87,7 @@ def materialize(stage, payload, bootstrap):
             ),
             "private provisioning requires the original owner identities",
         )
-    return [owner, state, cli, digest(binary)], assistant
+    return assistant
 
 
 def preserve_local_workspace(stage, *, bootstrap):
@@ -143,7 +109,7 @@ def preserve_local_workspace(stage, *, bootstrap):
         os.chown(stage / "google-oauth-state.json", service.pw_uid, service.pw_gid)
 
 
-def changed_authority(stage, agent, assistant):
+def changed_authority(stage, assistant):
     old = env_values((ETC / "jarvis.env").read_bytes())
     new = env_values(assistant)
     changed = {k.decode() for k in set(old) | set(new) if old.get(k) != new.get(k)}
@@ -168,13 +134,6 @@ def changed_authority(stage, agent, assistant):
         domains.add("attachments")
     if any(k.startswith("JARVIS_CODEX_") for k in changed):
         domains.add("native")
-    if not (
-        AGENT_CLI.exists()
-        and digest(AGENT_CLI) == agent[-1]
-        and AGENT_STATE.exists()
-        and os.path.samefile(AGENT_STATE, agent[1])
-    ):
-        domains.add("worker")
     return {**document, "authority_changes": sorted(domains)}
 
 
@@ -210,14 +169,8 @@ def activation(stage, document, private):
     return True
 
 
-def apply_private(stage, agent, expected, change, *, bootstrap, authority_changes):
-    options = []
-    if bootstrap or "worker" in authority_changes:
-        publish(
-            stage / "agent.json",
-            json.dumps({"change": change, "agent": agent}).encode(),
-        )
-        options.append("--bootstrap" if bootstrap else "--install-worker")
+def apply_private(stage, expected, *, bootstrap):
+    options = ["--bootstrap"] if bootstrap else []
     root_command(
         "memory_credentials.py",
         stage,
@@ -300,15 +253,15 @@ def main():
     raw = sys.stdin.buffer.read(2_097_153)
     require(len(raw) <= 2_097_152, "provisioning inputs too large")
     payload = json.loads(raw)
-    bound = dict(payload)
+    digest_input = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     private = bootstrap or operation == "private-state"
     reader = operation == "backup-reader"
     with tempfile.TemporaryDirectory(prefix="provision-", dir=STATE) as work:
         stage = Path(work)
         if private:
-            agent, expected = materialize(stage, payload, bootstrap)
-            origin = Path(agent[1]).stat()
-            bound["agent"] = [*agent, origin.st_dev, origin.st_ino]
+            expected = materialize(stage, payload, bootstrap)
         else:
             proof = payload if reader else payload["reader"]
             reader_check = [sys.executable, RELEASE / "deploy/qualified-reader"]
@@ -328,14 +281,9 @@ def main():
                 )
         if bootstrap:
             preserve_local_workspace(stage, bootstrap=True)
-            apply_private(
-                stage, agent, expected, change, bootstrap=True, authority_changes=[]
-            )
+            apply_private(stage, expected, bootstrap=True)
             print("bootstrap declarations installed. awaiting first owner enablement.")
             return
-        digest_input = hashlib.sha256(
-            json.dumps(bound, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
         units = "jarvis-backup.service"
         if not reader:
             units = "jarvis.service," + units
@@ -388,12 +336,11 @@ def main():
         if phase == "held" or previous.get("change") != change:
             if private:
                 preserve_local_workspace(stage, bootstrap=False)
-                domains = changed_authority(stage, agent, expected)
+                domains = changed_authority(stage, expected)
             else:
                 domains = {"authority_changes": []}
             if phase == "applying" and args.repair_of:
                 # Earlier mutation can make the source settings insufficient proof.
-                # Worker installation follows a recorded or current worker change.
                 prior = previous.get("authority_changes", [])
                 if private:
                     prior = [
@@ -464,14 +411,7 @@ def main():
             publish(stage / "google-oauth-state.json", credential.read_bytes())
             service = pwd.getpwnam("jarvis")
             os.chown(stage / "google-oauth-state.json", service.pw_uid, service.pw_gid)
-            apply_private(
-                stage,
-                agent,
-                expected,
-                change,
-                bootstrap=False,
-                authority_changes=details["authority_changes"],
-            )
+            apply_private(stage, expected, bootstrap=False)
         elif reader:
             subprocess.run(
                 [*reader_check, "publish", RELEASE, reader_input], check=True

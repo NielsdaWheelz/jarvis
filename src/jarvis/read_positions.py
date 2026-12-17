@@ -39,6 +39,7 @@ from sqlalchemy import RowMapping, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from jarvis.admission import lock_tool_attempt
+from jarvis.agent_tools import AGENT_LIST_ID
 from jarvis.attachment_tools import SUBMISSION_READ_IDS
 from jarvis.db import (
     message,
@@ -74,17 +75,7 @@ FRESH_READ_IDS = (
     | LIBRARY_READ_IDS
     | LIBRARY_CONTEXT_IDS
     | WORKSPACE_READ_IDS
-    | {
-        ToolId("agent.info"),
-        ToolId("agent.work_inspect"),
-        ToolId("agent.input_history"),
-        ToolId("agent.conversations"),
-        ToolId("agent.workspace_reference"),
-        ToolId("agent.observe"),
-        ToolId("agent.trust_inspect"),
-        ToolId("agent.trust_observe"),
-    }
-    | {RECEIPT_READ_ID, ToolId("web.read"), *MEMORY_READ_IDS}
+    | {AGENT_LIST_ID, RECEIPT_READ_ID, ToolId("web.read"), *MEMORY_READ_IDS}
 )
 
 

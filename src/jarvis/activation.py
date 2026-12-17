@@ -27,7 +27,6 @@ type AuthorityArea = Literal[
     "gmail",
     "calendar",
     "attachments",
-    "worker",
     "events",
     "owner",
     "database",
@@ -344,9 +343,7 @@ async def action_activation_verdicts(
                         )
                     else:
                         namespace = tool.partition(".")[0]
-                        area = {"agent": "worker", "attachment": "attachments"}.get(
-                            namespace, namespace
-                        )
+                        area = "attachments" if namespace == "attachment" else namespace
                         if area in changes or changes.intersection(
                             {"owner", "database"}
                         ):

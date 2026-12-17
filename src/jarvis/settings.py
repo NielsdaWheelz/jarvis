@@ -13,12 +13,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import (
     AfterValidator,
     Field,
-    Json,
     SecretStr,
     field_validator,
 )
 
-from jarvis.agent_tools import NativeResearchGrant
 from jarvis.codex_config import CodexHostConfig
 from jarvis.config import ConfigurationError
 from jarvis.database_config import (
@@ -66,9 +64,6 @@ class Settings(DatabaseSettings):
         default=None, pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
     )
     home_socket_path: AbsolutePath = HOME_SOCKET_PATH
-    agent_cli_path: Path
-    agent_state_directory: Path
-    native_research_grant: Json[NativeResearchGrant] | None = None
     workspace_project_id: str | None = Field(
         default=None, pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
     )
@@ -127,11 +122,7 @@ class Settings(DatabaseSettings):
             raise ValueError("setting must be non-empty without edge whitespace")
         return value
 
-    @field_validator(
-        "agent_cli_path",
-        "agent_state_directory",
-        "google_oauth_state_path",
-    )
+    @field_validator("google_oauth_state_path")
     @classmethod
     def _absolute_runtime_directory(cls, value: Path) -> Path:
         if not value.is_absolute():

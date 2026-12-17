@@ -33,7 +33,6 @@ from llm_tools import (
     ToolBinding,
     ToolEffect,
     ToolExecutor,
-    ToolId,
     ToolResult,
     raw_input_digest,
 )
@@ -49,26 +48,14 @@ from jarvis.actions import (
     ActionStore,
     StoredAction,
     action_replay_result,
-    followup_placement,
     retired_worker_action,
     validate_workspace_receipt,
     workspace_invocation_live,
 )
 from jarvis.admission import AdmissionClosed, ExactToolBudgetFactory
-from jarvis.agent_control import AgentController
 from jarvis.agent_tools import (
-    AGENT_WRITE_IDS,
+    AGENT_DELEGATE_ID,
     AgentDelegateInput,
-    AgentError,
-    AgentFeedbackInput,
-    AgentPlacement,
-    AgentSendInput,
-    AgentStartInput,
-    AgentStopAssignmentInput,
-    AgentTargetInput,
-    AgentTrustGrantInput,
-    AgentWorktreeRemoveInput,
-    AgentWriteTarget,
 )
 from jarvis.attachments import AttachmentStore
 from jarvis.library_contract import LIBRARY_MUTATION_IDS
@@ -107,7 +94,7 @@ LOGGER = logging.getLogger(__name__)
 class WriteAuthority(Protocol):
     async def require_live_request(
         self, lineage: NativeDispatchLineage, request_ref: UUID
-    ) -> bool: ...
+    ) -> None: ...
 
 
 class WriteToolDispatcher:
@@ -123,7 +110,6 @@ class WriteToolDispatcher:
         workspace_grant: Callable[[], WorkspaceEnrollment | None],
         attachments: AttachmentStore,
         mail_files: MailFiles,
-        agents: AgentController,
         read: ReadToolDispatcher,
         presence: Presence,
         source_conversation_id: str,
@@ -137,7 +123,6 @@ class WriteToolDispatcher:
         self._workspace_grant = workspace_grant
         self._attachments = attachments
         self._mail_files = mail_files
-        self._agents = agents
         self._read = read
         self._presence = presence
         self._source_conversation_id = source_conversation_id
@@ -232,22 +217,10 @@ class WriteToolDispatcher:
         lineage: NativeDispatchLineage,
     ) -> DispatchResult:
         request_id = UUID(request.request_ref)
-        owner_request = await self._checkpoint.require_live_request(lineage, request_id)
+        await self._checkpoint.require_live_request(lineage, request_id)
         await self._read.recover_budget(lineage=lineage, budgets=budgets)
         tool_id = binding.spec.id
         payload = request.arguments
-        if (
-            isinstance(payload, AgentFeedbackInput)
-            and request.existing_action_ref is None
-            and not owner_request
-        ):
-            return host_rejected("feedback_requires_owner_request")
-        if (
-            isinstance(payload, AgentWorktreeRemoveInput)
-            and request.existing_action_ref is None
-            and not owner_request
-        ):
-            return host_rejected("worktree_removal_requires_owner_request")
         arguments = request.model_dump(mode="json")
         if request.existing_action_ref is None:
             linked = await self._actions.action_for_invocation(
@@ -262,13 +235,13 @@ class WriteToolDispatcher:
                 ):
                     raise ToolDispatchDefect("linked action changed its request")
                 if (
-                    tool_id in AGENT_WRITE_IDS
+                    tool_id == AGENT_DELEGATE_ID
                     and linked.status == "queued"
                     and linked.attempts == 0
                 ):
                     if cancellation.cancelled or self._closing:
                         return host_rejected("write_admission_stopped")
-                    result = await execute_recorded_action(
+                    return await execute_recorded_action(
                         self._actions,
                         action_id=linked.id,
                         binding=binding,
@@ -277,8 +250,6 @@ class WriteToolDispatcher:
                         source_conversation_id=self._source_conversation_id,
                         presence=self._presence,
                     )
-                    self._agents.delegations.notify_changed()
-                    return result
                 return _existing_action_result(linked)
 
         def before_entry_failure(exc: WorkspaceError) -> DispatchResult:
@@ -351,91 +322,6 @@ class WriteToolDispatcher:
             raise ToolDispatchDefect("write replay policy has no action contract")
         if contains_secret(arguments, self._host_secrets):
             return completed_tool_result(dict(_INVALID_INPUT))
-        capture: AgentWriteTarget | AgentPlacement | AgentError | None = None
-        placement: AgentPlacement | None = None
-        if isinstance(payload, AgentDelegateInput) and payload.target is not None:
-            capture = await self._agents.locate(
-                ToolId("agent.send"),
-                AgentSendInput(
-                    target=payload.target,
-                    text=payload.brief,
-                    attachments=payload.attachments,
-                    mode=payload.mode,
-                    thread_references=payload.thread_references,
-                ),
-            )
-            if isinstance(capture, AgentWriteTarget):
-                assert capture.managed_actor is not None
-                placement = AgentPlacement(
-                    machine=payload.target.machine,
-                    machine_id=capture.managed_actor.session.machine,
-                    lifecycle=capture.lifecycle,
-                )
-        elif isinstance(payload, AgentStopAssignmentInput):
-            from jarvis.actions import delegation_state, is_registered_delegation
-
-            prior = await self._actions.action_in_component(request_id, payload.job_id)
-            if (
-                prior is None
-                or not is_registered_delegation(prior)
-                or delegation_state(prior).outcome is not None
-            ):
-                capture = AgentError(code="assignment_unavailable", dispatch="not_sent")
-            elif prior.agent_placement.native_account is not None:
-                capture = prior.agent_placement
-            elif subject := delegation_state(prior).managed.subject:
-                capture = prior.agent_placement.model_copy(
-                    update={"stop_subject": subject.ref()}
-                )
-            else:
-                capture = AgentError(code="assignment_unbound", dispatch="not_sent")
-        elif tool_id in AGENT_WRITE_IDS and isinstance(payload, AgentTargetInput):
-            capture = await self._agents.locate(tool_id, payload)
-        elif isinstance(
-            payload,
-            AgentDelegateInput
-            | AgentStartInput
-            | AgentTrustGrantInput
-            | AgentWorktreeRemoveInput,
-        ):
-            if isinstance(payload, AgentDelegateInput) and payload.after is not None:
-                prior = await self._actions.action_in_component(
-                    request_id, payload.after
-                )
-                capture = None if prior is None else followup_placement(prior)
-                if capture is None:
-                    capture = AgentError(code="job_not_found", dispatch="not_sent")
-                else:
-                    capture = await self._agents.refresh_launch_scope(capture)
-            else:
-                assert payload.machine is not None
-                capture = await self._agents.resolve_machine(
-                    payload.machine,
-                    payload.profile
-                    if isinstance(payload, AgentDelegateInput | AgentStartInput)
-                    else None,
-                    interface=payload.interface
-                    if isinstance(payload, AgentDelegateInput | AgentStartInput)
-                    else None,
-                    fresh_assignment=payload
-                    if isinstance(payload, AgentDelegateInput)
-                    else None,
-                )
-        if (
-            isinstance(payload, AgentTrustGrantInput | AgentWorktreeRemoveInput)
-            and isinstance(capture, AgentPlacement)
-            and capture.machine_id != payload.machineId
-        ):
-            capture = AgentError(
-                code="machine_changed", dispatch="not_sent", machine=payload.machine
-            )
-        if isinstance(capture, AgentError):
-            return completed_tool_result(
-                {
-                    "type": "Failure",
-                    "error": capture.model_dump(mode="json", exclude_none=True),
-                }
-            )
 
         async def check_admitted(connection: AsyncConnection) -> None:
             if authorize is not None:
@@ -515,10 +401,9 @@ class WriteToolDispatcher:
             through_checkpoint=str(lineage.through_checkpoint),
             model_step_ordinal=lineage.ordinal,
             input_message_ids=tuple(map(str, lineage.input_ids)),
-            agent_target=capture if isinstance(capture, AgentWriteTarget) else None,
-            agent_placement=capture
-            if isinstance(capture, AgentPlacement)
-            else placement,
+            agent_placement=payload.placement
+            if isinstance(payload, AgentDelegateInput)
+            else None,
             workspace=frozen,
             workspace_prepare_attempts=prepare_attempts,
             workspace_prepare_seconds=prepare_seconds,
@@ -563,7 +448,6 @@ class WriteToolDispatcher:
         )
         if staging and not isinstance(result, DispatchSuspended):
             await _discard_mail_stage(self._mail_files, action_id)
-        self._agents.delegations.notify_changed()
         return result
 
     async def _publish_outcome(self, action_id: UUID) -> None:
@@ -619,6 +503,8 @@ async def execute_recorded_action(
     if stored is None:
         raise ToolDispatchDefect("recorded action is unavailable in the owner's scope")
     require_current_action_binding(stored, plan)
+    if stored.status != "queued":
+        return _existing_action_result(stored)
     grant = plan.grant(binding.spec.id)
     recorder = ActionPositionRecorder(
         store=actions,
@@ -647,6 +533,8 @@ async def execute_recorded_action(
                 telemetry=NoTelemetry(),
             ),
         )
+    except AdmissionClosed:
+        return host_rejected("action_was_cancelled", HostRef(str(action_id)))
     except RecoveryRequired:
         return DispatchSuspended(HostRef(str(action_id)), WaitingFor.system)
     finally:
@@ -656,7 +544,7 @@ async def execute_recorded_action(
 
 # These are the durable actions with an original settlement path below.
 RECOVERABLE_ACTION_IDS = WRITE_TOOL_IDS.union(
-    AGENT_WRITE_IDS, LOCAL_RETRY_ACTION_IDS, WORK_MUTATION_IDS, LIBRARY_MUTATION_IDS
+    LOCAL_RETRY_ACTION_IDS, WORK_MUTATION_IDS, LIBRARY_MUTATION_IDS
 )
 
 
@@ -673,7 +561,6 @@ class ActionRecovery:
         mail_files: MailFiles,
         plan: FrozenToolPlan,
         source_conversation_id: str,
-        delegation_changed: Callable[[], None],
         presence: Presence,
     ) -> None:
         self._actions = actions
@@ -684,7 +571,6 @@ class ActionRecovery:
         self._mail_files = mail_files
         self._plan = plan
         self._source_conversation_id = source_conversation_id
-        self._delegation_changed = delegation_changed
         self._presence = presence
 
     @property
@@ -781,15 +667,7 @@ class ActionRecovery:
             raise RuntimeError(
                 "entered action has no supported reconciliation procedure"
             )
-        if (
-            stored.execution_contract.replay_policy is ReplayPolicy.BilledOnce
-            and stored.status == "executing"
-        ):
-            # Reporting an entered one-shot command never requires the new
-            # deployment to retain its old executable/profile configuration.
-            await self._actions.reconcile_agent_receipt(stored.id)
-            return
-        binding = self._binding(stored)
+        binding = require_current_action_binding(stored, self._plan)
         if (
             stored.tool_name in WORK_MUTATION_IDS
             or stored.tool_name in LIBRARY_MUTATION_IDS
@@ -823,15 +701,6 @@ class ActionRecovery:
             current = await self._require(stored.id)
             if current.status in {"succeeded", "failed", "uncertain", "cancelled"}:
                 return
-            if current.execution_contract.replay_policy is ReplayPolicy.BilledOnce:
-                if current.status == "queued" and current.attempts == 0:
-                    if not allow_queued_execution:
-                        return
-                    if not await self._execute(current.id, binding):
-                        return
-                else:
-                    await self._actions.reconcile_agent_receipt(current.id)
-                continue
             if current.tool_name in LOCAL_RETRY_ACTION_IDS:
                 if action_replay_result(current) is not None:
                     return
@@ -865,14 +734,10 @@ class ActionRecovery:
             source_conversation_id=self._source_conversation_id,
             presence=self._presence,
         )
-        self._delegation_changed()
         return (
             not isinstance(result, DispatchSuspended)
             or (await self._require(action_id)).status != "queued"
         )
-
-    def _binding(self, stored: StoredAction) -> ToolBinding[Any, Any, Any]:
-        return require_current_action_binding(stored, self._plan)
 
     async def recover_staged_files(self) -> None:
         for pending in await self._attachments.pending():

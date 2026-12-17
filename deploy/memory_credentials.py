@@ -1,7 +1,6 @@
 """Publish private state under the Jarvis deployment lock."""
 
 import asyncio
-import json
 import os
 import pwd
 import subprocess
@@ -71,14 +70,13 @@ def bootstrap_schema(connection):
         raise RuntimeError("bootstrap requires an uninitialized database")
 
 
-async def install_staged(stage, operation):
+async def install_staged(stage, *, bootstrap):
     from jarvis.db import create_engine
     from jarvis.ownership import deployment_ownership
 
     engine = create_engine(os.environ["JARVIS_MIGRATION_DATABASE_URL"])
     try:
         async with deployment_ownership(engine) as db:
-            bootstrap = operation == "--bootstrap"
             assistant = (stage / "jarvis.env").read_bytes()
             if bootstrap:
                 async with db.begin() as conn:
@@ -94,18 +92,6 @@ async def install_staged(stage, operation):
                 await require_initialized_schema(db)
                 if any(entries.get(k.encode()) != v for k, v in old.items()):
                     raise RuntimeError("need original owner identities")
-            if bootstrap or operation == "--install-worker":
-                config = json.loads((stage / "agent.json").read_bytes())
-                helper = Path(__file__).with_name("install-agent-client")
-                await asyncio.to_thread(
-                    subprocess.run,
-                    [
-                        helper,
-                        "--bootstrap" if bootstrap else config["change"],
-                        *config["agent"],
-                    ],
-                    check=True,
-                )
             for path, mode, group in (
                 ("/var/lib/jarvis/connectors", "0700", "jarvis"),
                 ("/var/cache/jarvis", "0750", "codex-clients"),
@@ -136,11 +122,10 @@ if __name__ == "__main__":
         if len(sys.argv) not in (2, 3) or sys.argv[2:] not in (
             [],
             ["--bootstrap"],
-            ["--install-worker"],
         ):
             raise RuntimeError("invalid private state operation")
         stage, *options = sys.argv[1:]
-        asyncio.run(install_staged(Path(stage), options[0] if options else ""))
+        asyncio.run(install_staged(Path(stage), bootstrap=bool(options)))
     except Exception as error:
         # Database exceptions and environment contents are private.
         print(

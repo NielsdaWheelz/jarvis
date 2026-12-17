@@ -87,6 +87,7 @@ from jarvis.read_dispatch import ReadToolDispatcher
 from jarvis.read_positions import PostgresReadRecorder
 from jarvis.service import JarvisService
 from jarvis.stock_observations import StockObservationWriter, stock_observation_events
+from jarvis.tool_results import completed_tool_result
 from tests.capture_retry import Archive, exercise_notes, journal_for, propose
 
 
@@ -552,9 +553,11 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_search_read_error_is_a_declared_failure(self):
         journal, attempt = await self.arm_personal()
-        _, search = await self.memory_call(
-            journal, attempt, MEMORY_SEARCH_SPEC, SearchInput(query="peer")
-        )
+        args = journal, attempt, MEMORY_SEARCH_SPEC, SearchInput(query="peer")
+        with patch("tests.capture_retry.uuid4", return_value=uuid4()):
+            lineage, search = await self.memory_call(*args)
+            replay, _ = await self.memory_call(*args)
+        self.assertEqual(replay.invocation_id, lineage.invocation_id)
 
         async def fail_read(response):
             raise httpx.ReadError("lost after dispatch", request=response.request)
@@ -563,6 +566,10 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
         failed = await search(42)
         self.assertEqual(failed.result["error"]["code"], "unavailable")
         self.assertEqual(self.archive.requests[-1][2]["cutoff"], 42)
+        await journal.record_reply(
+            lineage.invocation_id,
+            dispatch_reply(completed_tool_result(failed.result)),
+        )
         with self.sql.begin():
             state, settlement = self.sql.execute(
                 select(read_position.c.state, read_position.c.settlement)

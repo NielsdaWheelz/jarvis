@@ -299,6 +299,8 @@ class JarvisService:
                 async with self._active_lock:
                     self._active_cancellation = None
                     self.presence.clear_attempt()
+            # A final disposition can stop an input with a running delegation.
+            self._delegations.notify_changed()
             self.request_delivery()
             LOGGER.info(
                 "native main completed: status=%s elapsed_ms=%.3f",

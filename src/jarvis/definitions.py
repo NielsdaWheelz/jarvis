@@ -46,7 +46,7 @@ from provider_runtime.agent_runtime import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-from jarvis.agent_tools import AGENT_READ_IDS, AGENT_WRITE_IDS
+from jarvis.agent_tools import AGENT_DELEGATE_ID, AGENT_LIST_ID
 from jarvis.attachment_tools import SUBMISSION_READ_IDS, SUBMISSION_WRITE_IDS
 from jarvis.config import decode_config_json
 from jarvis.event_tools import EVENT_MUTATION_IDS, EVENT_READ_IDS
@@ -98,7 +98,7 @@ MAIN_READ_IDS = (
     ToolId("web.search"),
     ToolId("web.read"),
     *MEMORY_READ_IDS,
-    *AGENT_READ_IDS,
+    AGENT_LIST_ID,
     *WORK_READ_IDS,
     RECEIPT_READ_ID,
     *EVENT_READ_IDS,
@@ -114,7 +114,7 @@ MAIN_TOOL_LIMITS = RunLimits(
 MAIN_WRITE_IDS = (
     CATALOG_WRITE_ID,
     ToolId("gmail.create_draft"),
-    *AGENT_WRITE_IDS,
+    AGENT_DELEGATE_ID,
     *WORK_MUTATION_IDS,
     *LIBRARY_MUTATION_IDS,
     *EVENT_MUTATION_IDS,

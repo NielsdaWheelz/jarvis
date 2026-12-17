@@ -53,7 +53,6 @@ from jarvis.home_reads import (
 from jarvis.home_uploads import attachment_response, read_submission
 from jarvis.mail_editor import MailEditor
 from jarvis.mail_editor_http import build_mail_editor_router
-from jarvis.mcp_callbacks import McpCallbacks
 from jarvis.memory_contract import CURSOR_CHARACTERS, Store
 from jarvis.memory_service import MemoryService
 from jarvis.messages import (
@@ -169,14 +168,11 @@ def create_home_app(
     observe_chat: Callable[[], Awaitable[None]] | None = None,
     permissions: Permissions | None = None,
     workspace_approvals: WorkspaceApprovals | None = None,
-    mcp_callbacks: McpCallbacks | None = None,
     library: LibraryStore | None = None,
 ) -> FastAPI:
     app = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
     )
-    if mcp_callbacks is not None:
-        app.include_router(mcp_callbacks.router())
     catalog = HomePages(pages)
     editor_epoch = mail_editor.epoch if mail_editor is not None else None
     library_account = library.account_id if library is not None else None

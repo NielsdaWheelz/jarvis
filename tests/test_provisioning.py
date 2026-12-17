@@ -13,7 +13,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID, uuid4
 
-from llm_tools import ParsedJson, ToolCatalog, raw_input_digest
 from sqlalchemy import create_engine
 
 from jarvis.activation import (
@@ -21,7 +20,7 @@ from jarvis.activation import (
     action_activation_verdicts,
     quiet_source_start,
 )
-from jarvis.agent_tools import AGENT_DELEGATE_ID, agent_family
+from jarvis.agent_tools import AGENT_DELEGATE_ID
 from jarvis.codex_config import CodexHostConfig
 from jarvis.db import action, message
 from jarvis.native_cutover import MaintenanceWork, OwnerControl
@@ -129,14 +128,10 @@ class PrivateProvisioning(unittest.TestCase):
             proposed = original + (
                 b"JARVIS_CODEX_HOST_CONFIG_PATH=/host\n" if changed else b""
             )
-            worker = root / "worker"
-            worker.write_bytes(b"worker")
-            worker.chmod(0o755)
             google = root / "google-oauth-state.json"
             google.write_bytes(b"{}")
             payload = {
                 "jarvis.env": proposed.decode(),
-                "agent": ["fixture", str(root), str(worker)],
             }
             steps = []
             stdin = SimpleNamespace(buffer=BytesIO(json.dumps(payload).encode()))
@@ -197,8 +192,6 @@ class PrivateProvisioning(unittest.TestCase):
                 live.write_bytes((stage / "jarvis.env").read_bytes())
 
             with (
-                patch.object(provision, "AGENT_STATE", root),
-                patch.object(provision, "AGENT_CLI", worker),
                 patch.object(provision, "GOOGLE", google),
                 patch.object(provision, "ETC", root),
                 patch.object(provision, "STATE", state),
@@ -253,46 +246,208 @@ class PrivateProvisioning(unittest.TestCase):
                         ],
                     )
 
-    def test_private_worker_install_follows_changed_authority(self):
-        for bootstrap, changes, options in (
-            (False, [], ()),
-            (False, ["worker"], ("--install-worker",)),
-            (True, [], ("--bootstrap",)),
+    def test_private_state_sender_and_receiver(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        installed = root / "installed"
+        installed.mkdir()
+        live = installed / "jarvis.env"
+        google = installed / "google-oauth-state.json"
+        source = root / "private.env"
+        environment = "".join(
+            f"JARVIS_{key}=fixture\n"
+            for key in (
+                "OWNER_SCOPE",
+                "OWNER_ARCHIVE_KEY",
+                "MAPS_API_KEY",
+                "NEXUS_ORIGIN",
+                "NEXUS_WORK_TOKEN",
+                "NEXUS_LIBRARY_ACCOUNT_ID",
+                "NEXUS_LIBRARY_TOKEN",
+                "NEXUS_LIBRARY_TIER",
+            )
+        )
+        ssh = root / "ssh"
+        ssh.write_text(f"""#!/bin/bash
+if [[ "$*" == *readlink* ]]; then
+  echo /opt/jarvis/releases/{COMMIT}
+else
+  echo "$@" >&2
+  cat
+fi
+""")
+        ssh.chmod(0o755)
+
+        def publish_candidate(script, stage, *options, source_env):
+            self.assertEqual(script, "memory_credentials.py")
+            self.assertEqual(options, ("--bootstrap",) if not source_env else ())
+            for destination in (live, google):
+                provision.publish(destination, (stage / destination.name).read_bytes())
+
+        for flag, change, repair in (
+            ("--bootstrap", COMMIT, []),
+            ("--change", CHANGE, []),
+            ("--change", str(UUID(int=2)), ["--repair-of", CHANGE]),
         ):
+            bootstrap = flag == "--bootstrap"
+            operation = "bootstrap" if bootstrap else "private-state"
+            stage = root / change
+            stage.mkdir()
+            source.write_text(environment + f"JARVIS_BRAVE_API_KEY={change}\n")
+            if not bootstrap:
+                google.write_bytes(b'{"status":"connected"}')
+            result = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-u",
+                    DEPLOY / "install-private-state",
+                    flag,
+                    change,
+                    *repair,
+                ],
+                capture_output=True,
+                check=True,
+                env={
+                    "PATH": f"{root}:{os.environ['PATH']}",
+                    "JARVIS_SOURCE_ENVIRONMENT": str(source),
+                },
+            )
+            self.assertEqual(
+                result.stderr.decode().split("/deploy/provision-change ")[1].split(),
+                [operation, change, COMMIT, *repair],
+            )
+            payload = json.loads(result.stdout)
+            self.assertEqual(set(payload), {"jarvis.env"})
+            self.assertNotIn("JARVIS_AGENT_", payload["jarvis.env"])
             with (
-                self.subTest(bootstrap=bootstrap, changes=changes),
-                TemporaryDirectory() as tmp,
-                patch.object(provision, "root_command") as command,
+                patch.object(provision, "ETC", installed),
+                patch.object(provision, "GOOGLE", google),
+                patch.object(provision.os, "chown"),
                 patch.object(provision.os, "fchown"),
+                patch.object(provision.pwd, "getpwnam", return_value=Mock()),
+                patch.object(
+                    provision, "root_command", side_effect=publish_candidate
+                ) as command,
             ):
-                stage = Path(tmp)
-                for name in ("jarvis.env", "google-oauth-state.json"):
-                    (stage / name).write_bytes(b"fixture")
-                with (
-                    patch.object(provision, "ETC", stage),
-                    patch.object(
-                        provision, "GOOGLE", stage / "google-oauth-state.json"
-                    ),
-                ):
-                    provision.apply_private(
-                        stage,
-                        ["fixture"],
-                        b"fixture",
-                        CHANGE,
-                        bootstrap=bootstrap,
-                        authority_changes=changes,
-                    )
+                previous = live.read_bytes() if not bootstrap else None
+                if not bootstrap:
+                    for key in ("JARVIS_OWNER_SCOPE", "JARVIS_OWNER_ARCHIVE_KEY"):
+                        altered = payload["jarvis.env"].replace(
+                            f"{key}=fixture", f"{key}=other"
+                        )
+                        with self.assertRaisesRegex(RuntimeError, "original owner"):
+                            provision.materialize(stage, {"jarvis.env": altered}, False)
+                        self.assertEqual(live.read_bytes(), previous)
+                expected = provision.materialize(stage, payload, bootstrap)
+                provision.preserve_local_workspace(stage, bootstrap=bootstrap)
+                self.assertEqual(live.read_bytes() if live.exists() else None, previous)
+                provision.apply_private(stage, expected, bootstrap=bootstrap)
+                self.assertEqual(live.read_bytes(), payload["jarvis.env"].encode())
+                self.assertEqual(
+                    json.loads(google.read_bytes())["status"],
+                    "disconnected" if bootstrap else "connected",
+                )
                 command.assert_called_once_with(
                     "memory_credentials.py",
                     stage,
-                    *options,
+                    *(["--bootstrap"] if bootstrap else []),
                     source_env=not bootstrap,
                 )
-                self.assertEqual((stage / "agent.json").exists(), bool(options))
+
+    def test_first_release_switches_after_stopped_checks(self):
+        script = (DEPLOY / "activate-release").read_text()
+        authority = next(
+            line
+            for line in script.splitlines()
+            if line.endswith('>"$scratch/authority.json"')
+        )
+        install = script[script.index("install_selection()") : script.index("pages=/")]
+        with TemporaryDirectory() as tmp:
+            current = Path(tmp) / "current"
+            current.symlink_to("releases/old")
+            subprocess.run(
+                [
+                    "/bin/bash",
+                    "-euc",
+                    """
+systemctl() { return 0; }
+sync() { return 0; }
+install() { cp "$7" "$8"; }
+mv() { command mv -f "$2" "$3"; }
+"""
+                    + install.replace("/opt/jarvis", "$scratch").replace(
+                        "/etc/systemd/system", "$scratch"
+                    )
+                    + authority
+                    + "\ninstall_selection",
+                ],
+                env={"scratch": tmp, "release": str(DEPLOY.parent), "commit": COMMIT},
+                check=True,
+            )
+            self.assertEqual(str(current.readlink()), f"releases/{COMMIT}")
+            self.assertEqual(
+                (Path(tmp) / "jarvis.service").read_bytes(),
+                (DEPLOY / "jarvis.service").read_bytes(),
+            )
+            self.assertEqual(
+                json.loads((Path(tmp) / "authority.json").read_bytes()),
+                {"authority_changes": []},
+            )
+        self.assertLess(script.index(authority), script.index("if ! check_maintenance"))
+        self.assertIn('\ninstall_selection\n"$custody" commit', script)
+        self.assertNotIn("install-private-state", script)
+
+    def test_containment_probes_only_scoped_discovery(self):
+        script = (DEPLOY / "verify-containment").read_text()
+        checks = script[
+            script.index('[[ " $(systemctl show -p SupplementaryGroups') : script.index(
+                "sudo -n systemctl is-active --quiet jarvis.service"
+            )
+        ]
+        probe = script[
+            script.index("systemd-run --quiet --wait --pipe --collect --uid=jarvis") :
+        ]
+        probe = probe[: probe.index("\n\n")]
+        for snapshot, groups, home, privileges, valid in (
+            ("{}", "a skid-client b", "yes", "yes", True),
+            ('{"hosts":[]}', "skid-client", "yes", "yes", True),
+            ('{"sessions":[{}]}', "skid-client", "yes", "yes", False),
+            ('{"quotas":[]}', "skid-client", "yes", "yes", False),
+            ("{}", "a skid-client-old", "yes", "yes", False),
+            ("{}", "skid-client", "no", "yes", False),
+            ("{}", "skid-client", "yes", "no", False),
+        ):
+            completed = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-euc",
+                    """set -o pipefail
+systemctl() {
+  [[ "$*" == "show -p $3 --value jarvis.service" ]] && echo "${!3}"
+}
+systemd-run() {
+  [[ "$*" == *--uid=jarvis*--property=SupplementaryGroups=skid-client* ]] &&
+  [[ "$*" == *--unix-socket*"/run/skid/jarvis/sock"* ]] &&
+  [[ "$*" == */skid.v1.SkidService/GetSnapshot ]] &&
+  echo "$snapshot"
+}
+"""
+                    + checks
+                    + probe,
+                ],
+                env={
+                    "snapshot": snapshot,
+                    "PATH": os.environ["PATH"],
+                    "SupplementaryGroups": groups,
+                    "ProtectHome": home,
+                    "NoNewPrivileges": privileges,
+                },
+                capture_output=True,
+            )
+            self.assertEqual(completed.returncode == 0, valid, completed.stderr)
 
 
 class ActivationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_terminal_delegation_needs_current_plan_until_acknowledged(self):
+    async def test_unacknowledged_v18_delegation_blocks_activation(self):
         # Execute the real SQLAlchemy statements against just the referenced columns.
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
@@ -318,27 +473,10 @@ class ActivationTests(unittest.IsolatedAsyncioTestCase):
                 result={"ack_pending": True},
             )
         )
-        catalog = ToolCatalog.compose((agent_family(Mock()),))
-        binding = catalog.binding(AGENT_DELEGATE_ID)
-        args = {
-            "request_ref": str(origin),
-            "existing_action_ref": None,
-            "arguments": {"brief": "test", "mode": "direct", "after": str(uuid4())},
-        }
-        contract = Mock(
-            plan_revision="old",
-            implementation_revision=binding.implementation_revision,
-            tool_contract_revision=binding.spec.tool_contract_revision,
-            policy_revision=binding.policy_revision,
-            replay_policy=binding.replay_policy,
-            input_digest=raw_input_digest(ParsedJson(args)),
-        )
         stored = Mock(
             tool_name=AGENT_DELEGATE_ID,
-            arguments=args,
+            execution_contract=Mock(implementation_revision="jarvis-agent-control-v18"),
             workspace_effect=None,
-            execution_contract=contract,
-            current_execution_contract=contract,
         )
         actions = Mock(
             engine=database,
@@ -351,19 +489,17 @@ class ActivationTests(unittest.IsolatedAsyncioTestCase):
         )
         authority = MaintenanceAuthority(authority_changes=frozenset())
 
-        async def findings(revision: str):
+        async def findings():
             return await action_activation_verdicts(
                 actions,
-                Mock(catalog_view=catalog, plan_revision=revision),
+                Mock(),
                 source_conversation_id="1",
                 cleared_old_mail=frozenset(),
                 authority=authority,
                 work=work,
             )
 
-        (current,) = await findings("old")
-        (changed,) = await findings("new")
-        self.assertEqual(current.verdict, "compatible")
+        (changed,) = await findings()
         self.assertEqual(changed.verdict, "binding")
 
         waiting = uuid4()
@@ -385,7 +521,7 @@ class ActivationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(await quiet_source_start(database, work, authority, "1"))
         self.assertEqual(
-            {item.status: item.source_start_safe for item in await findings("new")},
+            {item.status: item.source_start_safe for item in await findings()},
             {"succeeded": False, "awaiting_approval": False},
         )
         sql.execute(
@@ -394,6 +530,6 @@ class ActivationTests(unittest.IsolatedAsyncioTestCase):
             .values(result={"ack_pending": False})
         )
         self.assertTrue(await quiet_source_start(database, work, authority, "1"))
-        (approval,) = await findings("new")
+        (approval,) = await findings()
         self.assertEqual(approval.status, "awaiting_approval")
         self.assertTrue(approval.source_start_safe)

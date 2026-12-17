@@ -19,7 +19,7 @@ for file in /etc/jarvis/database-runtime.env /etc/jarvis/jarvis.env \
 done
 
 if [[ ! -e /etc/jarvis/antigravity-personal.json ]]; then
-  ! systemctl is-active --quiet jarvis-agy-personal.socket
+  systemctl is-active --quiet jarvis-agy-personal.socket && exit 1
   [[ ! -S /run/jarvis-agy-personal/agent.sock ]]
 fi
 
@@ -47,6 +47,9 @@ sudo -n -u jarvis -g codex-clients test ! -w "$mail"
 sudo -n -u jarvis -g codex-clients test ! -x "$mail/incoming"
 
 [[ "$(systemctl show -p MemorySwapMax --value jarvis.service)" == 536870912 ]]
+[[ " $(systemctl show -p SupplementaryGroups --value jarvis.service) " == *" skid-client "* ]] || exit 1
+[[ "$(systemctl show -p ProtectHome --value jarvis.service)" == yes ]] || exit 1
+[[ "$(systemctl show -p NoNewPrivileges --value jarvis.service)" == yes ]] || exit 1
 sudo -n systemctl is-active --quiet jarvis.service
 app_pid="$(sudo -n systemctl show --property=MainPID --value jarvis.service)"
 [[ "$app_pid" =~ ^[1-9][0-9]*$ ]]
@@ -93,7 +96,7 @@ if ! systemctl is-active --quiet "${CODEX_HOST_UNITS[1]}"; then
     disabled|masked|masked-runtime) ;;
     *) printf 'enabled stock Neon host is unavailable\n' >&2; exit 1 ;;
   esac
-  ! nsenter --target "$app_pid" --mount test -S /run/jarvis-contained-neon/app-server.sock
+  nsenter --target "$app_pid" --mount test ! -S /run/jarvis-contained-neon/app-server.sock
   host_count=1
 fi
 for ((i=0; i<host_count; i++)); do
@@ -255,7 +258,7 @@ if systemctl is-active --quiet "$AGY_HOST_UNIT"; then
   nsenter --target "$app_pid" --mount runuser -u jarvis -g jarvis-agy-control -- \
     test -w "$agy_root/control.sock"
   for path in /run/jarvis-neon-adapter/control.sock /run/jarvis-home/http.sock \
-      /run/memory/jarvis/sock /run/jarvis-skid-state \
+      /run/memory/jarvis/sock /run/skid/jarvis/sock \
       /run/jarvis-contained/exec/app-server.sock /run/jarvis-contained-neon/exec/app-server.sock; do
     nsenter --target "$agy_pid" --mount runuser -u "$agy_user" -g jarvis-agy-control -- \
       test ! -w "$path"
@@ -297,9 +300,18 @@ if ((host_count == 2)) || [[ "$agy_active" == true ]]; then
     sudo -n -u "${users[i]}" test ! -r /run/credentials/jarvis-neon-adapter.service/gemini-api-key
   done
 else
-  ! systemctl is-active --quiet "$adapter"
+  systemctl is-active --quiet "$adapter" && exit 1
 fi
+
+systemd-run --quiet --wait --pipe --collect --uid=jarvis \
+  --property=SupplementaryGroups=skid-client \
+  curl -fsS --max-time 5 --noproxy '*' --unix-socket /run/skid/jarvis/sock \
+  --header 'Content-Type: application/json' --data '{}' \
+  http://localhost/skid.v1.SkidService/GetSnapshot |
+  python3 -c 'import json, sys
+snapshot = json.load(sys.stdin)
+assert snapshot.keys() <= {"hosts"}
+assert isinstance(snapshot.get("hosts", []), list)'
 
 printf 'jarvis connector-secret, process-inspection and native-host boundary passed.\n'
 REMOTE
-"$(dirname "${BASH_SOURCE[0]}")/verify-agent-client"

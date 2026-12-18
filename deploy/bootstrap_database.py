@@ -9,15 +9,13 @@ import sys
 from pathlib import Path
 
 import psycopg
-from memory_credentials import ETC, memory_identity, publish
+from memory_credentials import ETC, publish
 
 MIGRATOR = "jarvis_migrator"
 RUNTIME = "jarvis_runtime"
-MEMORY = "jarvis_memory"
 FILES = {
     MIGRATOR: ("migration.env", "JARVIS_MIGRATION_DATABASE_URL"),
     RUNTIME: ("database-runtime.env", "JARVIS_DATABASE_URL"),
-    MEMORY: ("database-memory.env", "JARVIS_DATABASE_URL"),
 }
 OCCUPIED = (
     Path(__file__).resolve().parents[1] / "migrations" / "database_occupied.sql"
@@ -93,11 +91,13 @@ def bootstrap():
         info = ETC.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid or info.st_mode & 0o067:
             raise RuntimeError("private configuration directory has unexpected access")
+    # The immutable 0030 grants need this NOLOGIN role until 0044 revokes them.
     roles = set(
         postgres(
             "postgres",
             """
-        SELECT CASE WHEN rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole
+        SELECT CASE WHEN rolcanlogin = (rolname <> 'jarvis_memory')
+                   AND NOT (rolsuper OR rolcreatedb OR rolcreaterole
                    OR rolreplication OR rolbypassrls)
                    AND NOT EXISTS (SELECT FROM pg_auth_members
                                    WHERE member=r.oid OR roleid=r.oid)
@@ -110,17 +110,14 @@ def bootstrap():
     """,
         ).splitlines()
     )
-    pair = {MIGRATOR, RUNTIME}
-    if roles not in (set(), pair, pair | {MEMORY}):
-        raise RuntimeError("unexpected existing database logins")
+    if roles and roles != {*FILES, "jarvis_memory"}:
+        raise RuntimeError("unexpected existing database roles")
     owner = postgres(
         "postgres",
         "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='jarvis'",
     )
     passwords = {role: credential(role) for role in FILES}
-    if (owner or roles) and (
-        not pair <= roles or any(passwords[r] is None for r in roles)
-    ):
+    if (owner or roles) and (not roles or None in passwords.values()):
         raise RuntimeError("existing database or login lacks its private credentials")
     for role in (MIGRATOR, RUNTIME):
         if passwords[role] is None:
@@ -135,8 +132,6 @@ def bootstrap():
         "postgres",
         f"SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='{stage}'",
     )
-    if not owner and MEMORY in roles:
-        raise RuntimeError("existing memory login has no final database")
     if owner and stage_owner:
         raise RuntimeError("both staging and final database names are occupied")
     if owner:
@@ -163,6 +158,7 @@ def bootstrap():
             f"""{QUIET}
             CREATE ROLE {MIGRATOR} LOGIN PASSWORD '{passwords[MIGRATOR]}';
             CREATE ROLE {RUNTIME} LOGIN PASSWORD '{passwords[RUNTIME]}';
+            CREATE ROLE jarvis_memory NOLOGIN;
             ALTER DATABASE {database} OWNER TO {MIGRATOR};
             REVOKE ALL ON DATABASE {database} FROM PUBLIC;
             GRANT CONNECT ON DATABASE {database} TO {MIGRATOR}, {RUNTIME};
@@ -187,7 +183,7 @@ def bootstrap():
                 aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a
             WHERE datname=current_database() AND grantee <> datdba AND
                 (grantee NOT IN (SELECT oid FROM pg_roles
-                                 WHERE rolname IN ('jarvis_runtime','jarvis_memory'))
+                                 WHERE rolname = 'jarvis_runtime')
                 OR privilege_type <> 'CONNECT' OR is_grantable))
           AND has_database_privilege('jarvis_runtime',current_database(),'CONNECT')
     """,
@@ -201,20 +197,6 @@ def bootstrap():
     # Authentication rules can be specific to the public database name.
     for role in (MIGRATOR, RUNTIME):
         authenticate("jarvis", role, passwords[role])
-
-    password = passwords[MEMORY]
-    if MEMORY not in roles:
-        if password is None:
-            password = credential(MEMORY, create=True)
-        postgres(
-            "jarvis",
-            f"""{QUIET}
-            CREATE ROLE {MEMORY} LOGIN PASSWORD '{password}';
-            GRANT CONNECT ON DATABASE jarvis TO {MEMORY}; COMMIT;
-        """,
-        )
-    authenticate("jarvis", MEMORY, password)
-    memory_identity()
 
 
 if __name__ == "__main__":

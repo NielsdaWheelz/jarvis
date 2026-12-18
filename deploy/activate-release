@@ -8,7 +8,6 @@ if [[ "${1:-}" != --on-host ]]; then
   qualification=none
   reader_image=none
   codex_mapping=none
-  agent_client=none
   if [[ "${1:-}" == --change && $# -ge 3 ]]; then
     change="$2"
     shift 2
@@ -18,7 +17,6 @@ if [[ "${1:-}" != --on-host ]]; then
         --qualification) [[ "$qualification" == none ]]; qualification="$2" ;;
         --reader-image) [[ "$reader_image" == none && "$2" =~ ^sha256:[0-9a-f]{64}$ ]]; reader_image="$2" ;;
         --codex-host-config) [[ "$codex_mapping" == none ]]; codex_mapping="$2" ;;
-        --agent-client) [[ "$agent_client" == none ]]; agent_client="$2" ;;
         *) break ;;
       esac
       shift 2
@@ -27,7 +25,7 @@ if [[ "${1:-}" != --on-host ]]; then
     [[ "$change" =~ $uuid_pattern && ( "$repair_of" == none || "$repair_of" =~ $uuid_pattern ) ]]
   fi
   if [[ $# != 1 || ! "$1" =~ ^[0-9a-f]{40}$ ]]; then
-    printf 'usage: deploy/activate-release --change UUID [--repair-of UUID] [--qualification FILE] [--reader-image DIGEST] [--codex-host-config FILE] [--agent-client MANIFEST] TARGET\n' >&2
+    printf 'usage: deploy/activate-release --change UUID [--repair-of UUID] [--qualification FILE] [--reader-image DIGEST] [--codex-host-config FILE] TARGET\n' >&2
     exit 64
   fi
   commit="$1"
@@ -84,13 +82,7 @@ PYCODE
   if [[ "$codex_mapping" != none ]]; then
     [[ -f "$codex_mapping" && ! -L "$codex_mapping" ]] || exit 64
   fi
-  if [[ "$agent_client" != none ]]; then
-    [[ -f "$agent_client" && ! -L "$agent_client" ]] || {
-      printf 'select a regular agent client manifest\n' >&2
-      exit 64
-    }
-  fi
-  if [[ "$qualification" != none || "$reader_image" != none || "$codex_mapping" != none || "$agent_client" != none ]]; then
+  if [[ "$qualification" != none || "$reader_image" != none || "$codex_mapping" != none ]]; then
     incoming="$(ssh -T "${connection[@]}" dev-server-deploy mktemp -d /tmp/jarvis-qualification.XXXXXX)"
     [[ "$incoming" =~ ^/tmp/jarvis-qualification\.[a-zA-Z0-9]+$ ]]
     transfer=("$incoming")
@@ -108,7 +100,6 @@ PYCODE
     upload "$drive_cut" drive-cut.json
     upload "$local_proof" reader.json
     upload "$codex_mapping" codex-host.json
-    upload "$agent_client" agent-client.json
   fi
   ssh -T "${connection[@]}" dev-server-deploy \
     sudo -n bash -s -- "$commit" "$tree" "$lock" "$change" "$repair_of" "${transfer[@]}" <<'REMOTE'
@@ -178,14 +169,12 @@ custody="$release/deploy/cutover-hold"
 rehearsal=none
 incoming_reader=none
 incoming_mapping=none
-incoming_agent_client=none
 if [[ "$incoming" != none ]]; then
   [[ "$incoming" =~ ^/var/lib/jarvis-cutover/\.qualification-[0-9a-f-]+\.[a-zA-Z0-9]+$ ]]
   trap 'rm -rf -- "$incoming"' EXIT
   if [[ -f "$incoming/rehearsal.json" ]]; then rehearsal="$incoming/rehearsal.json"; fi
   if [[ -f "$incoming/reader.json" ]]; then incoming_reader="$incoming/reader.json"; fi
   if [[ -f "$incoming/codex-host.json" ]]; then incoming_mapping="$incoming/codex-host.json"; fi
-  if [[ -f "$incoming/agent-client.json" ]]; then incoming_agent_client="$incoming/agent-client.json"; fi
 fi
 
 refuse() {
@@ -234,7 +223,7 @@ backup_hashes() {
 }
 
 install_selection() {
-  for unit in jarvis.service jarvis-memory.service jarvis-backup.service jarvis-backup.timer; do
+  for unit in jarvis.service jarvis-backup.service jarvis-backup.timer; do
     if [[ "$unit" == jarvis-backup.* && ! -f "/etc/systemd/system/$unit" ]]; then continue; fi
     case "$(systemctl is-enabled "$unit" || true)" in masked|masked-runtime) continue ;; esac
     install -m 0644 -o root -g root "$release/deploy/$unit" "/etc/systemd/system/$unit"
@@ -272,8 +261,8 @@ if [[ "$change" == bootstrap ]]; then
     catalog_reader check-empty
   fi
   install_selection
-  systemctl enable --now jarvis-memory.service jarvis.service
-  "$custody" verify-serving "$commit" jarvis-memory.service,jarvis.service
+  systemctl enable --now jarvis.service
+  "$custody" verify-serving "$commit" jarvis.service
   prune_releases
   exit
 fi
@@ -287,7 +276,6 @@ if [[ "$phase" == committed || "$phase" == not-applied ]]; then
   if [[ "$rehearsal" != none ]]; then retry+=(--qualification "$rehearsal"); fi
   if [[ "$incoming_reader" != none ]]; then retry+=(--reader "$incoming_reader"); fi
   if [[ "$incoming_mapping" != none ]]; then retry+=(--mapping "$incoming_mapping"); fi
-  if [[ "$incoming_agent_client" != none ]]; then retry+=(--agent-client "$incoming_agent_client"); fi
   "$custody" verify-release-retry "$change" "$commit" "$repair_of" "${retry[@]}"
   "$custody" start "$change"
   if [[ "$phase" == committed ]]; then prune_releases; else exit 1; fi
@@ -343,15 +331,10 @@ fi
 migration() {
   local step="$1"
   shift
-  local -a work_env=()
-  if [[ "$step" == verify-nexus ]]; then
-    work_env=(--property=EnvironmentFile=/etc/jarvis/jarvis.env)
-  fi
   systemd-run --quiet --wait --pipe --collect --property=Type=oneshot \
     "--property=WorkingDirectory=$release" \
     --property=EnvironmentFile=/etc/jarvis/database-runtime.env \
     --property=EnvironmentFile=/etc/jarvis/migration.env \
-    "${work_env[@]}" \
     "$release/.venv/bin/python" "$release/deploy/prepare-cutover" "$step" "$change" \
     "$source_commit" "$commit" "$source_schema" "$target_schema" "$@" </dev/null
 }
@@ -359,7 +342,7 @@ migration() {
 mapping=/etc/jarvis/codex-host.json
 [[ "$(stat -c '%U:%G:%a' "$mapping")" == root:root:644 ]] ||
   refuse "installed native mapping has unexpected ownership or mode"
-units=jarvis.service,jarvis-memory.service,jarvis-codex-contained.service,jarvis-backup.service
+units=jarvis.service,jarvis-codex-contained.service,jarvis-backup.service
 stored_mapping="$held/mapping-$change.json"
 mapping_source="$mapping"
 if [[ -f "$stored_mapping" ]]; then
@@ -392,22 +375,6 @@ if [[ "$reader" != none ]]; then
 elif [[ -f "$backup_config" ]]; then
   "$release/.venv/bin/python" "$release/deploy/qualified-reader" current "$release" >/dev/null ||
     refuse "configured backup needs a qualified target --reader-image; installed reader proof is missing or mismatched"
-fi
-stored_agent_client="$held/agent-client-$change.json"
-agent_client="$incoming_agent_client"
-if [[ -f "$stored_agent_client" ]]; then
-  if [[ "$agent_client" != none ]]; then
-    cmp -s "$agent_client" "$stored_agent_client" || refuse "change $change already binds another agent client manifest"
-  fi
-  agent_client="$stored_agent_client"
-fi
-if [[ "$agent_client" != none ]]; then
-  agent_client_options=()
-  if [[ "$phase" == applying ]]; then agent_client_options+=(--applying); fi
-  agent_client_values="$("$custody" agent-client-source "$agent_client" "${agent_client_options[@]}")"
-  mapfile -t agent_client_args <<<"$agent_client_values"
-  agent_client_digest="$(sha256sum "$agent_client" | cut -d' ' -f1)"
-  digest="$(printf '%s\n' "$digest" "$agent_client_digest" | sha256sum | cut -d' ' -f1)"
 fi
 repair=()
 if [[ "$repair_of" != none ]]; then repair=(--repair-of "$repair_of"); fi
@@ -455,16 +422,7 @@ else
   fi
   cmp -s "$scratch/backup.sha256" "$held/backup-before-$change.sha256" || refuse "held $change. backup declaration changed"
 fi
-if [[ "$agent_client" != none ]]; then
-  if [[ ! -f "$stored_agent_client" ]]; then
-    persist "$agent_client" "$stored_agent_client"
-  fi
-  [[ "$(sha256sum "$stored_agent_client" | cut -d' ' -f1)" == "$agent_client_digest" ]] ||
-    refuse "held $change. agent client manifest changed"
-  printf '%s\n' '{"authority_changes":["worker"]}' >"$scratch/authority.json"
-else
-  printf '%s\n' '{"authority_changes":[]}' >"$scratch/authority.json"
-fi
+printf '%s\n' '{"authority_changes":[]}' >"$scratch/authority.json"
 preflight_release="$release"
 if ! cmp -s "$mapping" "$mapping_source"; then
   # This is the last stopped check against the predecessor's own account
@@ -500,8 +458,7 @@ stopped_native_check() (
   deployment_runtime_check "$@"
 )
 
-# The candidate checks the unchanged action ledger before replacing the worker
-# host. The stopped source release still owns any required disposition.
+# The stopped source still owns disposition of any retired worker actions.
 stopped_native_check "$release" 0 "$release/.venv/bin/python" - <<'PYCODE'
 import asyncio
 
@@ -578,10 +535,6 @@ if [[ "$repair_of" != none ]]; then
   check_maintenance "$release" "$scratch/authority.json" "$scratch/repair-check.json"
   "$custody" applying "$change" --evidence "$scratch/repair-check.json"
 fi
-if [[ "$agent_client" != none ]]; then
-  install_selection
-  "$release/deploy/install-agent-client" "$change" "${agent_client_args[@]}"
-fi
 [[ "$(sha256sum "$mapping" | cut -d' ' -f1)" == "$mapping_digest" ]] ||
   refuse "held $change. target native mapping changed"
 [[ "$(check_release_schema "$release")" == "$target_schema" ]] ||
@@ -589,7 +542,6 @@ fi
 check_maintenance "$release" "$scratch/authority.json" "$scratch/target-check.json"
 if [[ "$source_schema" != "$target_schema" ]]; then
   migration verify-target "$qualification" --codex-host-config-sha256 "$mapping_digest"
-  if [[ "$target_schema" == 0040 ]]; then migration verify-nexus "$qualification"; fi
 fi
 if [[ "$reader" != none ]]; then
   "$release/.venv/bin/python" "$release/deploy/qualified-reader" publish "$release" "$stored_reader" "$backup_facts" >/dev/null
@@ -600,7 +552,7 @@ fi
 if [[ -f "$backup_config" ]]; then
   "$release/.venv/bin/python" "$release/deploy/qualified-reader" current "$release" >/dev/null
 fi
-if [[ "$agent_client" == none ]]; then install_selection; fi
+install_selection
 "$custody" commit "$change" --evidence "$scratch/target-check.json"
 "$custody" start "$change"
 prune_releases

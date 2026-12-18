@@ -137,7 +137,7 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
     async def test_real_jarvis_wire_survives_resume_and_fences_uncertain_prompt(self):
         owner = JarvisOwner(self.database, self.scope)
         memory = AsyncMock()
-        memory.library.ready_view.return_value = SimpleNamespace(admitted_through=0)
+        memory.turn_view.return_value = None
         dispatcher = SimpleNamespace(check_effects=lambda: False)
         profile = SimpleNamespace(
             ordered_grants=(),
@@ -153,11 +153,12 @@ class OwnerRoute(unittest.IsolatedAsyncioTestCase):
         runner = NativeRunner(
             store=self.store,
             opening_reads=self.database,
+            busy_fd=self.enterContext(tempfile.TemporaryFile()).fileno(),
             owner=owner,
             kernel_runtime=None,
             route_selector=None,
             definitions=SimpleNamespace(
-                plans={"main": SimpleNamespace(profile=profile)},
+                plan=SimpleNamespace(profile=profile),
                 main=SimpleNamespace(
                     role=SimpleNamespace(instructions=PromptSections(()))
                 ),

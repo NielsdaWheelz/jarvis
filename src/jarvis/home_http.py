@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, cast
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from llm_tools import canonical_json_bytes
@@ -22,9 +22,6 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
-from universal_memory import MemoryStore
-from universal_memory.policy import CURSOR_CHARACTERS
-from universal_memory.types import Store
 
 from jarvis._stream import read_body
 from jarvis.antigravity_personal import PermissionChoiceConflict, Permissions
@@ -34,7 +31,7 @@ from jarvis.connectors import GoogleCredentialDefect
 from jarvis.db import agy_chat_turn, message
 from jarvis.home_drive import DriveReader, mount_drive
 from jarvis.home_gmail import mount_gmail_files
-from jarvis.home_memory import memory_page
+from jarvis.home_memory import Store, memory_page
 from jarvis.home_pages import (
     HOME_ORIGIN,
     PAGE_CSP,
@@ -56,7 +53,7 @@ from jarvis.home_reads import (
 from jarvis.home_uploads import attachment_response, read_submission
 from jarvis.mail_editor import MailEditor
 from jarvis.mail_editor_http import build_mail_editor_router
-from jarvis.mcp_callbacks import McpCallbacks
+from jarvis.memory_service import MemoryService
 from jarvis.messages import (
     IngressUnavailable,
     OwnerControl,
@@ -162,7 +159,7 @@ def create_home_app(
     pages: Path,
     phone: PhoneSlot,
     presence: Presence,
-    memory: MemoryStore | None = None,
+    memory: MemoryService | None = None,
     drive_reader: DriveReader | None = None,
     mail_editor: MailEditor | None = None,
     source_enrollment: Callable[[], WorkspaceEnrollment | None] | None = None,
@@ -170,14 +167,11 @@ def create_home_app(
     observe_chat: Callable[[], Awaitable[None]] | None = None,
     permissions: Permissions | None = None,
     workspace_approvals: WorkspaceApprovals | None = None,
-    mcp_callbacks: McpCallbacks | None = None,
     library: LibraryStore | None = None,
 ) -> FastAPI:
     app = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
     )
-    if mcp_callbacks is not None:
-        app.include_router(mcp_callbacks.router())
     catalog = HomePages(pages)
     editor_epoch = mail_editor.epoch if mail_editor is not None else None
     library_account = library.account_id if library is not None else None
@@ -591,10 +585,10 @@ def create_home_app(
         store: Store,
         identifier: UUID,
         event: bool = False,
-        cursor: Annotated[str | None, Query(max_length=CURSOR_CHARACTERS)] = None,
+        offset: int = 0,
     ) -> HTMLResponse:
         return await memory_page(
-            memory, store, identifier, event=event, cursor=cursor, csp=_SHELL_CSP
+            memory, store, identifier, event=event, offset=offset, csp=_SHELL_CSP
         )
 
     async def phone_registration(request: Request) -> JSONResponse:

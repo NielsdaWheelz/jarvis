@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -24,7 +26,6 @@ from llm_tools import (
     Reservation,
     Settlement,
     ToolBinding,
-    ToolEffect,
     ToolId,
     ToolResult,
     WebSearchInput,
@@ -38,6 +39,7 @@ from sqlalchemy import RowMapping, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from jarvis.admission import lock_tool_attempt
+from jarvis.agent_tools import AGENT_LIST_ID
 from jarvis.attachment_tools import SUBMISSION_READ_IDS
 from jarvis.db import (
     message,
@@ -48,6 +50,8 @@ from jarvis.db import (
 )
 from jarvis.event_tools import EVENT_READ_IDS
 from jarvis.library_contract import LIBRARY_CONTEXT_IDS, LIBRARY_READ_IDS
+from jarvis.memory_contract import MemoryError
+from jarvis.memory_tools import MEMORY_READ_IDS
 from jarvis.messages import causal_component_ids
 from jarvis.ownership import Database, DeploymentOwnershipDefect, lock_conversation
 from jarvis.receipt_tools import RECEIPT_READ_ID, original_read_position, receipt_scope
@@ -72,17 +76,7 @@ FRESH_READ_IDS = (
     | LIBRARY_READ_IDS
     | LIBRARY_CONTEXT_IDS
     | WORKSPACE_READ_IDS
-    | {
-        ToolId("agent.info"),
-        ToolId("agent.work_inspect"),
-        ToolId("agent.input_history"),
-        ToolId("agent.conversations"),
-        ToolId("agent.workspace_reference"),
-        ToolId("agent.observe"),
-        ToolId("agent.trust_inspect"),
-        ToolId("agent.trust_observe"),
-    }
-    | {RECEIPT_READ_ID, ToolId("web.read")}
+    | {AGENT_LIST_ID, RECEIPT_READ_ID, ToolId("web.read"), *MEMORY_READ_IDS}
 )
 
 
@@ -114,40 +108,58 @@ class PostgresReadRecorder:
         arguments: dict[str, Any],
         contract: dict[str, str],
         memory: MemoryService,
+        deadline: float,
+        retry: bool = False,
     ) -> ToolResult | None:
-        """Settle an original committed local note; absence permits no execution."""
+        """Only a live retry may return a confirmed missing submission to prepared."""
         if (
             not str(position).startswith("native-invocation:")
             or contract["tool_id"] != "memory.save_note"
             or contract["replay_policy"] != ReplayPolicy.ReDispatchable.value
         ):
             raise ValueError("note recovery requires its original local position")
+        statement = select(read_position).where(
+            read_position.c.position == str(position)
+        )
+        async with self._database.connect() as connection:
+            row = (await connection.execute(statement)).mappings().one_or_none()
+        if row is None:
+            return None
+        if row["contract"] != contract:
+            raise ValueError("note invocation contract changed")
+        if row["state"] == "completed":
+            return cast(ToolResult, row["result"])
+        if row["state"] != "dispatched":
+            return None
+
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise MemoryError("unavailable")
+        saved = await memory.lookup_main_note(str(position), remaining=remaining)
+        if saved is None and not retry:
+            return None
+
         async with self._database.begin() as connection:
             row = (
-                (
-                    await connection.execute(
-                        select(read_position)
-                        .where(read_position.c.position == str(position))
-                        .with_for_update()
-                    )
-                )
-                .mappings()
-                .one_or_none()
+                (await connection.execute(statement.with_for_update())).mappings().one()
             )
-            if row is None:
-                return None
             if row["contract"] != contract:
-                raise ValueError("local note invocation contract changed")
-            if row["state"] == "completed":
-                return cast(ToolResult, row["result"])
-            # A committed note remains evidence after its lane is revoked.
-            receipt = await memory.library.recover_note(
-                connection, arguments["text"], memory.main_submission(str(position))
-            )
-            if receipt is None:
+                raise ValueError("note invocation contract changed during lookup")
+            if row["state"] != "dispatched":
+                return cast(ToolResult | None, row["result"])
+            if saved is None:
+                await connection.execute(
+                    update(read_position)
+                    .where(read_position.c.position == str(position))
+                    .values(state="prepared", updated_at=datetime.now(UTC))
+                )
                 return None
-            if row["reservation"] is None:
-                raise ValueError("a committed note has no original reservation")
+            receipt, digest = saved
+            if (
+                receipt.native_conversation_id is not None
+                or digest != hashlib.sha256(arguments["text"].encode()).hexdigest()
+            ):
+                raise MemoryError("source_conflict")
             reservation = Reservation(**row["reservation"])
             result: ToolResult = {
                 "type": "Success",
@@ -178,16 +190,10 @@ class PostgresReadRecorder:
         binding: ToolBinding[Any, Any, Any],
         plan: FrozenToolPlan,
         arguments: dict[str, Any],
-        budgets: BudgetState,
         memory: MemoryService,
+        deadline: float,
     ) -> DispatchCompleted | None:
         """Recover only the exact local note write after its transaction resolves."""
-        if (
-            binding.spec.id != ToolId("memory.save_note")
-            or binding.spec.effect is not ToolEffect.Write
-            or binding.replay_policy is not ReplayPolicy.ReDispatchable
-        ):
-            raise ValueError("note recovery is limited to the local note binding")
         position = lineage.position
         contract = {
             "tool_id": str(binding.spec.id),
@@ -198,19 +204,15 @@ class PostgresReadRecorder:
             "replay_policy": binding.replay_policy.value,
         }
         result = await self.recover_committed_note_save(
-            position=position, arguments=arguments, contract=contract, memory=memory
+            position=position,
+            arguments=arguments,
+            contract=contract,
+            memory=memory,
+            deadline=deadline,
+            retry=True,
         )
         if result is not None:
-            await self.recover_budget(lineage=lineage, budgets=budgets)
             return completed_tool_result(result, HostRef(str(position)))
-        # The owned connection has resolved any previous append. Only this local
-        # zero-attempt write may return to prepared; paid reads retain barriers.
-        async with self._database.begin() as connection:
-            await connection.execute(
-                update(read_position)
-                .where(read_position.c.position == str(position))
-                .values(state="prepared", updated_at=datetime.now(UTC))
-            )
         return None
 
     async def recover_native_read(
@@ -322,6 +324,18 @@ class PostgresReadRecorder:
                     access.grant_id
                 ):
                     return host_rejected("workspace_grant_changed")
+            if binding.replay_policy is ReplayPolicy.ReDispatchable:
+                # Exact read callbacks can repeat. Note writes have separate recovery.
+                await connection.execute(
+                    update(read_position)
+                    .where(
+                        read_position.c.position == str(lineage.position),
+                        read_position.c.state == "dispatched",
+                        read_position.c.contract["replay_policy"].as_string()
+                        == binding.replay_policy.value,
+                    )
+                    .values(state="prepared", updated_at=datetime.now(UTC))
+                )
             if binding.spec.id in FRESH_READ_IDS and not workspace_read:
                 return None
             unfinished = set(

@@ -1,4 +1,4 @@
-"""Fence each writer with session locks on its dedicated PostgreSQL connection."""
+"""Fence Jarvis with a session lock on its dedicated PostgreSQL connection."""
 
 from __future__ import annotations
 
@@ -11,15 +11,11 @@ from typing import Protocol
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
-from universal_memory.policy import READ_STATEMENT_SECONDS
 
 DEPLOYMENT_LOCK_KEY = int.from_bytes(
     hashlib.sha256(b"jarvis-deployment-v1").digest()[:8],
     byteorder="big",
     signed=True,
-)
-MEMORY_LOCK_KEY = int.from_bytes(
-    hashlib.sha256(b"jarvis-memory-v1").digest()[:8], byteorder="big", signed=True
 )
 
 
@@ -44,7 +40,7 @@ async def lock_conversation(connection: AsyncConnection, conversation_id: str) -
 
 
 def memory_is_admitted(connection: AsyncConnection) -> bool:
-    """Stamp canonical publication eligibility from the owning host declaration."""
+    """Stamp canonical publication eligibility from the serving connection."""
     return connection.info.get("jarvis_memory_admitted") is True
 
 
@@ -57,30 +53,32 @@ class OwnedDatabase:
         self.active = True
 
     @asynccontextmanager
-    async def _transaction(self) -> AsyncIterator[AsyncConnection]:
-        if not self.active or self._connection.closed or self._connection.invalidated:
-            raise DeploymentOwnershipDefect("deployment owner connection is unusable")
-        self._transaction_task = asyncio.current_task()
-        try:
-            async with self._connection.begin():
-                yield self._connection
-        except DBAPIError as exc:
-            if exc.connection_invalidated:
-                self.active = False
-                raise DeploymentOwnershipDefect(
-                    "deployment owner connection was lost"
-                ) from exc
-            raise
-        finally:
-            self._transaction_task = None
-            cancel, self._cancel_at_exit = self._cancel_at_exit, False
-        if cancel:
-            raise asyncio.CancelledError
-
-    @asynccontextmanager
     async def begin(self) -> AsyncIterator[AsyncConnection]:
-        async with self._lock, self._transaction() as connection:
-            yield connection
+        async with self._lock:
+            if (
+                not self.active
+                or self._connection.closed
+                or self._connection.invalidated
+            ):
+                raise DeploymentOwnershipDefect(
+                    "deployment owner connection is unusable"
+                )
+            self._transaction_task = asyncio.current_task()
+            try:
+                async with self._connection.begin():
+                    yield self._connection
+            except DBAPIError as exc:
+                if exc.connection_invalidated:
+                    self.active = False
+                    raise DeploymentOwnershipDefect(
+                        "deployment owner connection was lost"
+                    ) from exc
+                raise
+            finally:
+                self._transaction_task = None
+                cancel, self._cancel_at_exit = self._cancel_at_exit, False
+            if cancel:
+                raise asyncio.CancelledError
 
     def connect(self) -> AbstractAsyncContextManager[AsyncConnection]:
         return self.begin()
@@ -93,58 +91,21 @@ class OwnedDatabase:
             else:
                 task.cancel()
 
-    async def check_available(self) -> bool:
-        """Bound the wait for the writer before dispatching an embedding request."""
-        try:
-            async with asyncio.timeout(READ_STATEMENT_SECONDS):
-                await self._lock.acquire()
-        except TimeoutError:
-            return False
-        try:
-            async with self._transaction() as connection:
-                await connection.execute(text("SELECT 1"))
-            return True
-        finally:
-            self._lock.release()
-
-    async def wait_for_loss(self, shutdown: asyncio.Event) -> None:
-        """Wake an otherwise idle listener when PostgreSQL drops its session."""
-        while not shutdown.is_set():
-            async with self.begin() as connection:
-                await connection.execute(text("SELECT 1"))
-            await asyncio.sleep(1)
-
-
-def deployment_ownership(
-    engine: AsyncEngine,
-    *,
-    lock_key: int = DEPLOYMENT_LOCK_KEY,
-    memory_admitted: bool = False,
-) -> AbstractAsyncContextManager[OwnedDatabase]:
-    return _ownership(engine, (lock_key,), memory_admitted)
-
-
-def maintenance_ownership(
-    engine: AsyncEngine, *, memory_admitted: bool = False
-) -> AbstractAsyncContextManager[OwnedDatabase]:
-    return _ownership(engine, (DEPLOYMENT_LOCK_KEY, MEMORY_LOCK_KEY), memory_admitted)
-
 
 @asynccontextmanager
-async def _ownership(
-    engine: AsyncEngine, keys: tuple[int, ...], memory_admitted: bool
+async def deployment_ownership(
+    engine: AsyncEngine, *, memory_admitted: bool = False
 ) -> AsyncIterator[OwnedDatabase]:
     async with engine.connect() as connection:
         connection.info["jarvis_memory_admitted"] = memory_admitted
         try:
-            for key in keys:
-                if not await connection.scalar(
-                    text("SELECT pg_try_advisory_lock(:key)"), {"key": key}
-                ):
-                    raise DeploymentAlreadyOwned("another process owns this writer")
+            if not await connection.scalar(
+                text("SELECT pg_try_advisory_lock(:key)"), {"key": DEPLOYMENT_LOCK_KEY}
+            ):
+                raise DeploymentAlreadyOwned("another process owns this writer")
             await connection.commit()
         except BaseException as exc:
-            # Session locks survive rollback. Discard even a partially locked session.
+            # A session lock survives rollback if commit fails.
             await connection.invalidate()
             if isinstance(exc, DBAPIError):
                 raise DeploymentOwnershipDefect(
@@ -159,11 +120,11 @@ async def _ownership(
             if connection.closed or connection.invalidated:
                 raise DeploymentOwnershipDefect("deployment owner connection was lost")
             try:
-                for key in reversed(keys):
-                    if not await connection.scalar(
-                        text("SELECT pg_advisory_unlock(:key)"), {"key": key}
-                    ):
-                        raise DeploymentOwnershipDefect("writer lock was not held")
+                if not await connection.scalar(
+                    text("SELECT pg_advisory_unlock(:key)"),
+                    {"key": DEPLOYMENT_LOCK_KEY},
+                ):
+                    raise DeploymentOwnershipDefect("writer lock was not held")
             except BaseException as exc:
                 await connection.invalidate()
                 if isinstance(exc, DBAPIError):
@@ -175,11 +136,9 @@ async def _ownership(
 
 __all__ = [
     "DEPLOYMENT_LOCK_KEY",
-    "MEMORY_LOCK_KEY",
     "Database",
     "DeploymentAlreadyOwned",
     "DeploymentOwnershipDefect",
     "OwnedDatabase",
     "deployment_ownership",
-    "maintenance_ownership",
 ]

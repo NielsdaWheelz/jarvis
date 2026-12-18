@@ -23,11 +23,7 @@ from sqlalchemy import (
 
 from jarvis._atomic_json import private_output
 from jarvis.actions import unfinished_action_or_worker_ack
-from jarvis.agent_tools import (
-    AGENT_IMPLEMENTATION_REVISION,
-    AGENT_WRITE_IDS,
-    agent_implementation,
-)
+from jarvis.agent_tools import AGENT_DELEGATE_ID, AGENT_DELEGATION_REVISION
 from jarvis.antigravity_personal import turn_owns_attempt
 from jarvis.db import (
     APPLICATION_SCHEMA_REVISION,
@@ -224,7 +220,7 @@ async def require_native_data(database: Database, *, conversation_id: str) -> No
             .cte("resumable_retry")
             .prefix_with("MATERIALIZED")
         )
-        agent_revisions = {tool: agent_implementation(tool) for tool in AGENT_WRITE_IDS}
+        revision = action.c.execution_contract["implementation_revision"].as_string()
         checks = (
             (
                 "retired native attempt requires original-release disposition",
@@ -263,15 +259,8 @@ async def require_native_data(database: Database, *, conversation_id: str) -> No
                         .is_distinct_from("jarvis.action.v2"),
                         and_(
                             action.c.tool_name.like("agent.%"),
-                            action.c.execution_contract["implementation_revision"]
-                            .as_string()
-                            .is_distinct_from(
-                                case(
-                                    agent_revisions,
-                                    value=action.c.tool_name,
-                                    else_=AGENT_IMPLEMENTATION_REVISION,
-                                )
-                            ),
+                            (action.c.tool_name != AGENT_DELEGATE_ID)
+                            | revision.is_distinct_from(AGENT_DELEGATION_REVISION),
                         ),
                         action.c.tool_name.like("codex.%"),
                         _retired_mail(action.c.tool_name, action.c.execution_contract),
@@ -430,12 +419,7 @@ async def cutover_native(
 def require_native_files(directory: Path) -> None:
     if any(
         (directory / name).exists()
-        for name in (
-            "paused.json",
-            "admission.json",
-            "session-ref.json",
-            "memory-rebuild-admission.json",
-        )
+        for name in ("paused.json", "admission.json", "session-ref.json")
     ):
         raise RuntimeError(
             "retired local authority requires stopped original-release disposition"

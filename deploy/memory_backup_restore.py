@@ -280,9 +280,7 @@ def restore(location, generation, destination, started_utc, started):
                 )
                 elapsed = time.monotonic() - started
                 report.update(reader=reader_report, seconds_to_read=round(elapsed, 3))
-                require(
-                    exit_code == 0, "isolated database or witness comparison failed"
-                )
+                require(exit_code == 0, "isolated database verification failed")
                 require(
                     elapsed <= DEADLINE_SECONDS,
                     "verified reads missed the two-hour deadline",

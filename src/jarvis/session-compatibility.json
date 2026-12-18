@@ -20,8 +20,7 @@
   "dependencies": {
     "llm-agent-kernel": "f18ac39c605e17c18bffc0b80c6f31efa5b1fa0e",
     "llm-tools": "37b7688381161d398b8094795d43bb7c87ca1885",
-    "provider-runtime": "77a94598d100a7bb8f9ef4de54c6d3d03acedbe7",
-    "universal-memory": "0c69480fa9e3003408bf0a8afd8d0efb31ae4bb0"
+    "provider-runtime": "77a94598d100a7bb8f9ef4de54c6d3d03acedbe7"
   },
   "google_neon": {
     "catalog_revision": "codex-neon.v1:94da7afcedb26d39312ea45691e2e5c91adc619bedc3ac6d4d0831eb92fb739d",
@@ -35,22 +34,10 @@
     "model": "gemini-4-neon",
     "model_version": "gemini-4-neon"
   },
-  "roles": {
-    "compactor": {
-      "effort": "medium",
-      "model": "gpt-6.1-terra",
-      "revision": "jarvis-memory-compactor-v8"
-    },
-    "dreamer": {
-      "effort": "xhigh",
-      "model": "gpt-6.2-sol",
-      "revision": "jarvis-memory-dreamer-v13"
-    },
-    "main": {
-      "effort": "xhigh",
-      "model": "gpt-6.2-sol",
-      "revision": "jarvis-main-one-main-v40"
-    }
+  "main": {
+    "effort": "xhigh",
+    "model": "gpt-6.2-sol",
+    "revision": "jarvis-main-one-main-v41"
   },
   "schema_version": "jarvis-session-compatibility.v6"
 }

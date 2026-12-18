@@ -1,20 +1,49 @@
-# release the managed agent client and native research together
+# verify the installed skid2 delegation cutover
 
-jarvis #406 and skidbladnir #489 share one pending cutover. the owner chose to include native antigravity research in that transition. the installed jarvis reader rejects the new mixed inventory. on december 6, 2026, dev-server was serving jarvis `f9896d98` at schema 0041. the target adds the opt-in macbook archive identity at 0042.
+the new main plan changes the binding of every queued write. an old action or
+unpublished worker result can block activation. local tests cover the hub
+protocol and schema `0044`. the live socket has passed read-only discovery.
+the installed service still needs the following checks before phase 4b.
 
-the private candidate exercised an ordinary jarvis wake against a signed-in macbook worker. the parent received the original 1,418-byte result, acknowledged it and retired the child. the installed service still needs that check against its released gateway, client and enrolled profile.
+1. stop `jarvis-home-tunnel.service`. keep the incumbent service running and
+   unpaused. drain queued, awaiting approval and executing actions, pending
+   v1 acknowledgements and unreported terminal results to zero.
+2. let `cutover-hold` stop jarvis. run the sql below against the stopped
+   database. require zero queued, awaiting approval and executing actions,
+   zero `ack_pending` and zero `unreported_terminal`. verify both native
+   cutover and action activation checks pass.
+3. activate with unchanged private state. the incumbent provisioning receiver
+   expects a v1 payload. after `/opt/jarvis/current` switches to 4a, remove
+   `JARVIS_NATIVE_RESEARCH_GRANT` from any local provisioning source
+   (`.secrets/jarvis.slice0.env` or `JARVIS_SOURCE_ENVIRONMENT`) before
+   `install-private-state --change`. restart `jarvis-home-tunnel.service`
+   explicitly and run `deploy/verify-containment`.
+4. verify installed discovery, one fresh assignment and one result wake.
+   interrupt a launch and confirm recovery by the original action uuid with
+   the worker offline. check for zero independent memory exports and read a
+   historical v18 answer via `receipt.read`. verify ordinary provisioning
+   and a clean bootstrap without the old client.
 
-close this when the coordinated release has completed these checks.
+```sql
+select
+  count(*) filter (where status = 'queued') as queued,
+  count(*) filter (where status = 'awaiting_approval') as awaiting_approval,
+  count(*) filter (where status = 'executing') as executing,
+  count(*) filter (where tool_name = 'agent.delegate'
+    and result @> '{"ack_pending":true}') as ack_pending,
+  count(*) filter (
+    where status in ('succeeded', 'failed', 'uncertain', 'cancelled')
+      and not exists (
+        select from message m where m.source = 'action'
+          and m.source_message_id = a.id::text || ':' || a.status
+      )
+      and not exists (
+        select from native_invocation i where i.action_id = a.id
+          and i.reply_receipt->>'type' = 'tool_result_ref'
+      )
+  ) as unreported_terminal
+from action a;
+```
 
-- drain queued delegations and unacknowledged results under the existing worker. preserve active native and terminal controls during the fleet transition.
-- stage the release-specific host mapping, a backup reader qualified against its lock and schema, and a matching skid client manifest. use `deploy/activate-release` and rehearse its bound, stopped 0041→0042 dump on macbook.
-- verify the installed client can read both required peers before exposing mixed inventory to jarvis. bind the native research grant to the enrolled machine, profile, account and restricted workspace.
-- through the installed service, let an ordinary wake choose the worker for a bounded assignment. compare its result to the original native occurrence, observe one follow-up and acknowledgement, and verify retirement. check the enrolled archive lane separately if enabled.
-
-on december 7, the installed jarvis `3c5a0a05` reader rejected inventory from an authenticated skid lifecycle/3 fixture before exposing any session. the private jarvis branch reads the typed host authority, writer account and per-mode capabilities and validates the exact launch enrollment. trigger an ordinary installed `agent.list` after activating matching releases on the required hosts. drain pre-cutover assignments under their original ids or observe their converted receipts. a pre-cutover placement without its enrollment can observe a known operation. a new automated follow-up requires a newly bound placement.
-
-the scoped candidate requires managed-orchestration/1 and lifecycle/4. pre-cutover actions and results drain under their original client. archive their completed records. use the private postgres tool-handler rehearsal to verify a real managed launch, answer, wake, and retirement before the installed cutover.
-
-the saved send command accepts uploaded files and scoped thread references. a fresh context, compaction, the old task reference, implicit direct delivery, and composer commands have no corresponding scoped payload. jarvis refuses those requests before submission. close this parity gap when each supported input has a verified scoped receipt or the owner explicitly retires it.
-
-on december 9, the active service still pointed to `3c5a0a05` and its installed skid client reported `v0.40.0` at `02627a3f`. the candidate reads `current/2` open sessions and pending slots separately. only an open instance can supply an enrolled close reference. a leaf close uses that original reference, and a branch proposal still requires a person in skid. the source and target packages both declare schema 0042 with the same lock. verify the live head before activation. an unchanged schema uses the ordinary held release path and the exact signed client manifest.
+the sql counts historical inline replies as candidates. if any remain,
+verify their delivery with `ActionStore.unreported_terminal` before proceeding.

@@ -7,7 +7,7 @@ git diff --check
 uv run ruff format --check . deploy/prepare-cutover
 uv run ruff check . deploy/prepare-cutover
 uv run pyright
-uv run python -m unittest tests/skid_inventory.py tests/test_provisioning.py
+uv run python -m unittest tests/test_delegation.py tests/test_provisioning.py tests/test_memory_http.py
 
 artifact_directory="$(mktemp -d)"
 install_environment="$(mktemp -d)"
@@ -32,4 +32,4 @@ load_session_manifest()
 PY
 "$install_environment/bin/jarvis" --help >/dev/null
 uv run pip-audit --local
-echo "static and build checks passed; scoped memory regressions run separately"
+echo "static, unit and build checks passed"

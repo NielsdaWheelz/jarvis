@@ -17,7 +17,7 @@ internal sealed interface Route {
     data object Artifacts : Route
     data object Todos : Route
     data object Files : Route
-    data class Memory(val store: String, val id: String) : Route
+    data class Memory(val store: String, val id: String, val event: Boolean = false, val offset: Long? = null) : Route
     data class Message(val id: String) : Route
     data class Source(val reply: String, val slot: Int) : Route
     data class Table(val message: String, val source: TableSource) : Route
@@ -36,6 +36,7 @@ internal object Routes {
     private val slug = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
     private val revision = Regex("[0-9a-f]{40}|[0-9a-f]{64}")
     private val pageQuery = Regex("page=([1-9][0-9]{0,15})")
+    private val eventOffset = Regex("event=true&offset=([0-9]+)")
     private const val maxPage = 9_007_199_254_740_991L
 
     fun parse(uri: Uri): Route? {
@@ -55,9 +56,15 @@ internal object Routes {
         }
         val segments = path.removePrefix("/").split('/')
         val name = segments.getOrNull(1) ?: return null
-        if (segments.size == 3 && segments[0] == "memory" && query == null &&
-            name in setOf("source_record", "memory_log", "memory_summary") && uuid.matches(segments[2])
-        ) return Route.Memory(name, segments[2])
+        if (segments.size == 3 && segments[0] == "memory" &&
+            name in setOf("source_record", "memory_log", "record") && uuid.matches(segments[2])
+        ) {
+            val offset = when (query) {
+                null, "event=true" -> null
+                else -> eventOffset.matchEntire(query)?.groupValues?.get(1)?.toLongOrNull() ?: return null
+            }
+            return Route.Memory(name, segments[2], event = query != null, offset = offset)
+        }
         if (segments[0] == "m" && segments.size >= 4 && uuid.matches(name) && query == null) {
             val position = segments[3]
             return when {
@@ -107,7 +114,11 @@ internal object Routes {
             Route.Todos -> appendPath("todos")
             Route.Artifacts -> appendPath("artifacts")
             Route.Files -> appendPath("files")
-            is Route.Memory -> appendPath("memory").appendPath(route.store).appendPath(route.id)
+            is Route.Memory -> {
+                appendPath("memory").appendPath(route.store).appendPath(route.id)
+                if (route.event) appendQueryParameter("event", "true")
+                route.offset?.let { appendQueryParameter("offset", it.toString()) }
+            }
             is Route.Message -> appendPath("m").appendPath(route.id)
             is Route.Source -> appendPath("m").appendPath(route.reply).appendPath("source").appendPath(route.slot.toString())
             is Route.Table -> appendPath("m").appendPath(route.message).appendPath("table").appendPath(route.source.lines).appendPath(route.source.digest)

@@ -448,14 +448,13 @@ async def run_owner_chat(runner: NativeRunner, cancellation: CancellationToken) 
         )
         return True
 
-    from jarvis.native_runtime import NativeInputs
+    from jarvis.native_runtime import NativeInputs, opening_memory_prefix
 
-    plan = runner.definitions.plans["main"]
-    cutoff = (await runner.memory.library.ready_view()).admitted_through
+    plan = runner.definitions.plan
+    prefix = await opening_memory_prefix(runner.memory)
     checkpoint = NativeInputs(
         owner=owner,
         store=runner.store,
-        memory_cutoff=cutoff,
         cancellation=cancellation,
     )
     journal = PostgresNativeJournal(
@@ -467,13 +466,12 @@ async def run_owner_chat(runner: NativeRunner, cancellation: CancellationToken) 
     )
     adapter = ChatTurn(runner, item, head["request_digest"], host, journal, checkpoint)
     session_id = await adapter.existing_session()
-    content = adapter.content()
     request = InteractiveRequest(
         turn_id=str(item.id),
         session_id=session_id,
         cwd=Path(host.workspace),
         selection=AcpSelection(*selection),
-        content=content,
+        content=({"type": "text", "text": render_prompt(prefix)}, *adapter.content()),
         instructions=(
             render_prompt(runner.definitions.main.role.instructions)
             + f"\nThe current Jarvis request ID is {item.id}. "
@@ -822,6 +820,7 @@ class ChatTurn:
                     conversation_id=scope,
                     attempt_seq=sequence,
                     owner_epoch=str(self.owner.token),
+                    memory_admitted=True,
                     request_fingerprint=self.digest,
                     request={
                         "schema_version": ACP_REQUEST_SCHEMA,

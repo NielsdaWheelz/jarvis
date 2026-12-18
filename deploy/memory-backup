@@ -13,12 +13,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from memory_backup_storage import Bucket, producer_settings
-from memory_snapshot import POSTGRES_BIN, snapshot
+from memory_snapshot import BACKUP_ROLE, POSTGRES_BIN, dump_command, snapshot
 
 from jarvis.db import create_engine
 
 ROOT = Path("/opt/jarvis")
-DATABASE_URL = "postgresql+psycopg://jarvis_backup@127.0.0.1:5432/jarvis"
+DATABASE_URL = f"postgresql+psycopg://{BACKUP_ROLE}@127.0.0.1:5432/jarvis"
 
 
 def upload_database(bucket, key, snapshot_id, recipient):
@@ -31,17 +31,7 @@ def upload_database(bucket, key, snapshot_id, recipient):
             children.callback(child.kill)
             return child
 
-        dump = start(
-            [
-                POSTGRES_BIN / "pg_dump",
-                "-Fc",
-                "--snapshot",
-                snapshot_id,
-                "--exclude-table-data=public.gmail_usage",
-                "--no-password",
-            ],
-            stdout=subprocess.PIPE,
-        )
+        dump = start(dump_command(snapshot_id), stdout=subprocess.PIPE)
         traverse = start(
             [POSTGRES_BIN / "pg_restore", "--exit-on-error", "--file=/dev/null"],
             stdin=subprocess.PIPE,
@@ -74,7 +64,7 @@ async def backup(config):
         PGHOST="127.0.0.1",
         PGPORT="5432",
         PGDATABASE="jarvis",
-        PGUSER="jarvis_backup",
+        PGUSER=BACKUP_ROLE,
         PGCONNECT_TIMEOUT="10",
     )
     with (ROOT / ".deploy.lock").open("rb") as lock:

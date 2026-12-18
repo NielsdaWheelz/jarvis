@@ -27,15 +27,14 @@ type AuthorityArea = Literal[
     "gmail",
     "calendar",
     "attachments",
-    "worker",
     "events",
     "owner",
     "database",
     "native",
-    "memory",
     "notice",
 ]
 type AuthorityIdentity = Annotated[str, Field(min_length=1, max_length=1024)]
+_ACK_PENDING = action.c.result["ack_pending"].as_boolean().is_(True)
 
 
 class MaintenanceAuthority(BaseModel):
@@ -103,6 +102,7 @@ async def quiet_source_start(
             .where(
                 or_(
                     action.c.status.in_(("queued", "executing", "uncertain")),
+                    _ACK_PENDING,
                     and_(
                         action.c.status == "awaiting_approval",
                         or_(
@@ -187,7 +187,7 @@ async def activation_prerequisites(
     if incompatible:
         return tuple(incompatible)
     if authority is not None and authority.authority_changes.intersection(
-        {"owner", "database", "native", "memory"}
+        {"owner", "database", "native"}
     ):
         affected = work.resumable or work.unsettled
         if affected:
@@ -237,6 +237,7 @@ async def action_activation_verdicts(
                 select(
                     action.c.id,
                     action.c.status,
+                    _ACK_PENDING.label("ack_pending"),
                     action.c.tool_name,
                     message.c.source_conversation_id,
                     message.c.request_state,
@@ -244,8 +245,11 @@ async def action_activation_verdicts(
                 )
                 .join(message, message.c.id == action.c.origin_message_id)
                 .where(
-                    action.c.status.in_(
-                        ("queued", "awaiting_approval", "executing", "uncertain")
+                    or_(
+                        action.c.status.in_(
+                            ("queued", "awaiting_approval", "executing", "uncertain")
+                        ),
+                        _ACK_PENDING,
                     )
                 )
                 .order_by(action.c.created_at, action.c.id)
@@ -271,7 +275,10 @@ async def action_activation_verdicts(
     quiet_approval_waits = (
         not work.pending
         and not work.unsettled
-        and not any(status in {"queued", "executing"} for _, status, *_ in unfinished)
+        and not any(
+            row.status in {"queued", "executing"} or row.ack_pending
+            for row in unfinished
+        )
     )
     changes: frozenset[AuthorityArea] = (
         authority.authority_changes if authority is not None else frozenset()
@@ -279,6 +286,7 @@ async def action_activation_verdicts(
     for (
         identifier,
         status,
+        _,
         tool,
         origin_scope,
         request_state,
@@ -335,9 +343,7 @@ async def action_activation_verdicts(
                         )
                     else:
                         namespace = tool.partition(".")[0]
-                        area = {"agent": "worker", "attachment": "attachments"}.get(
-                            namespace, namespace
-                        )
+                        area = "attachments" if namespace == "attachment" else namespace
                         if area in changes or changes.intersection(
                             {"owner", "database"}
                         ):

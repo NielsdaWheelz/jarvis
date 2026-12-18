@@ -6,18 +6,14 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, Never, cast
+from typing import cast
 
 from llm_agent_kernel import (
     CODEX_NATIVE_OPTIONS,
     AntigravityProviderConfiguration,
-    CancellationToken,
     CodexProvider,
     ProviderConfiguration,
-    ToolDispatchDefect,
-    ToolDispatchLineage,
 )
-from llm_tools import BudgetState, FrozenToolPlan, ToolBinding
 from provider_runtime.agent_runtime import (
     AgentModelCatalog,
     AgentRuntime,
@@ -48,7 +44,6 @@ from jarvis.codex_config import (
 from jarvis.definitions import load_session_manifest, verify_runtime_dependencies
 
 LOGGER = logging.getLogger(__name__)
-type CodexRole = Literal["main", "compactor", "dreamer"]
 type NativeProviderConfiguration = (
     ProviderConfiguration | AntigravityProviderConfiguration
 )
@@ -127,9 +122,8 @@ class RouteSelector:
         runtime: AgentRuntime,
         host: CodexHostConfig,
         *,
-        paid_ready: Callable[[], Awaitable[DeferredRoute | None]] | None = None,
-        paid_provider: Callable[[PaidRoute], Awaitable[NativeProviderConfiguration]]
-        | None = None,
+        paid_ready: Callable[[], Awaitable[DeferredRoute | None]],
+        paid_provider: Callable[[PaidRoute], Awaitable[NativeProviderConfiguration]],
     ) -> None:
         self._runtime = runtime
         self._stock_sockets = host.endpoints
@@ -138,7 +132,6 @@ class RouteSelector:
         self._paid_provider = paid_provider
         self._primary_available: tuple[datetime, int, int] | None = None
         self._last_personal: CodexAllowance | DeferredRoute | None = None
-        self._status: dict[tuple[CodexRole, NativeRoute | None], tuple[str, str]] = {}
 
     async def observe_personal(self) -> CodexAllowance | DeferredRoute:
         account = self._primary
@@ -212,13 +205,8 @@ class RouteSelector:
             self._primary_available = None
 
     async def choose_route(
-        self,
-        role: CodexRole,
-        *,
-        pinned: NativeRoute | None = None,
+        self, *, pinned: NativeRoute | None = None
     ) -> SelectedRoute | DeferredRoute:
-        if role != "main" and pinned not in {None, "personal"}:
-            raise ValueError("only main can open on paid routes")
         if pinned == "agy_neon":
             # Pinned work must wait. This host lacks main's stock goal authority.
             result = DeferredRoute(
@@ -230,21 +218,21 @@ class RouteSelector:
             evidence = await self.observe_personal()
             if isinstance(evidence, DeferredRoute):
                 result = evidence
-            elif (
-                role == "main"
-                and pinned is None
-                and evidence.state in INCLUDED_EXHAUSTED
-            ):
+            elif pinned is None and evidence.state in INCLUDED_EXHAUSTED:
                 result = await self._select_paid()
             elif evidence.state in {"available", "available_with_credits"} or (
                 evidence.state == "unavailable"
                 and self._primary_grace(evidence.observed_at)
             ):
                 try:
-                    provider = (
-                        await resolve_role_providers(self._runtime, "personal", role)
-                    )[role]
-                except (AgentRuntimeDefect, AgentRuntimeError, OSError, ValueError):
+                    provider = await resolve_personal_provider(self._runtime)
+                except (
+                    AgentRuntimeDefect,
+                    AgentRuntimeError,
+                    CodexAppServerResponseError,
+                    OSError,
+                    ValueError,
+                ):
                     self._primary_available = None
                     result = DeferredRoute(
                         "personal", "catalog_unverified", evidence.observed_at
@@ -256,11 +244,7 @@ class RouteSelector:
                     "personal", evidence.state, evidence.observed_at, evidence.reset_at
                 )
 
-        if (
-            role == "main"
-            and isinstance(result, SelectedRoute)
-            and result.route == "personal"
-        ):
+        if isinstance(result, SelectedRoute) and result.route == "personal":
             socket = self._stock_sockets[result.route]
             if not await _main_stock_inventory(socket):
                 if pinned is None:
@@ -270,29 +254,18 @@ class RouteSelector:
                         result.route, "tool_inventory_unqualified", datetime.now(UTC)
                     )
 
-        reason = result.reason if isinstance(result, DeferredRoute) else "selected"
-        status = (result.route, reason)
-        if self._status.get((role, pinned)) != status:
-            self._status[role, pinned] = status
-            LOGGER.info(
-                "route admission: role=%s pinned=%s route=%s state=%s "
-                "observed_at=%s reset_at=%s",
-                role,
-                pinned,
-                result.route,
-                reason,
-                result.observed_at.isoformat()
-                if isinstance(result, DeferredRoute)
-                else None,
-                result.reset_at.isoformat()
-                if isinstance(result, DeferredRoute) and result.reset_at is not None
-                else None,
-            )
+        deferred = result if isinstance(result, DeferredRoute) else None
+        LOGGER.info(
+            "route admission: pinned=%s route=%s state=%s observed_at=%s reset_at=%s",
+            pinned,
+            result.route,
+            deferred.reason if deferred else "selected",
+            deferred.observed_at.isoformat() if deferred else None,
+            deferred.reset_at.isoformat() if deferred and deferred.reset_at else None,
+        )
         return result
 
     async def _select_paid(self) -> SelectedRoute | DeferredRoute:
-        if self._paid_ready is None or self._paid_provider is None:
-            return DeferredRoute("google_neon", "route_unavailable", datetime.now(UTC))
         try:
             blocked = await self._paid_ready()
         except (AgentRuntimeDefect, AgentRuntimeError, OSError, ValueError):
@@ -326,19 +299,12 @@ class RouteSelector:
         return timedelta(0) <= observed_at - previous < timedelta(seconds=60)
 
 
-async def resolve_role_providers(
-    runtime: AgentRuntime, profile_key: Literal["personal"], *role_ids: str
-) -> dict[str, ProviderConfiguration]:
-    """Resolve the personal release roles against the authenticated catalog."""
-    auth = CredentialRef("local_account", profile_key)
+async def resolve_personal_provider(runtime: AgentRuntime) -> ProviderConfiguration:
+    """Resolve main against the personal account's authenticated catalog."""
+    auth = CredentialRef("local_account", "personal")
     catalog = await runtime.model_catalog("codex", auth, transport="sdk")
-    roles = load_session_manifest().roles
-    return {
-        role_id: _catalog_provider(
-            catalog, auth, roles[role_id].model, roles[role_id].effort
-        )
-        for role_id in role_ids
-    }
+    role = load_session_manifest().main
+    return _catalog_provider(catalog, auth, role.model, role.effort)
 
 
 async def resolve_neon_provider(runtime: AgentRuntime) -> ProviderConfiguration:
@@ -414,21 +380,6 @@ def main_provider_configuration(
     )
 
 
-class EmptyToolDispatcher:
-    async def dispatch(
-        self,
-        *,
-        binding: ToolBinding[Any, Any, Any],
-        validated_input: object,
-        plan: FrozenToolPlan,
-        budgets: BudgetState,
-        cancellation: CancellationToken,
-        lineage: ToolDispatchLineage,
-    ) -> Never:
-        del binding, validated_input, plan, budgets, cancellation, lineage
-        raise ToolDispatchDefect("an empty tool plan cannot dispatch a tool")
-
-
 @dataclass(slots=True)
 class KernelRuntime:
     runtime: AgentRuntime
@@ -476,11 +427,10 @@ def build_kernel_runtime(
 
 
 __all__ = [
-    "EmptyToolDispatcher",
     "KernelRuntime",
     "build_agent_runtime",
     "build_kernel_runtime",
     "main_provider_configuration",
     "resolve_neon_provider",
-    "resolve_role_providers",
+    "resolve_personal_provider",
 ]

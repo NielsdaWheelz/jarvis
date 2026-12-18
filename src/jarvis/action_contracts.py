@@ -16,12 +16,7 @@ from llm_tools import (
 from llm_tools.execution import ParsedJson
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from jarvis.agent_tools import (
-    AGENT_DELEGATE_ID,
-    AGENT_WRITE_IDS,
-    AgentPlacement,
-    AgentWriteTarget,
-)
+from jarvis.agent_tools import AgentPlacement
 from jarvis.workspace_write_models import FrozenWorkspaceWrite
 from jarvis.write_tools import (
     GMAIL_CREATE_DRAFT_SPEC,
@@ -37,17 +32,9 @@ ACTION_MAX_ATTEMPTS = 2
 _MAX_CONTRACT_TEXT = 256
 RETIRED_WORKER_REVISIONS = MappingProxyType(
     {
-        "agent": tuple(f"jarvis-agent-control-v{n}" for n in (*range(1, 14), 17)),
+        "agent": tuple(f"jarvis-agent-control-v{n}" for n in range(1, 20)),
         "codex": ("jarvis-codex-control-v1", "jarvis-codex-control-v2"),
     }
-)
-RETIRED_DELEGATION_REVISIONS = (
-    "jarvis-agent-control-v14",
-    "jarvis-agent-control-v15",
-    "jarvis-agent-control-v16",
-)
-RETIRED_CONTROL_V14 = frozenset(
-    {"agent.send", "agent.start", "agent.stop", "agent.stop_assignment"}
 )
 _RETIRED_ATTACHMENT_WRITES = {"attachment.retain", "attachment.delete"}
 _RETIRED_WORKSPACE_REVISIONS = {
@@ -171,10 +158,9 @@ class _ExecutionEnvelope(BaseModel):
             raise ValueError("archived action has no execution authority")
         if self.tool_effect is not ToolEffect.Write:
             raise ValueError("actions require the Write effect")
-        if not stored and (
-            (tool_name in AGENT_WRITE_IDS and tool_name != AGENT_DELEGATE_ID)
-            or tool_name in WRITE_TOOL_IDS
-        ) != (self.replay_policy is ReplayPolicy.BilledOnce):
+        if not stored and (tool_name in WRITE_TOOL_IDS) != (
+            self.replay_policy is ReplayPolicy.BilledOnce
+        ):
             raise ValueError("write action replay policy differs from its tool family")
         if raw_input_digest(ParsedJson(arguments)) != self.input_digest:
             raise ValueError("execution contract has a different input digest")
@@ -211,7 +197,6 @@ class ExecutionContract(_ExecutionEnvelope):
     """current execution authority always has the current target schema."""
 
     schema_version: Literal["jarvis.action.v2"]
-    agent_target: AgentWriteTarget | None = None
     agent_placement: AgentPlacement | None = None
     workspace: FrozenWorkspaceWrite | None = None
     workspace_prepare_attempts: Annotated[int, Field(ge=0)] = 0
@@ -247,12 +232,6 @@ type ActionContract = ExecutionContract | _ArchivedExecutionContract
 
 
 def retired_worker_revision(tool: str, revision: str) -> bool:
-    if tool == "agent.answer" and revision == "jarvis-agent-control-v19":
-        return True
-    if (tool == AGENT_DELEGATE_ID and revision in RETIRED_DELEGATION_REVISIONS) or (
-        tool in RETIRED_CONTROL_V14 and revision == "jarvis-agent-control-v14"
-    ):
-        return True
     family, separator, _ = tool.partition(".")
     return bool(separator) and revision in RETIRED_WORKER_REVISIONS.get(family, ())
 
@@ -274,6 +253,9 @@ def read_contract(value: object, tool: str) -> ActionContract:
         or revision in _RETIRED_WORK_REVISIONS.get(tool, ())
     ):
         return _ArchivedExecutionContract.model_validate(fields)
+    if "agent_target" in fields and fields["agent_target"] is None:
+        fields = fields.copy()
+        del fields["agent_target"]
     return ExecutionContract.model_validate(fields)
 
 

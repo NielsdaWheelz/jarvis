@@ -15,5 +15,6 @@ FROM postgres
 COPY --from=build /opt/jarvis/.python /opt/jarvis/.python
 COPY --from=build /opt/jarvis/.venv /opt/jarvis/.venv
 COPY uv.lock /opt/jarvis/uv.lock
-COPY deploy/memory_snapshot.py deploy/memory_reader.py /opt/jarvis/deploy/
-ENTRYPOINT ["/opt/jarvis/.venv/bin/python", "/opt/jarvis/deploy/memory_reader.py"]
+WORKDIR /opt/jarvis/deploy
+COPY deploy/memory_snapshot.py deploy/memory_reader.py ./
+ENTRYPOINT ["/opt/jarvis/.venv/bin/python", "memory_reader.py"]

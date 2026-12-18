@@ -64,7 +64,7 @@ _LOCATIONS = (
     )
 )
 _OWNED_PACKAGES = frozenset(
-    {"jarvis", "llm_agent_kernel", "provider_runtime", "llm_tools", "universal_memory"}
+    {"jarvis", "llm_agent_kernel", "provider_runtime", "llm_tools"}
 )
 
 

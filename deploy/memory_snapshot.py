@@ -1,4 +1,4 @@
-"""One exported recovery cut and its reproducible database/read evidence."""
+"""One exported recovery cut and its reproducible database inventory."""
 
 import hashlib
 import json
@@ -7,9 +7,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import text
-from universal_memory.policy import canonical_json, encoded_size
-from universal_memory.retrieval import open_records
-from universal_memory.types import Missing, OpenInput
 
 POSTGRES_BIN = Path("/usr/lib/postgresql/16/bin")
 TABLE_KEYS = {
@@ -34,31 +31,19 @@ TABLE_KEYS = {
     "gmail_usage": 'project_id COLLATE "C"',
     "home_notice": "id",
     "mail_editor_operation": 'google_sub COLLATE "C", draft_id COLLATE "C"',
-    "memory_log": "id",
-    "memory_summary": "id",
-    "source_record": "id",
-    "memory_retired_source_record": "id",
-    "source_conversation": "id",
-    "memory_lane": 'machine COLLATE "C", account COLLATE "C"',
-    "memory_leaf": "position",
-    "memory_node": "level, node_index",
-    "memory_state": "id",
     "alembic_version": 'version_num COLLATE "C"',
     "owner_chat_route": 'conversation_id COLLATE "C"',
     "agy_session_binding": "id",
     "agy_chat_turn": "app_turn_id",
     "agy_permission_receipt": 'app_turn_id, permission_id COLLATE "C"',
 }
-SEQUENCES = (
-    "memory_leaf_position_seq",
-    "memory_state_id_seq",
-    "message_control_sequence",
-)
+SEQUENCES = ("message_control_sequence",)
 # A new app schema can ship before its restore boundary is qualified.
-SCHEMA_REVISION = "0042"
+SCHEMA_REVISION = "0044"
 VECTOR_VERSION = "0.8.6"
-WRITER_ROLES = ("jarvis_migrator", "jarvis_runtime", "jarvis_memory")
-RESTORE_ROLES = (*WRITER_ROLES, "jarvis_backup")
+WRITER_ROLES = ("jarvis_migrator", "jarvis_runtime")
+BACKUP_ROLE = "jarvis_backup"
+RESTORE_ROLES = (*WRITER_ROLES, BACKUP_ROLE)
 LO_CONSTRUCTORS = (
     "pg_catalog.lo_create(oid)",
     "pg_catalog.lo_creat(integer)",
@@ -330,91 +315,15 @@ async def schema_inventory(conn):
     return facts
 
 
-async def witness_digest(selector, read, *, retired=False):
-    value = OpenInput.model_validate_json(canonical_json(selector))
-    digest, count = hashlib.sha256(), 0
-    while True:
-        page = await read(value)
-        if not page.records:
-            raise RuntimeError("empty witness page")
-        for record in page.records:
-            if isinstance(record, Missing):
-                if not retired or record.error != "retired":
-                    raise RuntimeError("incorrect missing witness disposition")
-            elif retired:
-                raise RuntimeError("retired original returned live content")
-            digest.update(
-                canonical_json(record.model_dump(mode="json")).encode() + b"\n"
-            )
-            count += 1
-        if page.cursor is None:
-            return {"count": count, "sha256": digest.hexdigest()}
-        value = value.model_copy(update={"cursor": page.cursor})
-
-
-async def collect_witnesses(conn, cutoff):
-    event = (
-        await conn.execute(
-            text("""
-                SELECT r.conversation_id::text, r.native_event_id, count(*) AS parts
-                FROM public.source_record r
-                JOIN public.memory_leaf l ON l.source_record_id = r.id
-                WHERE l.position < :cutoff
-                GROUP BY r.conversation_id, r.native_event_id
-                HAVING count(*) = min(r.part_count)
-                    AND min(r.part_count) = max(r.part_count)
-                ORDER BY max(l.position) DESC LIMIT 1
-            """),
-            {"cutoff": cutoff},
-        )
-    ).one_or_none()
-    note = await conn.scalar(
-        text("""
-            SELECT n.id::text FROM public.memory_log n
-            JOIN public.memory_leaf l ON l.note_id = n.id
-            WHERE l.position < :cutoff AND n.agent_submission IS NOT NULL
-            ORDER BY l.position DESC LIMIT 1
-        """),
-        {"cutoff": cutoff},
-    )
-
-    async def read(value):
-        return await open_records(conn, value, cutoff, encoded_size)
-
-    witnesses = {"event": None, "note": None, "retired": None}
-    retired = await conn.scalar(
-        text("""
-        SELECT id::text FROM public.memory_retired_source_record ORDER BY id LIMIT 1
-    """)
-    )
-    if retired is not None:
-        selector = {"identities": [{"store": "source_record", "id": retired}]}
-        witnesses["retired"] = {
-            "selector": selector,
-            **await witness_digest(selector, read, retired=True),
-        }
-    if event is not None:
-        selector = {"event": {"conversation_id": event[0], "native_event_id": event[1]}}
-        observed = await witness_digest(selector, read)
-        if observed["count"] != event[2]:
-            raise RuntimeError("event witness did not return every declared part")
-        witnesses["event"] = {"selector": selector, **observed}
-    if note is not None:
-        selector = {"identities": [{"store": "memory_log", "id": note}]}
-        witnesses["note"] = {
-            "selector": selector,
-            **await witness_digest(selector, read),
-        }
-    return witnesses
-
-
-async def coverage(conn):
-    through, admitted = (
-        await conn.execute(
-            text("SELECT view_through, leaf_count FROM public.memory_state")
-        )
-    ).one()
-    return {"through": through, "admitted_through": admitted}
+def dump_command(snapshot_id):
+    return [
+        POSTGRES_BIN / "pg_dump",
+        "-Fc",
+        "--snapshot",
+        snapshot_id,
+        "--exclude-table-data=public.gmail_usage",
+        "--no-password",
+    ]
 
 
 async def snapshot(conn):
@@ -435,11 +344,9 @@ async def snapshot(conn):
             """)
         )
     ).one()
-    facts = await database_inventory(conn)
-    scope = await coverage(conn)
     return snapshot_id, {
         "cut_utc": datetime.fromisoformat(cut).replace(tzinfo=UTC).isoformat(),
-        **facts,
+        **await database_inventory(conn),
         "schema": await schema_inventory(conn),
         "tables": await table_inventory(
             conn,
@@ -447,6 +354,4 @@ async def snapshot(conn):
                 "gmail_usage": "(SELECT * FROM public.gmail_usage WHERE false)"
             },
         ),
-        "coverage": scope,
-        "witnesses": await collect_witnesses(conn, scope["admitted_through"]),
     }

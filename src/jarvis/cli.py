@@ -14,27 +14,18 @@ import stat
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import Literal, cast
 from uuid import UUID
 
 import httpx
 import uvicorn
-from llm_agent_kernel import CancellationToken, CodexProvider, ProviderConfiguration
 from provider_runtime.agent_runtime import (
     AgentRuntime,
     AgentRuntimeDefect,
     AgentRuntimeError,
 )
-from pydantic import SecretStr
 from sqlalchemy import RowMapping, text
-from sqlalchemy.engine import make_url
-from universal_memory import MemoryError, MemoryStore
-from universal_memory.policy import (
-    ARCHIVE_GENERATION,
-    EMBEDDING_BATCH_SIZE,
-)
 
 from jarvis._atomic_json import read_private_json
 from jarvis.actions import ActionStore
@@ -56,17 +47,9 @@ from jarvis.config import ConfigurationError, StartupDefect
 from jarvis.connectors import GoogleTokenManager
 from jarvis.db import (
     APPLICATION_SCHEMA_REVISION,
-    ASSISTANT_MEMORY_READS,
     create_engine,
-    normalize_database_url,
 )
-from jarvis.definitions import (
-    RoleDefinitions,
-    build_compactor,
-    build_definitions,
-    build_dreamer,
-)
-from jarvis.embeddings import EmbeddingFailure, OpenAIEmbedder
+from jarvis.definitions import RoleDefinitions, build_definitions
 from jarvis.events import EventStore
 from jarvis.fcm import FcmSender
 from jarvis.gmail_cut import (
@@ -83,16 +66,10 @@ from jarvis.kernel import (
     main_provider_configuration,
     resolve_neon_provider,
     resolve_paid_provider,
-    resolve_role_providers,
+    resolve_personal_provider,
 )
 from jarvis.mail_editor import MailEditor
-from jarvis.memory_config import MemoryConfig
-from jarvis.memory_operator import memory_status as memory_status
-from jarvis.memory_operator import retry_memory as retry_memory
-from jarvis.memory_rpc import MemoryRPC
 from jarvis.memory_service import MemoryService
-from jarvis.memory_tools import compose_memory_catalog
-from jarvis.memory_workers import DreamerRunCompleted, DreamerWorker, MemoryWorker
 from jarvis.messages import MessageStore
 from jarvis.native_cutover import (
     cutover_native,
@@ -120,8 +97,8 @@ from jarvis.owner_gmail_state import (
 from jarvis.ownership import (
     Database,
     DeploymentAlreadyOwned,
+    OwnedDatabase,
     deployment_ownership,
-    maintenance_ownership,
 )
 from jarvis.parked import list_parked
 from jarvis.phone import PHONE_DIRECTORY, PhoneSlot
@@ -133,12 +110,9 @@ from jarvis.read_positions import PostgresReadRecorder
 from jarvis.service import JarvisService
 from jarvis.settings import (
     CutoverSettings,
-    IsolatedRoleSettings,
-    MemoryJobSettings,
     NativeStateSettings,
     PausedSettings,
     Settings,
-    embedding_key_from_env,
 )
 from jarvis.state import PausedState
 from jarvis.tool_composition import (
@@ -146,7 +120,6 @@ from jarvis.tool_composition import (
     build_tool_composition,
     google_tokens,
 )
-from jarvis.tool_results import memory_result_size, memory_view_size
 from jarvis.work import WorkStore
 from jarvis.workspace_enrollment import enroll_workspace
 from jarvis.workspace_grants import identify_workspace_grant, observe_workspace_grant
@@ -162,73 +135,24 @@ LOGGER = logging.getLogger(__name__)
 HOME_SOCKET_GROUP = "jarvis-home"
 
 
-class _MemoryWriter(Database, Protocol):
-    async def check_available(self) -> bool: ...
-
-
 @asynccontextmanager
 async def _memory_service(
-    settings: Settings | MemoryJobSettings,
-    config: MemoryConfig,
-    database: _MemoryWriter,
-    *,
-    offline_key: SecretStr | None = None,
+    settings: Settings, database: OwnedDatabase
 ) -> AsyncIterator[MemoryService]:
-    async with settings.open_engine(memory_reads=ASSISTANT_MEMORY_READS) as reads:
-        transport = (
-            httpx.AsyncHTTPTransport(uds=str(settings.memory_socket_path), retries=0)
-            if offline_key is None
-            else None
+    async with httpx.AsyncClient(
+        transport=httpx.AsyncHTTPTransport(
+            uds="/run/memory/jarvis/sock", trust_env=False
+        ),
+        base_url="http://memory.local",
+        trust_env=False,
+        timeout=20.0,
+    ) as client:
+        yield MemoryService(
+            client=client,
+            database=database,
+            owner_scope=settings.owner_scope,
+            owner_archive_key=settings.owner_archive_key,
         )
-        async with httpx.AsyncClient(
-            transport=transport,
-            base_url="http://memory",
-            trust_env=False,
-            follow_redirects=False,
-            # One provider embedding (45s) plus bounded read-pool work.
-            timeout=60.0,
-        ) as http:
-            yield MemoryService(
-                library=MemoryStore(
-                    reads, result_size=memory_result_size, view_size=memory_view_size
-                ),
-                database=database,
-                owner_available=database.check_available
-                if offline_key is None
-                else None,
-                embedder=OpenAIEmbedder(offline_key, http_client=http)
-                if offline_key is not None
-                else None,
-                remote=MemoryRPC(http) if offline_key is None else None,
-                admitted_lanes=config.admitted_lanes,
-                nexus_admitted_owner=config.nexus_admitted_owner,
-                owner_scope=settings.owner_scope,
-                owner_archive_key=settings.owner_archive_key,
-            )
-
-
-@asynccontextmanager
-async def _isolated_provider(
-    settings: MemoryJobSettings,
-    host: CodexHostConfig,
-    role: Literal["compactor", "dreamer"],
-) -> AsyncIterator[tuple[ProviderConfiguration, CodexProvider, RouteSelector]]:
-    runtime = build_agent_runtime(
-        provider_state_root=settings.runtime_state_directory,
-        codex_endpoints={"personal": host.personal.socket},
-    )
-    kernel = None
-    try:
-        providers = await resolve_role_providers(runtime, host.personal.key, role)
-        kernel = build_kernel_runtime(
-            runtime=runtime, shared_cwd_parent=Path(host.cognition_cwd_parent)
-        )
-        yield providers[role], kernel.provider, RouteSelector(runtime, host)
-    finally:
-        if kernel is None:
-            await runtime.close()
-        else:
-            await kernel.close()
 
 
 def _private_directory(path: Path, name: str) -> None:
@@ -259,7 +183,7 @@ def _shared_cognition_directory(path: Path, group: str) -> None:
 
 
 def _file_scratch_layout(
-    settings: IsolatedRoleSettings | CutoverSettings, host: CodexHostConfig
+    settings: Settings | CutoverSettings, host: CodexHostConfig
 ) -> None:
     path = settings.file_scratch_directory
     try:
@@ -285,7 +209,7 @@ def _file_scratch_layout(
 
 
 def _validate_runtime_layout(
-    settings: IsolatedRoleSettings | CutoverSettings, host: CodexHostConfig
+    settings: Settings | CutoverSettings, host: CodexHostConfig
 ) -> None:
     _private_directory(settings.runtime_state_directory, "runtime state directory")
     _shared_cognition_directory(Path(host.cognition_cwd_parent), host.client_group)
@@ -449,11 +373,9 @@ async def _compose_main(
     qualify_neon: bool = False,
     editor_stamp: DraftEditorStamp | None = None,
 ) -> tuple[ToolComposition, RoleDefinitions, AgentController]:
-    """Compose the release's tools and role plans from the live codex catalog."""
+    """Compose the release's tools and main plan from the live codex catalog."""
 
-    providers = await resolve_role_providers(
-        agent_runtime, host.personal.key, "main", "compactor", "dreamer"
-    )
+    provider = await resolve_personal_provider(agent_runtime)
     if qualify_neon and host.google_neon.socket.is_socket():
         await resolve_neon_provider(agent_runtime)
     attachments = AttachmentStore(
@@ -464,10 +386,6 @@ async def _compose_main(
     )
 
     agents = AgentController(
-        cli_path=settings.agent_cli_path,
-        attachments=attachments,
-        state_directory=settings.agent_state_directory,
-        native_research_grant=settings.native_research_grant,
         actions=actions,
         source_conversation_id=settings.owner_scope,
     )
@@ -491,10 +409,8 @@ async def _compose_main(
     definitions = build_definitions(
         catalog=composition.catalog,
         main_provider=main_provider_configuration(
-            providers["main"], notes_repository=host.notes_repository
+            provider, notes_repository=host.notes_repository
         ),
-        compactor_provider=providers["compactor"],
-        dreamer_provider=providers["dreamer"],
         owner_timezone=settings.owner_timezone,
     )
     return composition, definitions, agents
@@ -512,6 +428,16 @@ async def serve(settings: Settings, host: CodexHostConfig) -> None:
         raise
 
 
+@contextmanager
+def _busy_lock(parent: Path) -> Iterator[int]:
+    fd = os.open(parent / "busy.lock", os.O_RDWR | os.O_CREAT, 0o640)
+    try:
+        os.fchmod(fd, 0o640)
+        yield fd
+    finally:
+        os.close(fd)
+
+
 async def _serve(
     settings: Settings, host: CodexHostConfig, shutdown: asyncio.Event
 ) -> None:
@@ -523,12 +449,9 @@ async def _serve(
     _validate_runtime_layout(settings, host)
     require_native_files(settings.runtime_state_directory)
     async with settings.open_engine() as engine:
-        config = MemoryConfig.load(settings.memory_config_path)
         agent_runtime = None
         kernel_runtime = None
-        async with deployment_ownership(
-            engine, memory_admitted=config.jarvis_admitted
-        ) as database:
+        async with deployment_ownership(engine, memory_admitted=True) as database:
             try:
                 store = MessageStore(database)
                 owner = JarvisOwner(
@@ -559,7 +482,7 @@ async def _serve(
                         httpx.AsyncClient(trust_env=False, follow_redirects=False)
                     )
                     memory = await clients.enter_async_context(
-                        _memory_service(settings, config, database)
+                        _memory_service(settings, database)
                     )
                     tokens = google_tokens(settings, google_oauth_http)
                     await observe_workspace_grant(database, tokens.enrollment())
@@ -652,9 +575,11 @@ async def _serve(
                     await composition.mail_files.sweep(
                         await actions.active_mail_stages()
                     )
+                    cognition = Path(host.cognition_cwd_parent)
+                    busy_fd = clients.enter_context(_busy_lock(cognition))
                     kernel_runtime = build_kernel_runtime(
                         runtime=agent_runtime,
-                        shared_cwd_parent=Path(host.cognition_cwd_parent),
+                        shared_cwd_parent=cognition,
                     )
                     from provider_runtime.agent_runtime.neon_control import NeonControl
 
@@ -669,24 +594,6 @@ async def _serve(
                         ),
                     )
 
-                    compactor = MemoryWorker(
-                        definitions=definitions.compactor,
-                        plan=definitions.plans["compactor"],
-                        owner=owner,
-                        provider=kernel_runtime.provider,
-                        memory=memory,
-                        routes=routes,
-                    )
-                    dreamer = DreamerWorker(
-                        definition=definitions.dreamer,
-                        plan=definitions.plans["dreamer"],
-                        owner=owner,
-                        provider=kernel_runtime.provider,
-                        memory=memory,
-                        routes=routes,
-                        owner_timezone=settings.owner_timezone,
-                        nightly_time=settings.memory_nightly_time,
-                    )
                     delivery = FcmSender(fcm_http, settings.fcm_project)
                     phone = PhoneSlot(
                         PHONE_DIRECTORY / "slot.json",
@@ -699,9 +606,8 @@ async def _serve(
                         library=composition.library,
                         attachments=composition.attachments,
                         mail_files=composition.mail_files,
-                        plan=definitions.plans["main"],
+                        plan=definitions.plan,
                         source_conversation_id=settings.owner_scope,
-                        delegation_changed=agents.delegations.notify_changed,
                         presence=presence,
                     )
 
@@ -717,6 +623,7 @@ async def _serve(
                     runner = NativeRunner(
                         store=store,
                         opening_reads=engine,
+                        busy_fd=busy_fd,
                         owner=owner,
                         kernel_runtime=kernel_runtime,
                         route_selector=routes,
@@ -735,7 +642,6 @@ async def _serve(
                                 workspace_grant=tokens.enrollment,
                                 attachments=composition.attachments,
                                 mail_files=composition.mail_files,
-                                agents=agents,
                                 presence=presence,
                                 read=ReadToolDispatcher(
                                     host_secrets=settings.host_secrets,
@@ -746,7 +652,6 @@ async def _serve(
                                         ),
                                     ),
                                     memory=memory,
-                                    cutoff=checkpoint.memory_cutoff,
                                     workspace=workspace,
                                 ),
                                 source_conversation_id=settings.owner_scope,
@@ -770,10 +675,7 @@ async def _serve(
                         delivery=delivery,
                         phone=phone,
                         runner=runner,
-                        background=compactor.run_one,
-                        memory=memory,
-                        dreamer=dreamer.run_one,
-                        action_plan=definitions.plans["main"],
+                        action_plan=definitions.plan,
                         action_recovery=action_recovery,
                         delegations=agents.delegations,
                         dispatch_lane=dispatch_lane,
@@ -807,7 +709,7 @@ async def _serve(
                         scope=settings.owner_scope,
                         owner_timezone=settings.owner_timezone,
                         work=work,
-                        memory=memory.library,
+                        memory=memory,
                         attachments=composition.attachments,
                         submit=service.submit,
                         pages=DEFAULT_EXPORT,
@@ -821,7 +723,6 @@ async def _serve(
                         observe_chat=runner.observe_owner,
                         permissions=runner.permissions,
                         workspace_approvals=composition.workspace_approvals,
-                        mcp_callbacks=agents.mcp_callbacks,
                     )
                     await run_service(service, app, settings.home_socket_path, shutdown)
             finally:
@@ -1062,7 +963,6 @@ async def check_activation(
                     )
                     if authority is not None:
                         _validate_runtime_layout(settings, selected_host)
-                    config = MemoryConfig.load(settings.memory_config_path)
                     agent_runtime = build_agent_runtime(
                         provider_state_root=settings.runtime_state_directory,
                         codex_endpoints=selected_host.endpoints,
@@ -1071,7 +971,7 @@ async def check_activation(
                     )
                     resources.push_async_callback(agent_runtime.close)
                     memory = await resources.enter_async_context(
-                        _memory_service(settings, config, database)
+                        _memory_service(settings, database)
                     )
 
                     composition, definitions, _ = await _compose_main(
@@ -1137,150 +1037,13 @@ async def check_activation(
                     work.control,
                     await action_activation_verdicts(
                         actions,
-                        definitions.plans["main"],
+                        definitions.plan,
                         source_conversation_id=source_scope,
                         cleared_old_mail=cleared_old_mail,
                         authority=authority,
                         work=work,
                     ),
                 )
-
-
-async def dream_once(
-    settings: MemoryJobSettings, host: CodexHostConfig
-) -> DreamerRunCompleted | None:
-    """One bounded stopped manual dream, without changing its nightly marker."""
-    _validate_runtime_layout(settings, host)
-    config = MemoryConfig.load(settings.memory_config_path)
-    async with settings.open_engine() as engine:
-        async with (
-            deployment_ownership(
-                engine, memory_admitted=config.jarvis_admitted
-            ) as database,
-            _memory_service(settings, config, database) as memory,
-            _isolated_provider(settings, host, "dreamer") as (
-                provider,
-                kernel,
-                routes,
-            ),
-        ):
-            definition, plan = build_dreamer(
-                catalog=compose_memory_catalog(memory),
-                provider=provider,
-                owner_timezone=settings.owner_timezone,
-            )
-            worker = DreamerWorker(
-                definition=definition,
-                plan=plan,
-                owner=JarvisOwner(database, settings.owner_scope),
-                provider=kernel,
-                memory=memory,
-                routes=routes,
-                owner_timezone=settings.owner_timezone,
-                nightly_time=settings.memory_nightly_time,
-            )
-            return await worker.run_at(
-                as_of=datetime.now(UTC), cancellation=CancellationToken()
-            )
-
-
-async def rebuild_memory(
-    settings: MemoryJobSettings,
-    host: CodexHostConfig,
-    node: str | None = None,
-    generation: int = 1,
-) -> None:
-    """Refold admitted originals while stopped; preserve capture and dream progress."""
-    _validate_runtime_layout(settings, host)
-    config = MemoryConfig.load(settings.memory_config_path)
-    start = count = None
-    if node is not None:
-        if generation != ARCHIVE_GENERATION:
-            raise ValueError(
-                f"select a current node with --generation {ARCHIVE_GENERATION}"
-            )
-        values = node.split("+")
-        if len(values) != 2 or any(not value.isdecimal() for value in values):
-            raise ValueError("node must be START+COUNT")
-        start, count = map(int, values)
-    memory_settings = settings
-    if node is None:
-        migration_url = os.environ.get("JARVIS_MIGRATION_DATABASE_URL")
-        if not migration_url:
-            raise ConfigurationError(
-                "full rebuild requires the migration database role"
-            )
-        runtime_database = make_url(
-            normalize_database_url(settings.database_url.get_secret_value())
-        )
-        migration_database = make_url(normalize_database_url(migration_url))
-        if (
-            runtime_database.host,
-            runtime_database.port,
-            runtime_database.database,
-        ) != (
-            migration_database.host,
-            migration_database.port,
-            migration_database.database,
-        ):
-            raise ConfigurationError("maintenance must use the configured database")
-        memory_settings = settings.model_copy(
-            update={"database_url": SecretStr(migration_url)}
-        )
-    async with memory_settings.open_engine() as engine:
-        async with (
-            maintenance_ownership(
-                engine, memory_admitted=config.jarvis_admitted
-            ) as database,
-            _memory_service(
-                memory_settings,
-                config,
-                database,
-                offline_key=embedding_key_from_env() if node is None else None,
-            ) as memory,
-            _isolated_provider(memory_settings, host, "compactor") as (
-                provider,
-                kernel,
-                routes,
-            ),
-        ):
-            definitions, plan = build_compactor(
-                catalog=compose_memory_catalog(memory),
-                provider=provider,
-                owner_timezone=settings.owner_timezone,
-            )
-            worker = MemoryWorker(
-                definitions=definitions,
-                plan=plan,
-                owner=JarvisOwner(database, settings.owner_scope),
-                provider=kernel,
-                memory=memory,
-                routes=routes,
-            )
-            async with database.begin() as connection:
-                await memory.library.rebuild(
-                    connection, start, count, generation=generation
-                )
-            cutoff = await memory.library.cutoff()
-            try:
-                await worker.ensure_ready(cutoff, CancellationToken())
-            except MemoryError as error:
-                if error.code != "compaction_blocked":
-                    raise
-                raise RuntimeError(
-                    f"memory rebuild remains incomplete at cutoff {cutoff}"
-                ) from None
-            if node is None:
-                while rows := await memory.library.embedding_candidates(
-                    EMBEDDING_BATCH_SIZE
-                ):
-                    try:
-                        await memory.index_batch(rows)
-                    except EmbeddingFailure as error:
-                        raise RuntimeError(
-                            f"memory rebuild embedding failed ({error.reason}); "
-                            "derived work remains pending"
-                        ) from None
 
 
 async def owner_chat_operator(arguments: argparse.Namespace) -> None:
@@ -1360,27 +1123,6 @@ def run_host_command(arguments: argparse.Namespace) -> int:
                 "activation unchanged"
             )
             return 0
-        if arguments.command == "dream":
-            job = MemoryJobSettings.from_env()
-            result = asyncio.run(dream_once(job, job.codex_host_config))
-            if result is None:
-                print("dream did not complete; admitted progress is preserved")
-            else:
-                print(
-                    "dream completed: "
-                    f"notes={len(result.created_note_ids)} "
-                    f"seed={result.seed_start}+{result.seed_end - result.seed_start}"
-                )
-            return 0
-        if arguments.command == "rebuild-memory":
-            job = MemoryJobSettings.from_env()
-            asyncio.run(
-                rebuild_memory(
-                    job, job.codex_host_config, arguments.node, arguments.generation
-                )
-            )
-            print("memory rebuild completed")
-            return 0
         settings = Settings.from_env()
         if arguments.command == "serve":
             asyncio.run(serve(settings, settings.codex_host_config))
@@ -1452,10 +1194,8 @@ __all__ = [
     "StartupDefect",
     "check_activation",
     "check_paused",
-    "dream_once",
     "initialize_state",
     "list_parked",
-    "rebuild_memory",
     "release_parked",
     "run",
     "serve",

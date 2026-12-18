@@ -6,13 +6,12 @@ ssh -T -o BatchMode=yes -o ForwardAgent=no "$target" sudo -n bash -s <<'REMOTE'
 set -euo pipefail
 
 for file in /etc/jarvis/database-runtime.env /etc/jarvis/jarvis.env \
-  /etc/jarvis/migration.env /etc/jarvis/database-memory.env /etc/jarvis/embedding.env \
-  /etc/jarvis/memory.env; do
+  /etc/jarvis/migration.env; do
   sudo -n test -f "$file"
   sudo -n test ! -L "$file"
   observed="$(sudo -n stat -c '%U:%G:%a' "$file")"
   [[ "$observed" == root:root:600 ]]
-  if sudo -n -u jarvis test -r "$file" || sudo -n -u jarvis-memory test -r "$file"; then
+  if sudo -n -u jarvis test -r "$file"; then
     printf 'Jarvis service identity can read root-managed secret file: %s\n' \
       "$file" >&2
     exit 1
@@ -20,7 +19,7 @@ for file in /etc/jarvis/database-runtime.env /etc/jarvis/jarvis.env \
 done
 
 if [[ ! -e /etc/jarvis/antigravity-personal.json ]]; then
-  ! systemctl is-active --quiet jarvis-agy-personal.socket
+  systemctl is-active --quiet jarvis-agy-personal.socket && exit 1
   [[ ! -S /run/jarvis-agy-personal/agent.sock ]]
 fi
 
@@ -33,7 +32,6 @@ for path in /api/home /api/artifacts; do
     --header 'X-Jarvis-Viewer-Contract: one-main-v4' \
     "http://jarvis.nielseriknandal.com$path" >/dev/null
 done
-sudo -n -u jarvis-memory test ! -w /run/jarvis-home/http.sock
 sudo -n -u jarvis test ! -r /etc/jarvis-home/credential.json
 pages=/var/lib/jarvis-notes/.git/jarvis-pages
 [[ "$(stat -c '%G' "$pages")" == codex-clients ]]
@@ -48,35 +46,16 @@ sudo -n -u jarvis -g codex-clients test -x "$mail"
 sudo -n -u jarvis -g codex-clients test ! -w "$mail"
 sudo -n -u jarvis -g codex-clients test ! -x "$mail/incoming"
 
-systemctl is-active --quiet jarvis-memory.service
-memory_pid="$(systemctl show -p MainPID --value jarvis-memory.service)"
-[[ "$(stat -c '%U:%G:%a' /run/jarvis-memory/internal.sock)" == jarvis-memory:jarvis-memory:660 ]]
-[[ "$(stat -c '%U:%G:%a' /run/jarvis-memory)" == jarvis-memory:jarvis-memory:750 ]]
-[[ "$(readlink -e "/proc/$memory_pid/cwd")" == "$(readlink -e /opt/jarvis/current)" ]]
-[[ "$(systemctl show -p MemorySwapMax --value jarvis-memory.service)" == 0 ]]
 [[ "$(systemctl show -p MemorySwapMax --value jarvis.service)" == 536870912 ]]
-app_pid="$(systemctl show -p MainPID --value jarvis.service)"
-python3 - "$memory_pid" "$app_pid" <<'PYCODE'
-from pathlib import Path
-import sys
-
-def names(pid):
-    return {e.partition(b"=")[0].decode() for e in (Path("/proc")/pid/"environ").read_bytes().split(b"\0")
-            if e.startswith(b"JARVIS_")}
-
-expected = {"JARVIS_DATABASE_URL", "JARVIS_MEMORY_CONFIG_PATH", "JARVIS_MEMORY_HTTP_PORT",
-            "JARVIS_EMBEDDING_OPENAI_API_KEY", "JARVIS_EMBEDDING_MODEL", "JARVIS_EMBEDDING_DIMENSION"}
-if names(sys.argv[1]) != expected or any(k.startswith("JARVIS_EMBEDDING_") for k in names(sys.argv[2])):
-    raise SystemExit("installed service credential environment differs")
-PYCODE
-sudo -n -u jarvis-memory test -r /etc/jarvis/memory.json
-sudo -n -u jarvis-memory test ! -r /var/lib/jarvis/connectors/google-oauth-state.json
+[[ " $(systemctl show -p SupplementaryGroups --value jarvis.service) " == *" skid-client "* ]] || exit 1
+[[ "$(systemctl show -p ProtectHome --value jarvis.service)" == yes ]] || exit 1
+[[ "$(systemctl show -p NoNewPrivileges --value jarvis.service)" == yes ]] || exit 1
 sudo -n systemctl is-active --quiet jarvis.service
-pid="$(sudo -n systemctl show --property=MainPID --value jarvis.service)"
-[[ "$pid" =~ ^[1-9][0-9]*$ ]]
+app_pid="$(sudo -n systemctl show --property=MainPID --value jarvis.service)"
+[[ "$app_pid" =~ ^[1-9][0-9]*$ ]]
 inspection_blocked=0
 for _attempt in 1 2 3 4 5 6 7 8 9 10; do
-  if ! sudo -n -u jarvis dd if="/proc/$pid/environ" of=/dev/null status=none \
+  if ! sudo -n -u jarvis dd if="/proc/$app_pid/environ" of=/dev/null status=none \
     2>/dev/null; then
     inspection_blocked=1
     break
@@ -117,7 +96,7 @@ if ! systemctl is-active --quiet "${CODEX_HOST_UNITS[1]}"; then
     disabled|masked|masked-runtime) ;;
     *) printf 'enabled stock Neon host is unavailable\n' >&2; exit 1 ;;
   esac
-  ! nsenter --target "$app_pid" --mount test -S /run/jarvis-contained-neon/app-server.sock
+  nsenter --target "$app_pid" --mount test ! -S /run/jarvis-contained-neon/app-server.sock
   host_count=1
 fi
 for ((i=0; i<host_count; i++)); do
@@ -162,6 +141,13 @@ for ((i=0; i<host_count; i++)); do
     findmnt --target "$cache" --noheadings --output VFS-OPTIONS)"
   [[ ",$cache_mount_options," == *,ro,* ]]
   physical="$(stat -Lc '%d:%i' "$root/exec/app-server.sock")"
+  if ((i == 0)); then
+    [[ -S "$root/memory.sock" && ! -L "$root/memory.sock" ]]
+    [[ "$(stat -c '%U:%G:%a:%h' "$root/memory.sock")" == "$host_user:codex-clients:660:2" ]]
+    [[ "$(stat -c '%d:%i' "$root/memory.sock")" == "$physical" ]]
+  else
+    [[ ! -e "$root/memory.sock" && ! -L "$root/memory.sock" ]]
+  fi
   if ! nsenter --target "$app_pid" --mount test -S "$root/app-server.sock" ||
       [[ "$physical" != "$(nsenter --target "$app_pid" --mount stat -c '%d:%i' "$root/app-server.sock")" ]]; then
     printf '%s: application socket requires a stopped remount\n' "${CODEX_PROFILES[i]}" >&2
@@ -172,6 +158,10 @@ done
 for ((i=0; i<host_count; i++)); do
   for ((j=0; j<host_count; j++)); do
     if ((i != j)); then
+      if ((i == 0)); then
+        nsenter --target "${pids[j]}" --mount runuser -u "${users[j]}" -g codex-clients -- \
+          test ! -e "${CODEX_SOCKET_ROOTS[i]}/memory.sock"
+      fi
       if ! nsenter --target "${pids[i]}" --mount runuser -u "${users[i]}" -g codex-clients -- \
           test ! -x "${CODEX_SOCKET_ROOTS[j]}/exec"; then
         printf '%s: could not verify peer %s socket traversal denial\n' \
@@ -251,6 +241,7 @@ if systemctl is-active --quiet "$AGY_HOST_UNIT"; then
       --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- \
     /usr/bin/env -i HOME="$agy_root/home" GIT_CONFIG_GLOBAL="$agy_gitconfig" \
     /usr/bin/bash -ec '
+      [[ ! -w /run/jarvis-contained/memory.sock ]]
       git=(/usr/bin/git -C "$1")
       [[ "$("${git[@]}" config --global --get-all safe.directory)" == "$1" ]]
       [[ "$("${git[@]}" rev-parse --show-toplevel)" == "$1" ]]
@@ -267,7 +258,7 @@ if systemctl is-active --quiet "$AGY_HOST_UNIT"; then
   nsenter --target "$app_pid" --mount runuser -u jarvis -g jarvis-agy-control -- \
     test -w "$agy_root/control.sock"
   for path in /run/jarvis-neon-adapter/control.sock /run/jarvis-home/http.sock \
-      /run/jarvis-memory/internal.sock /run/jarvis-skid-state \
+      /run/memory/jarvis/sock /run/skid/jarvis/sock \
       /run/jarvis-contained/exec/app-server.sock /run/jarvis-contained-neon/exec/app-server.sock; do
     nsenter --target "$agy_pid" --mount runuser -u "$agy_user" -g jarvis-agy-control -- \
       test ! -w "$path"
@@ -309,9 +300,18 @@ if ((host_count == 2)) || [[ "$agy_active" == true ]]; then
     sudo -n -u "${users[i]}" test ! -r /run/credentials/jarvis-neon-adapter.service/gemini-api-key
   done
 else
-  ! systemctl is-active --quiet "$adapter"
+  systemctl is-active --quiet "$adapter" && exit 1
 fi
+
+systemd-run --quiet --wait --pipe --collect --uid=jarvis \
+  --property=SupplementaryGroups=skid-client \
+  curl -fsS --max-time 5 --noproxy '*' --unix-socket /run/skid/jarvis/sock \
+  --header 'Content-Type: application/json' --data '{}' \
+  http://localhost/skid.v1.SkidService/GetSnapshot |
+  python3 -c 'import json, sys
+snapshot = json.load(sys.stdin)
+assert snapshot.keys() <= {"hosts"}
+assert isinstance(snapshot.get("hosts", []), list)'
 
 printf 'jarvis connector-secret, process-inspection and native-host boundary passed.\n'
 REMOTE
-"$(dirname "${BASH_SOURCE[0]}")/verify-agent-client"

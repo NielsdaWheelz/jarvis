@@ -185,6 +185,8 @@ def private_alias(account: StockHost) -> Path:
 def remove_alias(config: CodexHostConfig, account: StockHost) -> None:
     _host_identity(config, account)
     public = account.socket
+    if not isinstance(account, NeonHost):
+        (public.parent / "memory.sock").unlink(missing_ok=True)
     for path in (private_alias(account), public):
         try:
             metadata = path.lstat()
@@ -376,13 +378,13 @@ async def publish(config: CodexHostConfig, account: StockHost) -> None:
             await asyncio.sleep(0.05)
         else:
             raise TimeoutError("contained host native socket did not become ready")
-        target = alias.resolve()
-        metadata = target.stat()
+        resolved = alias.resolve()
+        metadata = resolved.stat()
         child = execution / f"codex-daemon-{os.geteuid()}"
         parent = child.lstat()
         placeholder = public.lstat()
         if (
-            not target.parent.samefile(child)
+            not resolved.parent.samefile(child)
             or not stat.S_ISDIR(parent.st_mode)
             or parent.st_uid != os.geteuid()
             or parent.st_gid != os.getegid()
@@ -401,13 +403,17 @@ async def publish(config: CodexHostConfig, account: StockHost) -> None:
             or placeholder.st_size != 0
         ):
             raise RuntimeError("native socket must stay in its private stock directory")
-        await qualify(account, CodexUnixEndpoint(target))
+        await qualify(account, CodexUnixEndpoint(resolved))
+        # Stock points through /tmp. Link through exec/ on the destination mount.
+        target = child / resolved.name
         current = target.stat()
         if (current.st_dev, current.st_ino) != (metadata.st_dev, metadata.st_ino):
             raise RuntimeError("native socket changed during qualification")
         target.chmod(0o660)
         alias.unlink()
         alias.symlink_to(Path(child.name) / target.name)
+        if not isinstance(account, NeonHost):
+            os.link(target, public.parent / "memory.sock")
 
 
 async def verify(config: CodexHostConfig, account: StockHost) -> None:
@@ -429,7 +435,6 @@ async def verify(config: CodexHostConfig, account: StockHost) -> None:
         or metadata.st_uid != host_uid
         or metadata.st_gid != client_gid
         or stat.S_IMODE(metadata.st_mode) != 0o660
-        or metadata.st_nlink != 1
         or parent.st_uid != host_uid
         or parent.st_gid != client_gid
         or stat.S_IMODE(parent.st_mode) != 0o710
@@ -437,6 +442,12 @@ async def verify(config: CodexHostConfig, account: StockHost) -> None:
         raise RuntimeError(
             "contained host socket is not published to the configured group"
         )
+    memory = directory / "memory.sock"
+    if isinstance(account, NeonHost):
+        if metadata.st_nlink != 1 or os.path.lexists(memory):
+            raise RuntimeError("paid socket must not be shared with memory")
+    elif metadata.st_nlink != 2 or not os.path.samestat(metadata, memory.lstat()):
+        raise RuntimeError("memory must share the personal socket inode")
     if os.access(Path(host_home(account)) / "auth.json", os.R_OK):
         raise RuntimeError(
             "application needs socket access without account credentials"
@@ -648,8 +659,7 @@ def stock_requirements(account: StockHost) -> str:
     )
 
 
-def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
-    release = Path(__file__).resolve().parent.parent
+def verify_layout(config: CodexHostConfig) -> None:
     primary = config.personal
     config.require_deployment_layout()
     uids = {pwd.getpwnam(config.jarvis_user).pw_uid, 0}
@@ -698,7 +708,7 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
         )
     ):
         raise RuntimeError("Antigravity requires a private non-login uid and group")
-    verify_agy_host(config, release)
+    verify_agy_host(config, Path(__file__).resolve().parent.parent)
     notes = Path(config.notes_repository)
     if notes.exists() or notes.is_symlink():
         metadata = notes.lstat()
@@ -710,12 +720,21 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
         ):
             raise RuntimeError("notes checkout requires its existing owner and group")
 
+
+def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
+    release = Path(__file__).resolve().parent.parent
+    primary = config.personal
+    agy = config.agy_neon
+    (output / "jarvis-contained.conf").write_text(
+        f"d {primary.socket.parent} 0710 {primary.host_user} codex-clients -\n"
+        f"d {primary.socket.parent}/exec 0700 {primary.host_user} codex-clients -\n"
+    )
     template = (release / "deploy/jarvis-codex-contained.service").read_text()
 
     def quote(value: str | Path) -> str:
         return json.dumps(str(value).replace("%", "%%"), ensure_ascii=False)
 
-    for key, account in hosts:
+    for key, account in (("personal", primary), ("google_neon", config.google_neon)):
         directory = account.socket.parent
         home = host_home(account)
         other_home = (
@@ -731,6 +750,8 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
                 quote(f"-{AGY_RUNTIME}"),
             )
         )
+        if isinstance(account, NeonHost):
+            inaccessible.append(quote(f"-{primary.socket.parent}"))
         paid_dependency = (
             "Requires=jarvis-neon-adapter.service\nAfter=jarvis-neon-adapter.service\n"
             "ConditionPathExists=!/var/lib/jarvis-cutover/held/"
@@ -771,6 +792,12 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
                 credential=credential,
                 socket_root=str(directory),
                 socket_directory=directory.name,
+                runtime_directory=(
+                    f"RuntimeDirectory={directory.name} {directory.name}/exec\n"
+                    "RuntimeDirectoryMode=0710\nRuntimeDirectoryPreserve=restart"
+                    if isinstance(account, NeonHost)
+                    else ""
+                ),
                 mapping=str(mapping) if bootstrap else "/etc/jarvis/codex-host.json",
                 type="oneshot" if bootstrap else "exec",
                 release=str(release),
@@ -822,8 +849,7 @@ def render_units(config: CodexHostConfig, mapping: Path, output: Path) -> None:
                 "/var/lib/jarvis",
                 "/etc/jarvis/credentials",
                 "/run/jarvis-home",
-                "/run/jarvis-memory",
-                "/run/jarvis-skid-state",
+                "/run/skid/jarvis",
             )
         ),
     }.items():
@@ -864,6 +890,7 @@ if __name__ == "__main__":
         raise SystemExit("contained Codex host operation requires one argument")
     argument = arguments[0]
     if command == "render":
+        verify_layout(config)
         render_units(config, mapping, Path(argument))
         raise SystemExit(0)
     account = {"personal": config.personal, "google_neon": config.google_neon}.get(

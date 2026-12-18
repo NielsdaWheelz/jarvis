@@ -3,7 +3,6 @@ Description=Jarvis private web assistant
 After=network-online.target postgresql.service jarvis-codex-contained.service jarvis-codex-contained-neon.service jarvis-antigravity-contained.service jarvis-neon-adapter.service
 BindsTo=jarvis-codex-contained.service
 Wants=network-online.target
-RequiresMountsFor=/run/jarvis-skid-state
 StartLimitIntervalSec=900
 StartLimitBurst=3
 
@@ -13,7 +12,7 @@ User=jarvis
 Group=jarvis
 StateDirectory=jarvis-owner-gmail
 StateDirectoryMode=0700
-SupplementaryGroups=codex-clients jarvis-memory jarvis-neon-control jarvis-agy-control
+SupplementaryGroups=codex-clients jarvis-neon-control jarvis-agy-control jarvis-memory skid-client
 WorkingDirectory=/opt/jarvis/current
 ExecStartPre=-/usr/bin/install -d -m 0700 /var/lib/jarvis/phone
 EnvironmentFile=/etc/jarvis/database-runtime.env

@@ -7,7 +7,7 @@ import re
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Self
+from typing import Annotated, Self
 
 from pydantic import (
     AfterValidator,
@@ -51,10 +51,8 @@ class DatabaseSettings(BaseModel):
     database_url: SecretStr = Field(repr=False)
 
     @asynccontextmanager
-    async def open_engine(self, *, memory_reads: int = 0) -> AsyncIterator[AsyncEngine]:
-        engine = create_engine(
-            self.database_url.get_secret_value(), memory_reads=memory_reads
-        )
+    async def open_engine(self) -> AsyncIterator[AsyncEngine]:
+        engine = create_engine(self.database_url.get_secret_value())
         try:
             yield engine
         finally:
@@ -90,22 +88,9 @@ def normalize_database_url(database_url: str) -> str:
     raise ValueError(msg)
 
 
-def create_engine(database_url: str, *, memory_reads: int = 0) -> AsyncEngine:
-    options: dict[str, Any] = {}
-    if memory_reads:
-        from universal_memory.policy import READ_STATEMENT_SECONDS
-
-        options = {
-            "pool_size": memory_reads,
-            "max_overflow": 0,
-            "connect_args": {
-                "options": "-c default_transaction_read_only=on "
-                f"-c statement_timeout={READ_STATEMENT_SECONDS * 1000}"
-            },
-        }
+def create_engine(database_url: str) -> AsyncEngine:
     return create_async_engine(
         normalize_database_url(database_url),
         pool_pre_ping=True,
         hide_parameters=True,
-        **options,
     )

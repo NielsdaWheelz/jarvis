@@ -101,7 +101,7 @@ deployment_runtime_check() {
   shift 2
   local -a properties=(
     --property=Type=oneshot --property=User=jarvis --property=Group=jarvis
-    "--property=SupplementaryGroups=codex-clients jarvis-memory"
+    --property=SupplementaryGroups=codex-clients
     --property=ProtectHome=true --property=ProtectSystem=strict
     --property=PrivateTmp=true --property=PrivateDevices=true
     --property=NoNewPrivileges=true
@@ -112,9 +112,6 @@ deployment_runtime_check() {
     --property=EnvironmentFile=/etc/jarvis/database-runtime.env
     --property=EnvironmentFile=/etc/jarvis/jarvis.env
   )
-  if [[ -n "${MAINTENANCE_MEMORY_CONFIG:-}" ]]; then
-    properties+=("--property=BindReadOnlyPaths=$MAINTENANCE_MEMORY_CONFIG:/etc/jarvis/memory.json")
-  fi
   if [[ -n "${MAINTENANCE_GOOGLE_STATE:-}" ]]; then
     properties+=("--property=BindReadOnlyPaths=$MAINTENANCE_GOOGLE_STATE:/var/lib/jarvis/connectors/google-oauth-state.json")
   fi
@@ -138,7 +135,7 @@ check_maintenance() {
 
 check_source_activation() {
   local release="$1"
-  MAINTENANCE_MEMORY_CONFIG='' MAINTENANCE_GOOGLE_STATE='' MAINTENANCE_CODEX_HOST_CONFIG='' \
+  MAINTENANCE_GOOGLE_STATE='' MAINTENANCE_CODEX_HOST_CONFIG='' \
     deployment_runtime_check "$release" 0 \
     "$release/.venv/bin/jarvis" check-activation </dev/null
 }
@@ -185,19 +182,6 @@ prune_releases() {
   elif [[ -e /opt/jarvis/current || -z "$candidate" ]]; then
     printf 'current release is missing or is not a symlink\n' >&2
     return 1
-  fi
-
-  # Memory can outlive the assistant and its native host. Protect its cwd.
-  if systemctl cat jarvis-memory.service >/dev/null 2>&1; then
-    local memory_pid memory_release
-    memory_pid="$(systemctl show -p MainPID --value jarvis-memory.service)" || return 1
-    if [[ "$memory_pid" != 0 ]]; then
-      memory_release="$(readlink -e "/proc/$memory_pid/cwd")" || return 1
-      if [[ "$memory_release" != "$selected" && "$memory_release" != "/opt/jarvis/releases/$candidate" ]]; then
-        printf 'memory service still owns an unretained release\n' >&2
-        return 1
-      fi
-    fi
   fi
 
   for host_unit in "${NATIVE_HOST_UNITS[@]}"; do

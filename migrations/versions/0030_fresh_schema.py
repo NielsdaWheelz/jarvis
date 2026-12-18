@@ -1,6 +1,5 @@
 """Install the immutable 0030 schema in a provisioned, empty database."""
 
-import os
 from pathlib import Path
 
 from alembic import op
@@ -25,24 +24,15 @@ def upgrade() -> None:
     )
     if vector != "0.8.6":
         raise RuntimeError("fresh schema requires pgvector 0.8.6 in public")
-    admit = config.attributes.get("admit_jarvis_lane")
-    if admit is None:
-        from jarvis.memory_config import MemoryConfig
-
-        declaration = os.environ.get("JARVIS_MEMORY_CONFIG_PATH")
-        if not declaration:
-            raise RuntimeError("fresh schema requires JARVIS_MEMORY_CONFIG_PATH")
-        admit = MemoryConfig.load(Path(declaration)).jarvis_admitted
     schema = Path(__file__).resolve().parents[1] / "schema_0030.sql"
     connection.exec_driver_sql(
         schema.read_text(), execution_options={"no_parameters": True}
     )
-    if admit:
-        connection.exec_driver_sql("""
-            INSERT INTO memory_lane
-                (machine, account, provider, activated_at, last_inventory_at)
-            VALUES ('devbox', 'jarvis', 'jarvis', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """)
+    connection.exec_driver_sql("""
+        INSERT INTO memory_lane
+            (machine, account, provider, activated_at, last_inventory_at)
+        VALUES ('devbox', 'jarvis', 'jarvis', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    """)
 
 
 def downgrade() -> None:

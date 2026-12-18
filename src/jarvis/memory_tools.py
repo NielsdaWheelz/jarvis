@@ -1,4 +1,4 @@
-"""Jarvis memory bindings; shared declarations belong to universal_memory.tools."""
+"""Bindings for the main plan's memory tools."""
 
 from __future__ import annotations
 
@@ -10,59 +10,134 @@ from llm_tools import (
     ExecutionContext,
     HandlerSuccess,
     PolicyEpoch,
+    PromptDocument,
     ReplayPolicy,
     ToolBinding,
-    ToolCatalog,
+    ToolEffect,
     ToolFamily,
+    ToolId,
+    ToolLimits,
+    ToolSpec,
+    canonical_json_bytes,
 )
-from universal_memory.policy import (
-    EMBEDDING_DIMENSIONS,
-    FUSION_K,
-    RECENT_BYTES,
-    RESULT_BYTES,
-    SEARCH_CANDIDATES,
-    VIEW_PAGE_BYTES,
+
+from jarvis.memory_contract import (
+    Closed,
     MemoryError,
-)
-from universal_memory.tools import (
-    MEMORY_DATE_SPEC,
-    MEMORY_OPEN_SPEC,
-    MEMORY_READ_SPECS,
-    MEMORY_SAVE_NOTE_SPEC,
-    MEMORY_SEARCH_SPEC,
-    MEMORY_VIEW_SPEC,
-    MEMORY_ZOOM_SPEC,
     MemoryToolFailure,
-    SaveNoteInput,
+    NoteReceipt,
+    OpenInput,
+    OpenResult,
+    SearchInput,
+    SearchResult,
+    ViewInput,
+    ViewResult,
+    ZoomInput,
+    ZoomResult,
 )
-from universal_memory.types import NoteReceipt, SearchInput
 
 if TYPE_CHECKING:
     from jarvis.memory_service import MemoryReadInput, MemoryReadResult, MemoryService
 
 
-def memory_family(service: MemoryService) -> ToolFamily:
-    # Composition runs after role/settings imports; declarations need no clients.
-    from jarvis.memory_rpc import MemoryServiceError
-    from jarvis.settings import EMBEDDING_MODEL
+class SaveNoteInput(Closed):
+    text: str
 
+
+MEMORY_VIEW_SPEC = ToolSpec(
+    ToolId("memory.view"),
+    "Read root topics, recent exchanges and archive backlog.",
+    PromptDocument(
+        "The host opens this once per turn. Coverage cannot prove freshness."
+    ),
+    ViewInput,
+    ViewResult,
+    MemoryToolFailure,
+    ToolEffect.Read,
+    ToolLimits(4_096, 65_536, 0, 10.0),
+)
+MEMORY_ZOOM_SPEC = ToolSpec(
+    ToolId("memory.zoom"),
+    "Explore a topic or episode.",
+    PromptDocument(
+        "Use topic_id for children or episodes, episode_id for event previews. "
+        "Set the unused selector to null. Start offset at 0 and follow next_offset."
+    ),
+    ZoomInput,
+    ZoomResult,
+    MemoryToolFailure,
+    ToolEffect.Read,
+    # The tool encoder fills omitted_bytes on every topic or episode.
+    ToolLimits(4_096, 81_920, 0, 10.0),
+)
+MEMORY_SEARCH_SPEC = ToolSpec(
+    ToolId("memory.search"),
+    "Run one read-only SQLite SELECT.",
+    PromptDocument(
+        "Use record_fts for text and episode_fts for summaries. "
+        "cast 64-bit integers outside ±(2^53-1) as text."
+    ),
+    SearchInput,
+    SearchResult,
+    MemoryToolFailure,
+    ToolEffect.Read,
+    ToolLimits(6 * 16_384 + 128, 65_536, 0, 10.0),
+)
+MEMORY_OPEN_SPEC = ToolSpec(
+    ToolId("memory.open"),
+    "Read originals or neighboring speech.",
+    PromptDocument(
+        "Choose ids (1-20 record UUIDs), event (any part id or event_ref), episode_id "
+        "or around (record id for two spoken neighbors each way). Set others to null. "
+        "Start offset at 0 and follow next_offset until null. Preserve omissions."
+    ),
+    OpenInput,
+    OpenResult,
+    MemoryToolFailure,
+    ToolEffect.Read,
+    ToolLimits(4_096, 65_536, 0, 10.0),
+)
+MEMORY_SAVE_NOTE_SPEC = ToolSpec(
+    ToolId("memory.save_note"),
+    "Save durable knowledge to shared memory.",
+    PromptDocument(
+        "Supply text only, up to 8000 UTF-8 bytes. Distinguish observation, inference "
+        "and owner decision. Retain reasons and uncertainty. Omit secrets, hidden "
+        "reasoning and re-saved recall. The host owns retry identity. A missing "
+        "receipt leaves the outcome unknown. Report success only on receipt."
+    ),
+    SaveNoteInput,
+    NoteReceipt,
+    MemoryToolFailure,
+    ToolEffect.Write,
+    ToolLimits(6 * 8000 + 128, 65_536, 0, 10.0),
+)
+MEMORY_READ_SPECS = (
+    MEMORY_VIEW_SPEC,
+    MEMORY_ZOOM_SPEC,
+    MEMORY_SEARCH_SPEC,
+    MEMORY_OPEN_SPEC,
+)
+MEMORY_READ_IDS = tuple(spec.id for spec in MEMORY_READ_SPECS)
+
+
+def memory_family(service: MemoryService) -> ToolFamily:
     async def read(
         value: MemoryReadInput, context: ExecutionContext
     ) -> HandlerSuccess[MemoryReadResult]:
-        if not context.scope.startswith("memory-through:"):
-            raise RuntimeError("memory reads require a frozen host cutoff")
-        cutoff = int(context.scope.removeprefix("memory-through:"))
         try:
-            result = await service.read(value, cutoff=cutoff)
+            result = await service.read(value)
         except MemoryError as exc:
-            attempts = exc.actual_attempts if isinstance(exc, MemoryServiceError) else 0
             raise DeclaredToolFailure(
-                MemoryToolFailure.model_validate({"code": exc.code}),
-                actual_attempts=attempts,
+                MemoryToolFailure(code=exc.code), actual_attempts=0
             ) from None
-        return HandlerSuccess(
-            result, actual_attempts=1 if isinstance(value, SearchInput) else 0
-        )
+        try:
+            canonical_json_bytes(result.model_dump(mode="json"))
+        except ValueError:
+            raise DeclaredToolFailure(
+                MemoryToolFailure(code="invalid_input"), actual_attempts=0
+            ) from None
+        return HandlerSuccess(result, actual_attempts=0)
 
     async def save(
         value: SaveNoteInput, context: ExecutionContext
@@ -74,59 +149,21 @@ def memory_family(service: MemoryService) -> ToolFamily:
         try:
             receipt = await service.save_main_note(value.text, str(context.position))
         except MemoryError as exc:
+            if exc.code in {"unavailable", "timeout"}:
+                raise
             raise DeclaredToolFailure(
-                MemoryToolFailure.model_validate({"code": exc.code}), actual_attempts=0
+                MemoryToolFailure(code=exc.code), actual_attempts=0
             ) from None
         return HandlerSuccess(receipt, actual_attempts=0)
 
-    policy = {
-        "authority": "historical-evidence-only",
-        "cutoff": "immutable-run-scope",
-        "stores": ("source_record", "memory_log", "memory_summary"),
-        "max_output_bytes": RESULT_BYTES,
-        "paging": "complete-source-content-and-lineage",
-    }
-    revisions = {
-        MEMORY_VIEW_SPEC.id: 8,
-        MEMORY_OPEN_SPEC.id: 7,
-        MEMORY_ZOOM_SPEC.id: 6,
-        MEMORY_DATE_SPEC.id: 4,
-        MEMORY_SEARCH_SPEC.id: 5,
-    }
     bindings: list[ToolBinding[Any, Any, Any]] = [
         ToolBinding(
             spec=spec,
             execute=Available(read),
-            replay_policy=ReplayPolicy.BilledOnce
-            if spec is MEMORY_SEARCH_SPEC
-            else ReplayPolicy.ReDispatchable,
-            implementation_revision=(
-                f"jarvis-{str(spec.id).replace('.', '-')}-v{revisions.get(spec.id, 3)}"
-            ),
-            policy_epoch=PolicyEpoch("jarvis-universal-memory-v1"),
-            policy_inputs={
-                **policy,
-                **(
-                    {"view_page_bytes": VIEW_PAGE_BYTES, "recent_bytes": RECENT_BYTES}
-                    if spec is MEMORY_VIEW_SPEC
-                    else {}
-                ),
-                **(
-                    {
-                        "lexical": "english-and-simple-stemmed-keywords",
-                        "semantic": "exact-cosine-vector-scan",
-                        "fusion": {"method": "equal-weight-rrf", "k": FUSION_K},
-                        "candidate_pool": SEARCH_CANDIDATES,
-                        "embedding_failure": "typed-unavailable",
-                        "owner_connection": "live-before-embedding",
-                        "embedding_model": EMBEDDING_MODEL,
-                        "embedding_dimensions": EMBEDDING_DIMENSIONS,
-                        "external_attempts": 1,
-                    }
-                    if spec is MEMORY_SEARCH_SPEC
-                    else {}
-                ),
-            },
+            replay_policy=ReplayPolicy.ReDispatchable,
+            implementation_revision="jarvis-memory-read-v2",
+            policy_epoch=PolicyEpoch("jarvis-memory-client-v2"),
+            policy_inputs={"authority": "historical-evidence-only"},
         )
         for spec in MEMORY_READ_SPECS
     ]
@@ -135,20 +172,14 @@ def memory_family(service: MemoryService) -> ToolFamily:
             spec=MEMORY_SAVE_NOTE_SPEC,
             execute=Available(save),
             replay_policy=ReplayPolicy.ReDispatchable,
-            implementation_revision="jarvis-memory-save-note-v2",
-            policy_epoch=PolicyEpoch("jarvis-universal-memory-v1"),
+            implementation_revision="jarvis-memory-save-note-v4",
+            policy_epoch=PolicyEpoch("jarvis-memory-client-v2"),
             policy_inputs={
-                "authority": "admitted-jarvis-note-only",
                 "identity": "native-invocation-position",
-                "recovery": "exact-owned-transaction-note-receipt",
-                "external_attempts": 0,
+                "recovery": "submission-id-and-text-sha256",
             },
         )
     )
     return ToolFamily(
         "memory", (*MEMORY_READ_SPECS, MEMORY_SAVE_NOTE_SPEC), tuple(bindings)
     )
-
-
-def compose_memory_catalog(service: MemoryService) -> ToolCatalog:
-    return ToolCatalog.compose((memory_family(service),))

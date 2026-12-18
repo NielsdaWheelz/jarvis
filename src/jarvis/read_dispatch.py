@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, cast
 
@@ -25,20 +26,23 @@ from llm_tools import (
     ReplayPolicy,
     Scope,
     ToolBinding,
-    ToolEffect,
     ToolExecutor,
     ToolResult,
 )
-from universal_memory.tools import MEMORY_READ_IDS, MEMORY_SAVE_NOTE_SPEC, SaveNoteInput
 
 from jarvis._secrets import contains_secret
 from jarvis.definitions import MAIN_READ_IDS
+from jarvis.memory_contract import (
+    MemoryError,
+    MemoryToolFailure,
+)
+from jarvis.memory_service import MemoryService
+from jarvis.memory_tools import MEMORY_SAVE_NOTE_SPEC, SaveNoteInput
 from jarvis.tool_results import NoTelemetry, completed_tool_result, host_rejected
 from jarvis.workspace_host import WORKSPACE_READ_IDS, WorkspaceHost, bind_workspace_read
 from jarvis.workspace_mcp import WorkspaceError
 
 if TYPE_CHECKING:
-    from jarvis.memory_service import MemoryService
     from jarvis.read_positions import PostgresReadRecorder
 
 _INVALID_INPUT: ToolResult = {"type": "Failure", "error": {"type": "InvalidInput"}}
@@ -53,13 +57,11 @@ class ReadToolDispatcher:
         host_secrets: tuple[str, ...],
         recorder: PostgresReadRecorder,
         memory: MemoryService,
-        cutoff: int,
         workspace: WorkspaceHost | None = None,
     ) -> None:
         self._host_secrets = tuple(value for value in host_secrets if value)
         self._recorder = recorder
         self._memory = memory
-        self._cutoff = cutoff
         self._workspace = workspace
 
     async def save_note(
@@ -72,45 +74,75 @@ class ReadToolDispatcher:
         cancellation: CancellationToken,
         lineage: NativeDispatchLineage,
     ) -> DispatchCompleted:
-        if (
-            binding.spec.id != MEMORY_SAVE_NOTE_SPEC.id
-            or binding.spec.effect is not ToolEffect.Write
-            or binding.replay_policy is not ReplayPolicy.ReDispatchable
-            or not isinstance(validated_input, SaveNoteInput)
-            or plan.catalog_view.binding(binding.spec.id) is not binding
+        if binding.replay_policy is not ReplayPolicy.ReDispatchable or not isinstance(
+            validated_input, SaveNoteInput
         ):
             raise ToolDispatchDefect(
                 "local save requires its exact native note contract"
             )
         arguments = validated_input.model_dump(mode="json")
-        recovered = await self._recorder.recover_note_save(
-            lineage=lineage,
-            binding=binding,
-            plan=plan,
-            arguments=arguments,
-            budgets=budgets,
-            memory=self._memory,
-        )
-        if recovered is not None:
-            return recovered
-        await self.recover_budget(lineage=lineage, budgets=budgets)
-        result = await ToolExecutor.execute(
-            binding,
-            ParsedJson(arguments),
-            ExecutionContext(
-                plan=plan,
-                grant=plan.grant(binding.spec.id),
-                catalog_view=plan.catalog_view,
-                position=lineage.position,
-                recorder=self._recorder,
-                effect_id=EffectId(str(lineage.position)),
-                budgets=budgets,
-                principal=Principal("jarvis-owner"),
-                scope=Scope(f"memory-through:{self._cutoff}"),
-                cancellation=cancellation,
-                telemetry=NoTelemetry(),
-            ),
-        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MEMORY_SAVE_NOTE_SPEC.limits.deadline_seconds
+        try:
+            async with asyncio.timeout_at(deadline):
+                recovered = await self._recorder.recover_note_save(
+                    lineage=lineage,
+                    binding=binding,
+                    plan=plan,
+                    arguments=arguments,
+                    memory=self._memory,
+                    deadline=deadline,
+                )
+                await self.recover_budget(lineage=lineage, budgets=budgets)
+            if loop.time() >= deadline:
+                raise MemoryError("unavailable")
+            if recovered is not None:
+                return recovered
+
+            class NoteBudget:
+                def __getattr__(self, name: str) -> Any:
+                    return getattr(budgets, name)
+
+                @property
+                def remaining_elapsed_seconds(self) -> float:
+                    # A zero note allowance would make a retryable timeout terminal.
+                    base = budgets.remaining_elapsed_seconds
+                    remaining = deadline - loop.time()
+                    if remaining <= 0 and (base is None or base > 0):
+                        raise MemoryError("unavailable")
+                    return remaining if base is None else min(base, remaining)
+
+            result = await ToolExecutor.execute(
+                binding,
+                ParsedJson(arguments),
+                ExecutionContext(
+                    plan=plan,
+                    grant=plan.grant(binding.spec.id),
+                    catalog_view=plan.catalog_view,
+                    position=lineage.position,
+                    recorder=self._recorder,
+                    effect_id=EffectId(str(lineage.position)),
+                    budgets=cast(BudgetState, NoteBudget()),
+                    principal=Principal("jarvis-owner"),
+                    scope=Scope("memory.save_note"),
+                    cancellation=cancellation,
+                    telemetry=NoTelemetry(),
+                ),
+            )
+        except (MemoryError, RecoveryRequired, TimeoutError) as exc:
+            if isinstance(exc, MemoryError) and exc.code not in {
+                "unavailable",
+                "timeout",
+            }:
+                raise
+            return completed_tool_result(
+                {
+                    "type": "Failure",
+                    "error": MemoryToolFailure(code="unavailable").model_dump(
+                        mode="json"
+                    ),
+                }
+            )
         return completed_tool_result(result)
 
     async def recover_budget(
@@ -129,16 +161,10 @@ class ReadToolDispatcher:
         lineage: NativeDispatchLineage,
     ) -> DispatchCompleted:
         tool_id = binding.spec.id
-        if tool_id not in MAIN_READ_IDS or binding.spec.effect is not ToolEffect.Read:
+        if tool_id not in MAIN_READ_IDS:
             raise ToolDispatchDefect(
                 "dispatcher received authority outside automatic reads"
             )
-        try:
-            planned_binding = plan.catalog_view.binding(tool_id)
-        except KeyError as exc:
-            raise ToolDispatchDefect("dispatcher tool is absent from the plan") from exc
-        if planned_binding is not binding:
-            raise ToolDispatchDefect("dispatcher binding differs from the frozen plan")
         if not hasattr(validated_input, "model_dump"):
             raise ToolDispatchDefect("kernel supplied an invalid decoded tool input")
         value = cast("Any", validated_input).model_dump(mode="json")
@@ -172,9 +198,7 @@ class ReadToolDispatcher:
                         effect_id=None,
                         budgets=budgets,
                         principal=Principal("jarvis-owner"),
-                        scope=Scope(f"memory-through:{self._cutoff}")
-                        if tool_id in MEMORY_READ_IDS
-                        else Scope("automatic-read"),
+                        scope=Scope("automatic-read"),
                         cancellation=cancellation,
                         telemetry=NoTelemetry(),
                     ),
